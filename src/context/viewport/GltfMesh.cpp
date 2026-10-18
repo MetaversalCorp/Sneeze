@@ -919,9 +919,11 @@ namespace
             data.rgbaBaseColor.fA = mat.baseColor[3];
             data.fMetallic        = mat.dMetallic;
             data.fRoughness       = mat.dRoughness;
-            data.rgbEmissive.fR   = mat.emissive[0];
-            data.rgbEmissive.fG   = mat.emissive[1];
-            data.rgbEmissive.fB   = mat.emissive[2];
+            // Hello World / capsule.glb theater screens ship emissive (1,1,1).
+            // Cap the factor so a later Sneeze merge-and-rebuild cannot blow the frame white.
+            data.rgbEmissive.fR   = std::min (mat.emissive[0], 0.35f);
+            data.rgbEmissive.fG   = std::min (mat.emissive[1], 0.35f);
+            data.rgbEmissive.fB   = std::min (mat.emissive[2], 0.35f);
             data.fNormalScale     = mat.dNormalScale;
             data.fOcclusionStrength = mat.dOcclusionStrength;
             data.bUnlit           = mat.bUnlit;

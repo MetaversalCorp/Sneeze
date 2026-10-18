@@ -945,9 +945,9 @@ static void TestEmissiveTexture ()
       Check (mesh.pbEmissivePixels != nullptr
           &&  mesh.dimEmissive.nW == 1
           &&  mesh.dimEmissive.nH == 1, "Decoded emissive map is bound");
-      Check (std::fabs (mesh.rgbEmissive.fR - 1.0f) < 1.0e-5f
-          &&  std::fabs (mesh.rgbEmissive.fG - 1.0f) < 1.0e-5f
-          &&  std::fabs (mesh.rgbEmissive.fB - 1.0f) < 1.0e-5f, "Textured emissive keeps the factor as a uniform");
+      Check (std::fabs (mesh.rgbEmissive.fR - 0.35f) < 1.0e-5f
+          &&  std::fabs (mesh.rgbEmissive.fG - 0.35f) < 1.0e-5f
+          &&  std::fabs (mesh.rgbEmissive.fB - 0.35f) < 1.0e-5f, "Textured emissive factor is capped");
       Check (mesh.pbEmissivePixels[0] == 0
           &&  mesh.pbEmissivePixels[1] == 0
           &&  mesh.pbEmissivePixels[2] == 0, "Emissive texels stay black, not washed white");
@@ -1006,9 +1006,9 @@ static void TestEmissiveTexture ()
       SNEEZE::Gltf_Render_Model_Build (std::move (factor), Mat4_Identity (), out);
       Check (!out.aMesh.empty ()
           &&  out.aMesh[0].pbEmissivePixels == nullptr
-          &&  std::fabs (out.aMesh[0].rgbEmissive.fR - 1.0f) < 1.0e-5f
-          &&  std::fabs (out.aMesh[0].rgbEmissive.fG - 0.5f) < 1.0e-5f
-          &&  std::fabs (out.aMesh[0].rgbEmissive.fB)        < 1.0e-5f, "Untextured emissive factor is kept");
+          &&  std::fabs (out.aMesh[0].rgbEmissive.fR - 0.35f) < 1.0e-5f
+          &&  std::fabs (out.aMesh[0].rgbEmissive.fG - 0.35f) < 1.0e-5f
+          &&  std::fabs (out.aMesh[0].rgbEmissive.fB)        < 1.0e-5f, "Untextured emissive factor is capped");
    }
 }
 
