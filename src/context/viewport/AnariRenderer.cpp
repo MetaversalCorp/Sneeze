@@ -44,6 +44,7 @@
 // ------------------------------------------------------------------------------------------------------------------------------------------------------
 
 #include "AnariRenderer.h"
+#include "scene/RmcObject.h"
 #include "ui/Ui_Context.h"
 #include <anari/anari.h>
 #include <unordered_set>
@@ -176,14 +177,20 @@ struct RENDERER::ANARI::SCENE_STATE
 
    // One in-scene UI panel: an unlit, alpha-blended textured quad. Geometry is
    // the shared unit quad (pQuad* arrays); each panel owns its image/sampler/
-   // material/instance. pPixelKey detects when a panel's canvas pointer changes.
-   // nSerial detects when the pixels behind that pointer change (live camera).
+   // material/instance. qwObjectIx is the panel's identity -- the emitting node,
+   // which outlives any one UI_PANEL and any one pixel buffer. pPixelKey and
+   // nSerial say which raster this entry currently holds on the GPU; either one
+   // differing from the incoming panel means the image needs re-uploading.
+   // Identity is deliberately not the pixel pointer: a destroyed panel's buffer
+   // address is handed straight back out to the next panel of the same size.
    struct PANEL_ENTRY
    {
+      uint64_t       qwObjectIx  = 0;
       const uint8_t* pPixelKey   = nullptr;
       uint32_t       nSerial     = 0;
       int            nWidth      = 0;
       int            nHeight     = 0;
+      uint8_t        bFilter     = PANEL_PROPERTIES::kMIPMAP;
       ANARIArray2D   pImageArray = nullptr;
       ANARIArray2D   pImage_Ping = nullptr;
       ANARISampler   pSampler    = nullptr;
@@ -1931,13 +1938,26 @@ namespace
    // image2D wants CPU RGBA8; Halogen's convertToRGBA8 decodes plain
    // UFIXED8 variants (the _SRGB forms fall through to black), so use
    // UFIXED8_VEC4. Pixels arrive straight-alpha from the panel.
+   // RmlUi writes sRGB-encoded colour. The sampler's "sRGB" colour space
+   // decodes it before blending; read as linear, the view's output encode
+   // lifts every panel colour and widens the glyph edges.
    void PanelEntry_BindImage (ANARIDevice pDevice, RENDERER::ANARI::SCENE_STATE::PANEL_ENTRY& Panel_Entry, const PANEL_DATA& Panel_Data)
    {
       Panel_Entry.pImageArray = NewArray2D_Copy (pDevice, Panel_Data.pbPixels, ANARI_UFIXED8_VEC4, Panel_Data.dim.nW, Panel_Data.dim.nH);
 
+      // "mipmap" is a Halogen extension; other devices ignore it and mip as usual.
+      uint8_t bFilter = Panel_Data.bFilter;
+      if (bFilter != PANEL_PROPERTIES::kNEAREST  &&  bFilter != PANEL_PROPERTIES::kLINEAR)
+         bFilter = PANEL_PROPERTIES::kMIPMAP;
+
+      const char*   szFilter = (bFilter == PANEL_PROPERTIES::kNEAREST) ? "nearest" : "linear";
+      const uint8_t bMipmap  = (bFilter == PANEL_PROPERTIES::kMIPMAP) ? 1 : 0;
+
       Panel_Entry.pSampler = anariNewSampler (pDevice, "image2D");
       anariSetParameter (pDevice, Panel_Entry.pSampler, "image",     ANARI_ARRAY2D, &Panel_Entry.pImageArray);
-      anariSetParameter (pDevice, Panel_Entry.pSampler, "filter",    ANARI_STRING,  "linear");
+      anariSetParameter (pDevice, Panel_Entry.pSampler, "filter",    ANARI_STRING,  szFilter);
+      anariSetParameter (pDevice, Panel_Entry.pSampler, "mipmap",    ANARI_BOOL,    &bMipmap);
+      anariSetParameter (pDevice, Panel_Entry.pSampler, "colorSpace", ANARI_STRING, "sRGB");
       anariSetParameter (pDevice, Panel_Entry.pSampler, "wrapMode1", ANARI_STRING,  "clampToEdge");
       anariSetParameter (pDevice, Panel_Entry.pSampler, "wrapMode2", ANARI_STRING,  "clampToEdge");
       anariCommitParameters (pDevice, Panel_Entry.pSampler);
@@ -1952,6 +1972,7 @@ namespace
 
       Panel_Entry.nWidth  = Panel_Data.dim.nW;
       Panel_Entry.nHeight = Panel_Data.dim.nH;
+      Panel_Entry.bFilter = Panel_Data.bFilter;
       Panel_Entry.nSerial = Panel_Data.nSerial;
    }
 
@@ -1988,14 +2009,16 @@ namespace
             Panel_Entry.pImageArray  = pBack;
             anariSetParameter (pDevice, Panel_Entry.pSampler, "image", ANARI_ARRAY2D, &Panel_Entry.pImageArray);
             anariCommitParameters (pDevice, Panel_Entry.pSampler);
-            Panel_Entry.nSerial = Panel_Data.nSerial;
+            Panel_Entry.pPixelKey = Panel_Data.pbPixels;
+            Panel_Entry.nSerial   = Panel_Data.nSerial;
          }
       }
    }
 
    void PanelEntry_Create (ANARIDevice pDevice, RENDERER::ANARI::SCENE_STATE& S, RENDERER::ANARI::SCENE_STATE::PANEL_ENTRY& Panel_Entry, const PANEL_DATA& Panel_Data)
    {
-      Panel_Entry.pPixelKey = Panel_Data.pbPixels;
+      Panel_Entry.qwObjectIx = Panel_Data.qwObjectIx;
+      Panel_Entry.pPixelKey  = Panel_Data.pbPixels;
 
       Panel_Entry.pGeometry = anariNewGeometry (pDevice, "triangle");
       anariSetParameter (pDevice, Panel_Entry.pGeometry, "vertex.position",   ANARI_ARRAY1D, &S.pQuadPositionArray);
@@ -2447,11 +2470,19 @@ namespace
          }
       }
 
+      // Identity is compared by position, so a reordered traversal also forces a
+      // sync -- UpdateScene pairs entries to panels by index. A size or filter
+      // change needs the entry rebuilt (see SyncPanels); a new pixel buffer at
+      // the same size does not, because UpdateScene re-uploads into the
+      // existing entry.
       if (!bSync)
       {
          for (size_t i = 0; i < aPanel_Data.size (); i++)
          {
-            if (aPanel_Data[i].pbPixels != S.aPanel_Entry[i].pPixelKey)
+            if (aPanel_Data[i].qwObjectIx != S.aPanel_Entry[i].qwObjectIx
+             ||  aPanel_Data[i].dim.nW    != S.aPanel_Entry[i].nWidth
+             ||  aPanel_Data[i].dim.nH    != S.aPanel_Entry[i].nHeight
+             ||  aPanel_Data[i].bFilter   != S.aPanel_Entry[i].bFilter)
             {
                bSync = true;
                break;
@@ -2721,11 +2752,23 @@ namespace
          int nFound = -1;
          for (size_t i = 0; i < S.aPanel_Entry.size (); i++)
          {
-            if (!aUsed[i]  &&  S.aPanel_Entry[i].pPixelKey == Panel_Data.pbPixels)
+            if (!aUsed[i]  &&  S.aPanel_Entry[i].qwObjectIx == Panel_Data.qwObjectIx)
             {
                nFound = static_cast<int> (i);
                break;
             }
+         }
+
+         // A panel that changed raster size or filter keeps its identity but
+         // cannot keep its entry: the refresh path ping-pongs two image2Ds and
+         // needs both at one size, and the filter is fixed when the sampler is
+         // built. Retiring it here and falling through to the create below is
+         // what rebuilds the image, sampler and material.
+         if (nFound >= 0  &&  (S.aPanel_Entry[static_cast<size_t> (nFound)].nWidth != Panel_Data.dim.nW  ||  S.aPanel_Entry[static_cast<size_t> (nFound)].nHeight != Panel_Data.dim.nH  ||  S.aPanel_Entry[static_cast<size_t> (nFound)].bFilter != Panel_Data.bFilter))
+         {
+            aUsed[static_cast<size_t> (nFound)] = 1;
+            PanelEntry_Retire (S, S.aPanel_Entry[static_cast<size_t> (nFound)]);
+            nFound = -1;
          }
 
          if (nFound >= 0)
@@ -3192,7 +3235,13 @@ void RENDERER::ANARI::BuildScene (const std::vector<SPHERE_DATA>& aSphere_Data, 
          auto itColor = m_pColorCache.find (Sphere_Data.pbTexturePixels);
          if (itColor == m_pColorCache.end ())
          {
-            float fBrightness = Sphere_Data.bEmissive ? 8.0f : 1.0f;
+            // An emissive body renders "unlit" (full brightness, no shading), so it
+            // needs no boost -- its texture shows at native brightness. A lit body
+            // is "matte" (shaded), left at 1.0 and brightened by the scene lights.
+            // (The old 8x boost fought the dim ambient under the matte-star path;
+            // under unlit it would just blow the star out to a flat white blob and
+            // wash away the surface texture.)
+            float fBrightness = 1.0f;
             std::vector<float> aColor;
             aColor.reserve (nVertexCount * 4);
             for (uint64_t i = 0; i < nVertexCount; i++)
@@ -3224,7 +3273,15 @@ void RENDERER::ANARI::BuildScene (const std::vector<SPHERE_DATA>& aSphere_Data, 
          anariSetParameter (m_pDevice, Sphere_Entry.pGeometry, "primitive.index",  ANARI_ARRAY1D, &S.pSharedIndexArray);
          anariCommitParameters (m_pDevice, Sphere_Entry.pGeometry);
 
-         Sphere_Entry.pMaterial = anariNewMaterial (m_pDevice, "matte");
+         // An emissive body (a star) is self-luminous: its surface must show at
+         // full brightness with no dependence on scene lighting. "unlit" displays
+         // the vertex-colour texture as-is (no shading), so the star's texture
+         // renders exactly as authored even when nothing lights it; a lit body
+         // stays "matte" (diffuse, shaded by the scene lights). The COLOR vertex
+         // attribute -- the streamed surface texture -- is carried the same way by
+         // both shaders, so the sun keeps its texture either way.
+         const char* pszSphereMat = Sphere_Data.bEmissive ? "unlit" : "matte";
+         Sphere_Entry.pMaterial = anariNewMaterial (m_pDevice, pszSphereMat);
          float afMaterialColor[3] = { 1.0f, 1.0f, 1.0f };
          anariSetParameter (m_pDevice, Sphere_Entry.pMaterial, "color", ANARI_FLOAT32_VEC3, afMaterialColor);
          anariCommitParameters (m_pDevice, Sphere_Entry.pMaterial);
@@ -3268,9 +3325,23 @@ void RENDERER::ANARI::BuildScene (const std::vector<SPHERE_DATA>& aSphere_Data, 
          anariCommitParameters (m_pDevice, Sphere_Entry.pGeometry);
          anariRelease (m_pDevice, pPositionArray);
 
-         Sphere_Entry.pMaterial = anariNewMaterial (m_pDevice, "matte");
-         float afColor[3] = { Sphere_Data.rgbColor.fR, Sphere_Data.rgbColor.fG, Sphere_Data.rgbColor.fB };
-         anariSetParameter (m_pDevice, Sphere_Entry.pMaterial, "color", ANARI_FLOAT32_VEC3, afColor);
+         if (Sphere_Data.bEmissive)
+         {
+            // A star glows on its own -- its appearance must NOT depend on being
+            // lit. "matte" is diffuse (needs a light source), so an untextured star
+            // rendered matte goes black the instant nothing illuminates it. "unlit"
+            // shows its colour at full brightness with no shading -- exactly a
+            // self-luminous star -- and is the same shader the textured star uses.
+            Sphere_Entry.pMaterial = anariNewMaterial (m_pDevice, "unlit");
+            float afColor[3] = { Sphere_Data.rgbColor.fR, Sphere_Data.rgbColor.fG, Sphere_Data.rgbColor.fB };
+            anariSetParameter (m_pDevice, Sphere_Entry.pMaterial, "color", ANARI_FLOAT32_VEC3, afColor);
+         }
+         else
+         {
+            Sphere_Entry.pMaterial = anariNewMaterial (m_pDevice, "matte");
+            float afColor[3] = { Sphere_Data.rgbColor.fR, Sphere_Data.rgbColor.fG, Sphere_Data.rgbColor.fB };
+            anariSetParameter (m_pDevice, Sphere_Entry.pMaterial, "color", ANARI_FLOAT32_VEC3, afColor);
+         }
          anariCommitParameters (m_pDevice, Sphere_Entry.pMaterial);
 
          Sphere_Entry.pSurface = anariNewSurface (m_pDevice);
@@ -3627,7 +3698,7 @@ void RENDERER::ANARI::UpdateScene (const std::vector<SPHERE_DATA>& aSphere_Data,
       SCENE_STATE::PANEL_ENTRY& Panel_Entry = S.aPanel_Entry[i];
       const PANEL_DATA&         Panel_Data  = aPanel_Data[i];
 
-      if (Panel_Entry.nSerial != Panel_Data.nSerial)
+      if (Panel_Entry.nSerial != Panel_Data.nSerial  ||  Panel_Entry.pPixelKey != Panel_Data.pbPixels)
          PanelEntry_RefreshImage (m_pDevice, S, Panel_Entry, Panel_Data);
 
       if (std::memcmp (Panel_Entry.m16Comm, Panel_Data.mWorld.f, sizeof (Panel_Entry.m16Comm)) != 0)

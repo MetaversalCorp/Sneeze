@@ -41,9 +41,12 @@
 #include "Container.h"
 #include "Context.h"
 #include "Scene.h"
+#include "CameraFrame.h"
 #include "context/viewport/Viewport.h"
+#include "scene/RmcObject.h"
 #include "wasm/Chrono.h"
 #include <cmath>
+#include <cstring>
 #include <functional>
 #include <thread>
 #include <utility>
@@ -60,7 +63,8 @@ JOB_COMPOSITOR::JOB_COMPOSITOR (VIEWPORT* pViewport) :
    m_bBusy        (false),
    m_bCancelled   (false),
    m_nLastFrame   (0),
-   m_dRenderScale (0.0f)
+   m_dRenderScale (0.0f),
+   m_bCameraHeld  (false)
 {
 }
 
@@ -267,6 +271,247 @@ static double Mat4_Scale (const MAT4& m)
    return (dCol0 + dCol1 + dCol2) / 3.0;
 }
 
+static RMAP::MAP::MAP_OBJECT::VEC3 Mat4_Column (const MAT4& m, int nCol)
+{
+   RMAP::MAP::MAP_OBJECT::VEC3 vColumn;
+   vColumn.dX = m.d[nCol * 4 + 0];
+   vColumn.dY = m.d[nCol * 4 + 1];
+   vColumn.dZ = m.d[nCol * 4 + 2];
+   return vColumn;
+}
+
+static double Vec3_Dot (const RMAP::MAP::MAP_OBJECT::VEC3& a, const RMAP::MAP::MAP_OBJECT::VEC3& b)
+{
+   return a.dX * b.dX + a.dY * b.dY + a.dZ * b.dZ;
+}
+
+static RMAP::MAP::MAP_OBJECT::VEC3 Vec3_Cross (const RMAP::MAP::MAP_OBJECT::VEC3& a, const RMAP::MAP::MAP_OBJECT::VEC3& b)
+{
+   RMAP::MAP::MAP_OBJECT::VEC3 vCross;
+   vCross.dX = a.dY * b.dZ - a.dZ * b.dY;
+   vCross.dY = a.dZ * b.dX - a.dX * b.dZ;
+   vCross.dZ = a.dX * b.dY - a.dY * b.dX;
+   return vCross;
+}
+
+// Ray against the panel quad. The quad is anchor + s * vAxisX + t * vAxisY
+// with s and t in [-0.5, 0.5] (the axes are the full width and height, and
+// the anchor is the centre). Accepts either face. dK is the ray distance.
+static bool Ray_Quad (const RMAP::MAP::MAP_OBJECT::VEC3& vOrigin, const RMAP::MAP::MAP_OBJECT::VEC3& vDir, const RMAP::MAP::MAP_OBJECT::VEC3& vAnchor, const RMAP::MAP::MAP_OBJECT::VEC3& vAxisX, const RMAP::MAP::MAP_OBJECT::VEC3& vAxisY, double& dK, double& dS, double& dT)
+{
+   bool bHit = false;
+   double dXX = Vec3_Dot (vAxisX, vAxisX);
+   double dYY = Vec3_Dot (vAxisY, vAxisY);
+
+   if (dXX > 1.0e-18  &&  dYY > 1.0e-18)
+   {
+      RMAP::MAP::MAP_OBJECT::VEC3 vNormal = Vec3_Cross (vAxisX, vAxisY);
+      double dDen = Vec3_Dot (vDir, vNormal);
+
+      if (std::fabs (dDen) > 1.0e-12)
+      {
+         RMAP::MAP::MAP_OBJECT::VEC3 vOff;
+         vOff.dX = vAnchor.dX - vOrigin.dX;
+         vOff.dY = vAnchor.dY - vOrigin.dY;
+         vOff.dZ = vAnchor.dZ - vOrigin.dZ;
+         dK = Vec3_Dot (vOff, vNormal) / dDen;
+
+         if (dK > 1.0e-6)
+         {
+            RMAP::MAP::MAP_OBJECT::VEC3 vRel;
+            vRel.dX = vOrigin.dX + vDir.dX * dK - vAnchor.dX;
+            vRel.dY = vOrigin.dY + vDir.dY * dK - vAnchor.dY;
+            vRel.dZ = vOrigin.dZ + vDir.dZ * dK - vAnchor.dZ;
+            dS = Vec3_Dot (vRel, vAxisX) / dXX;
+            dT = Vec3_Dot (vRel, vAxisY) / dYY;
+            bHit = (dS >= -0.5  &&  dS <= 0.5  &&  dT >= -0.5  &&  dT <= 0.5);
+         }
+      }
+   }
+
+   return bHit;
+}
+
+static RMAP::MAP::MAP_OBJECT::VEC3 Vec3_Unit (const RMAP::MAP::MAP_OBJECT::VEC3& v, const RMAP::MAP::MAP_OBJECT::VEC3& vFallback)
+{
+   RMAP::MAP::MAP_OBJECT::VEC3 vUnit = vFallback;
+   double dLen = v.Length ();
+   if (dLen > 1.0e-9)
+   {
+      vUnit.dX = v.dX / dLen;
+      vUnit.dY = v.dY / dLen;
+      vUnit.dZ = v.dZ / dLen;
+   }
+   return vUnit;
+}
+
+// Orthonormal screen up for the camera, matching Filament's lookTo: right is
+// forward x up-hint, screen up is right x forward. When the hint is parallel
+// to the view, the hint is cycled so the basis still exists.
+static RMAP::MAP::MAP_OBJECT::VEC3 Camera_ScreenUp (const RMAP::MAP::MAP_OBJECT::VEC3& vDirection, const RMAP::MAP::MAP_OBJECT::VEC3& vUpHint)
+{
+   RMAP::MAP::MAP_OBJECT::VEC3 vForward = Vec3_Unit (vDirection, { 1.0, 0.0, 0.0 });
+   RMAP::MAP::MAP_OBJECT::VEC3 vHint    = vUpHint;
+   RMAP::MAP::MAP_OBJECT::VEC3 vHintUnit = Vec3_Unit (vHint, { 0.0, 0.0, 1.0 });
+
+   if (std::fabs (Vec3_Dot (vForward, vHintUnit)) > 0.999)
+   {
+      vHint.dX = vUpHint.dZ;
+      vHint.dY = vUpHint.dX;
+      vHint.dZ = vUpHint.dY;
+   }
+
+   RMAP::MAP::MAP_OBJECT::VEC3 vRight = Vec3_Unit (Vec3_Cross (vForward, vHint), { 0.0, 1.0, 0.0 });
+   return Vec3_Cross (vRight, vForward);
+}
+
+// Scene is sized so its root-anchored bounding sphere maps to this many render
+// units, keeping coordinates float-friendly and framed by the default camera.
+// FOV-scaled panel height is a fraction of that framed view; the width follows
+// the quad's aspect. Node-scale panels ignore the fraction.
+static constexpr double TARGET_EXTENT    = 5.0;
+static constexpr double PANEL_FOV_HEIGHT = 0.26;
+
+// Layout pixels from the authored size. A zero axis follows dAspect so the
+// canvas matches the quad and texels stay square. bDensity then multiplies
+// both axes (RmlUi's dp ratio) and is lowered until the raster fits the cap.
+static void Panel_ResolveRaster (int nWidth, int nHeight, int nDensity, double dAspect, int& nRasterW, int& nRasterH, float& dDensity)
+{
+   if (dAspect < 1.0e-6)
+      dAspect = 1.0;
+
+   int nW = 0;
+   int nH = 0;
+
+   if (nWidth > 0  &&  nHeight > 0)
+   {
+      nW = nWidth;
+      nH = nHeight;
+   }
+   else if (nHeight > 0)
+   {
+      nH = nHeight;
+      nW = static_cast<int> (std::lround (static_cast<double> (nHeight) * dAspect));
+   }
+   else if (nWidth > 0)
+   {
+      nW = nWidth;
+      nH = static_cast<int> (std::lround (static_cast<double> (nWidth) / dAspect));
+   }
+   else
+   {
+      nH = PANEL_TEX_REF_H;
+      nW = static_cast<int> (std::lround (static_cast<double> (PANEL_TEX_REF_H) * dAspect));
+   }
+
+   if (nW < 1) nW = 1;
+   if (nH < 1) nH = 1;
+
+   int nDen = nDensity;
+   if (nDen < 1)
+      nDen = 1;
+   if (nDen > PANEL_DENSITY_MAX)
+      nDen = PANEL_DENSITY_MAX;
+
+   while (nDen > 1  &&  (nW > PANEL_TEX_MAX / nDen  ||  nH > PANEL_TEX_MAX / nDen))
+      nDen--;
+
+   if (nW > PANEL_TEX_MAX) nW = PANEL_TEX_MAX;
+   if (nH > PANEL_TEX_MAX) nH = PANEL_TEX_MAX;
+
+   nRasterW = nW * nDen;
+   nRasterH = nH * nDen;
+   dDensity = static_cast<float> (nDen);
+}
+
+// Quad axes in render units. Column 0 is the panel's right (full width),
+// column 1 its up (full height), column 2 a unit normal. FOV size ignores
+// the node's scale. Node size is Bound.xy metres times the world-matrix
+// column lengths (accumulated scale) times dRenderScale. Billboard modes
+// replace the node's rotation; kOFF keeps it.
+static void Panel_Axes (uint8_t bScale, uint8_t bBillboard, const MAT4& mWorld, double dBoundW, double dBoundH, double dRenderScale, const RMAP::MAP::MAP_OBJECT::VEC3& vAnchor, const RMAP::MAP::MAP_OBJECT::VEC3& vEye, const RMAP::MAP::MAP_OBJECT::VEC3& vScreenUp, RMAP::MAP::MAP_OBJECT::VEC3& vAxisX, RMAP::MAP::MAP_OBJECT::VEC3& vAxisY, RMAP::MAP::MAP_OBJECT::VEC3& vAxisZ)
+{
+   RMAP::MAP::MAP_OBJECT::VEC3 vCol0 = Mat4_Column (mWorld, 0);
+   RMAP::MAP::MAP_OBJECT::VEC3 vCol1 = Mat4_Column (mWorld, 1);
+
+   bool bNode = (bScale == PANEL_PROPERTIES::kNODE);
+   double dWidth  = 0.0;
+   double dHeight = 0.0;
+
+   if (bNode)
+   {
+      dWidth  = dBoundW * vCol0.Length () * dRenderScale;
+      dHeight = dBoundH * vCol1.Length () * dRenderScale;
+   }
+   else
+   {
+      double dAspect = (dBoundH > 0.0) ? (dBoundW / dBoundH) : 1.0;
+      dHeight = PANEL_FOV_HEIGHT * TARGET_EXTENT;
+      dWidth  = dHeight * dAspect;
+   }
+
+   if (bBillboard == PANEL_PROPERTIES::kOFF)
+   {
+      if (bNode)
+      {
+         vAxisX = vCol0 * (dBoundW * dRenderScale);
+         vAxisY = vCol1 * (dBoundH * dRenderScale);
+      }
+      else
+      {
+         vAxisX = Vec3_Unit (vCol0, { 1.0, 0.0, 0.0 }) * dWidth;
+         vAxisY = Vec3_Unit (vCol1, { 0.0, 1.0, 0.0 }) * dHeight;
+      }
+
+      RMAP::MAP::MAP_OBJECT::VEC3 vCol2 = Mat4_Column (mWorld, 2);
+      RMAP::MAP::MAP_OBJECT::VEC3 vFallback = Vec3_Cross (Vec3_Unit (vAxisX, { 1.0, 0.0, 0.0 }), Vec3_Unit (vAxisY, { 0.0, 1.0, 0.0 }));
+      vAxisZ = Vec3_Unit (vCol2, Vec3_Unit (vFallback, { 0.0, 0.0, 1.0 }));
+   }
+   else
+   {
+      RMAP::MAP::MAP_OBJECT::VEC3 vToEye;
+      vToEye.dX = vEye.dX - vAnchor.dX;
+      vToEye.dY = vEye.dY - vAnchor.dY;
+      vToEye.dZ = vEye.dZ - vAnchor.dZ;
+
+      RMAP::MAP::MAP_OBJECT::VEC3 vNormal = Vec3_Unit (vToEye, { 1.0, 0.0, 0.0 });
+      bool bPlaced = false;
+
+      if (bBillboard == PANEL_PROPERTIES::kCAMERA)
+      {
+         double dAlong = Vec3_Dot (vScreenUp, vNormal);
+         RMAP::MAP::MAP_OBJECT::VEC3 vPlane;
+         vPlane.dX = vScreenUp.dX - vNormal.dX * dAlong;
+         vPlane.dY = vScreenUp.dY - vNormal.dY * dAlong;
+         vPlane.dZ = vScreenUp.dZ - vNormal.dZ * dAlong;
+
+         if (vPlane.Length () > 1.0e-6)
+         {
+            RMAP::MAP::MAP_OBJECT::VEC3 vUp    = Vec3_Unit (vPlane, { 0.0, 0.0, 1.0 });
+            RMAP::MAP::MAP_OBJECT::VEC3 vRight = Vec3_Unit (Vec3_Cross (vUp, vNormal), { 1.0, 0.0, 0.0 });
+            vUp = Vec3_Cross (vNormal, vRight);
+            vAxisX = vRight * dWidth;
+            vAxisY = vUp * dHeight;
+            vAxisZ = vNormal;
+            bPlaced = true;
+         }
+      }
+
+      if (!bPlaced)
+      {
+         RMAP::MAP::MAP_OBJECT::VEC3 vRightRaw;
+         vRightRaw.dX = -vNormal.dY;
+         vRightRaw.dY =  vNormal.dX;
+         vRightRaw.dZ =  0.0;
+         RMAP::MAP::MAP_OBJECT::VEC3 vRight = Vec3_Unit (vRightRaw, { 1.0, 0.0, 0.0 });
+         RMAP::MAP::MAP_OBJECT::VEC3 vUp    = Vec3_Cross (vNormal, vRight);
+         vAxisX = vRight * dWidth;
+         vAxisY = vUp * dHeight;
+         vAxisZ = vNormal;
+      }
+   }
+}
+
 // A body's visible radius from its true radius (metres) and the scene scale.
 static float MagnifyRadius (double dRadiusM, double dScale, bool bMoon)
 {
@@ -280,9 +525,6 @@ static float MagnifyRadius (double dRadiusM, double dScale, bool bMoon)
    return static_cast<float> (dRender);
 }
 
-// Scene is sized so its root-anchored bounding sphere maps to this many render
-// units, keeping coordinates float-friendly and framed by the default camera.
-static constexpr double TARGET_EXTENT = 5.0;
 static constexpr double MIN_REACH     = 1e-6;
 
 // Proximity-driven lazy loading (screen-space LOD): a map-managed node loads its
@@ -516,8 +758,21 @@ struct PANEL_BUILD
    const uint8_t*                pbPixels;      // straight-alpha RGBA8, top-down (owned by the panel node)
    DIM2                          dim;           // pixel buffer dimensions
    uint32_t                      nSerial;       // UI_PANEL raster generation
-   double                        dAspect;       // panel width / height (quad shape only)
-   RMAP::MAP::MAP_OBJECT::VEC3   vWorld;        // node world position (metres)
+   uint64_t                      qwObjectIx;    // composed OBJECTIX of the emitting node
+   NODE*                         pNode;         // emitting node; valid while the live lock is held
+   MAT4                          mWorld;        // node world transform, metres
+   double                        dBoundW;       // Bound.Max.x, metres
+   double                        dBoundH;       // Bound.Max.y, metres
+   uint8_t                       bScale;        // PANEL_PROPERTIES::eSCALE
+   uint8_t                       bBillboard;    // PANEL_PROPERTIES::eBILLBOARD
+   uint8_t                       bFilter;       // PANEL_PROPERTIES::eFILTER
+};
+
+struct PANEL_CLICK
+{
+   CONTAINER*  pContainer;
+   uint64_t    twFabricIx;
+   std::string sId;
 };
 
 // One glTF/GLB draw gathered during traversal. mWorld is the draw's full world
@@ -960,26 +1215,58 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t tmNow, 
       }
       else if (pObj->m_wClass == RMAP::MAP::MAP_OBJECT_CLASS_PANEL)
       {
-         // A panel manifests as a flat, textured quad. The UI is rasterized here,
-         // on the compositor thread (the only thread that touches both RmlUi and
-         // the renderer); the cost is paid once and cached, so re-traversal each
-         // frame is cheap. Panels are chrome, not scene geometry: they do NOT
-         // contribute to dMaxReach, so a panel never changes how the 3D content
-         // is framed. Bound.d3Max[0,1] gives only the quad's aspect ratio; the
-         // panel's world position rides the node's TRS (captured here) and its
-         // on-screen size is resolved at the flatten seam (below).
-         double dPanelW = Pod.Bound.d3Max[0];
-         double dPanelH = Pod.Bound.d3Max[1];
+         // A panel is a textured quad. Raster size, scale mode, and billboard
+         // mode come from the properties region (see PANEL_PROPERTIES). The
+         // document is rasterized here, on the compositor thread; an unchanged
+         // canvas is cached. FOV panels need Bound.xy for their aspect. Node-
+         // scale panels also need a positive accumulated scale.
+         PANEL_PROPERTIES PanelProps;
+         std::memcpy (&PanelProps, &Pod.Properties, sizeof (PanelProps));
 
-         if (dPanelW > 0.0  &&  dPanelH > 0.0  &&  pNode->Render (pEngine, 512, 512)  && pNode->Pixels ())
+         double dBoundW = Pod.Bound.d3Max[0];
+         double dBoundH = Pod.Bound.d3Max[1];
+         double dScaleX = Mat4_Column (wfChild.mWorld, 0).Length ();
+         double dScaleY = Mat4_Column (wfChild.mWorld, 1).Length ();
+         bool   bNode   = (PanelProps.bScale == PANEL_PROPERTIES::kNODE);
+         bool   bSized  = false;
+         double dAspect = 1.0;
+
+         if (bNode)
+         {
+            if (dBoundW > 0.0  &&  dBoundH > 0.0  &&  dScaleX > 0.0  &&  dScaleY > 0.0)
+            {
+               bSized  = true;
+               dAspect = (dBoundW * dScaleX) / (dBoundH * dScaleY);
+            }
+         }
+         else if (dBoundW > 0.0  &&  dBoundH > 0.0)
+         {
+            bSized  = true;
+            dAspect = dBoundW / dBoundH;
+         }
+
+         int   nRasterW = 0;
+         int   nRasterH = 0;
+         float dDensity = 1.0f;
+
+         if (bSized)
+            Panel_ResolveRaster (PanelProps.nWidth, PanelProps.nHeight, PanelProps.bDensity, dAspect, nRasterW, nRasterH, dDensity);
+
+         if (bSized  &&  pNode->Render (pEngine, nRasterW, nRasterH, dDensity)  &&  pNode->Pixels ())
          {
             PANEL_BUILD panel;
-            panel.pbPixels  = pNode->Pixels ();
-            panel.dim.nW    = pNode->Width ();
-            panel.dim.nH    = pNode->Height ();
-            panel.nSerial   = pNode->Serial ();
-            panel.dAspect   = dPanelW / dPanelH;
-            panel.vWorld    = vWorld;
+            panel.pbPixels   = pNode->Pixels ();
+            panel.dim.nW     = pNode->Width ();
+            panel.dim.nH     = pNode->Height ();
+            panel.nSerial    = pNode->Serial ();
+            panel.qwObjectIx = OBJECTIX_COMPOSE (pObj->m_wClass, pNode->ObjectIx ());
+            panel.pNode      = pNode;
+            panel.mWorld     = wfChild.mWorld;
+            panel.dBoundW    = dBoundW;
+            panel.dBoundH    = dBoundH;
+            panel.bScale     = PanelProps.bScale;
+            panel.bBillboard = PanelProps.bBillboard;
+            panel.bFilter    = PanelProps.bFilter;
             aPanel.push_back (panel);
          }
       }
@@ -1087,7 +1374,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       VIEWPORT::VIEW& View = pViewport->View ();
 
 #ifdef TEMPORARY_DIGIT_KEYS
-      if (Input.nDigits)
+      if (Input.nDigits || Input.nKeyEdges)
       {
          SCENE*     pScene     = pViewport->Scene ();
          FABRIC*    pFabric    = pScene ? pScene->Fabric_Primary () : nullptr;
@@ -1095,11 +1382,16 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
 
          if (pContainer)
          {
+            // Digits are codes 0..9. Queued edges are ASCII: uppercase letters,
+            // or the unshifted character for other bare keys.
             for (int nDigit = 0; nDigit <= 9; nDigit++)
             {
                if (Input.nDigits & (1u << nDigit))
                   pContainer->Digit_Notify (pFabric->FabricIx (), (uint64_t) nDigit);
             }
+
+            for (int i = 0; i < Input.nKeyEdges; i++)
+               pContainer->Digit_Notify (pFabric->FabricIx (), Input.aKeyEdge[i]);
          }
       }
 #endif
@@ -1118,7 +1410,9 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
           ||  Input.bKeySpace  ||  Input.bKeyCtrl)
          pViewport->Camera_Deactivate ();
 
-      View.Update (Input.nMouseDX, Input.nMouseDY, Input.dScrollY, Input.bMouseLeft, Input.bMouseRight,
+      bool bLook = Input.bMouseLeft  &&  !pViewport->Ray_Captured ();
+
+      View.Update (Input.nMouseDX, Input.nMouseDY, Input.dScrollY, bLook, Input.bMouseRight,
                    Input.bKeyA, Input.bKeyS, Input.bKeyD, Input.bKeyW,
                    Input.bKeySpace, Input.bKeyCtrl, Input.dMoveScale, dDeltaSeconds);
 
@@ -1223,6 +1517,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       if (pViewport->Scene_Invalidate_Consume ())
       {
          pJob_Compositor->m_mapExtent.clear ();
+         pJob_Compositor->m_bCameraHeld = false;
          pRenderer->InvalidateScene ();
       }
 
@@ -1232,6 +1527,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       // takes the same lock before deleting a node, so a panel (and its pixel
       // buffer) cannot be freed while this frame is still rasterizing or uploading it.
       CONTEXT* pContext_Live = pScene ? pScene->Context () : nullptr;
+      std::vector<PANEL_CLICK> aClick;
 
       if (pContext_Live)
          pContext_Live->Live_Lock ();
@@ -1250,10 +1546,34 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
 
       // One uniform per-scene render scale, applied at this single flatten seam:
       // metres (double) -> render units (float). Sized so the root-anchored
-      // bounding sphere fills TARGET_EXTENT and the default camera frames it.
-      // Every renderable -- celestial and physical alike -- rides this one scale.
-      double dRenderScale = (dMaxReach > MIN_REACH) ? (TARGET_EXTENT / dMaxReach) : 1.0;
+      // bounding sphere fills TARGET_EXTENT and the default camera frames it,
+      // unless the primary fabric held the bounds or named a scale. Every
+      // renderable -- celestial and physical alike -- rides this one scale.
+      // The tree walk above is unchanged.
+      CAMERA_FRAME Frame;
+
+      if (pScene)
+         Frame = pScene->CameraFrame ();
+
+      double dRenderScale = CameraFrame_Scale (Frame, dMaxReach, TARGET_EXTENT, MIN_REACH);
       pJob_Compositor->m_dRenderScale = static_cast<float> (dRenderScale);
+
+      // Camera basis in world metres, for the host to turn a screen pixel into
+      // a ray that matches this frame. Published after the scale is known.
+      {
+         RMAP::MAP::MAP_OBJECT::VEC3 vForward = Vec3_Unit (Camera.vDirection, { 1.0, 0.0, 0.0 });
+         RMAP::MAP::MAP_OBJECT::VEC3 vUp      = Camera_ScreenUp (Camera.vDirection, Camera.vUp);
+         RMAP::MAP::MAP_OBJECT::VEC3 vRight   = Vec3_Unit (Vec3_Cross (vForward, vUp), { 0.0, 1.0, 0.0 });
+
+         pViewport->Pointer_Basis (
+            vEye.dX / dRenderScale, vEye.dY / dRenderScale, vEye.dZ / dRenderScale,
+            vForward.dX, vForward.dY, vForward.dZ,
+            vRight.dX, vRight.dY, vRight.dZ,
+            vUp.dX, vUp.dY, vUp.dZ,
+            std::tan (static_cast<double> (Camera.fFovY) * 0.5),
+            static_cast<double> (Camera.fAspect),
+            nW, nH);
+      }
 
       // Clip planes are chosen as rational WORLD distances, then converted to
       // render units (x dRenderScale) so the viewing range no longer rides the
@@ -1299,18 +1619,14 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
          Camera.vPosition  = vEyePose;
          Camera.vDirection = vDir;
          Camera.vUp        = { 0.0, 0.0, 1.0 };
-
-         // Keep orbit VIEW in sync for mouse takeover after Camera_Deactivate.
-         double dDistance = 1.5 * dRenderScale;
-         if (dDistance < 1e-6) dDistance = 10.0;
-
-         View.m_vTarget    = vEyePose + vDir * dDistance;
-         View.m_dDistance  = static_cast<float> (dDistance);
-         View.m_dPhi      = static_cast<float> (std::asin (std::max (-1.0, std::min (1.0, -vDir.dZ))));
-         View.m_dTheta    = static_cast<float> (std::atan2 (-vDir.dY, -vDir.dX));
       }
 
       pRenderer->SetCamera (Camera);
+
+      // Scene pose -> orbit. The conversion itself lives in CameraFrame.cpp so
+      // a fabric can hold it. User interaction deactivates the pose above, and
+      // that still wins over a held frame.
+      CameraFrame_Pose (Frame, pViewport, dRenderScale, dMaxReach, MIN_REACH, pJob_Compositor->m_bCameraHeld);
 
       std::vector<SPHERE_DATA> aSphere_Data;
       aSphere_Data.reserve (aSphereBuild.size ());
@@ -1393,54 +1709,94 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
          aBox_Data.push_back (Box_Data);
       }
 
-      // A panel's on-screen size still rides the framed scene (its Bound carries
-      // only the quad's aspect ratio, so one absolute metre size need not suit
-      // both a planetary system and a city block), but its PLACEMENT comes from
-      // the node's world transform, flattened through the same dRenderScale as
-      // every other renderable. The panel is billboarded toward the camera (its
-      // +Z normal tracks the eye) so it stays readable from any orbit angle
-      // instead of being seen edge-on. Billboarding per node is a future panel
-      // property.
+      // Panel placement. FOV mode (the default) keeps a constant fraction of
+      // the framed view. Node-scale mode uses Bound.xy metres times the node's
+      // accumulated scale. Billboard 0 aims at the eye with world up; 1 aims
+      // at the eye and rolls to the camera's screen up; 2 keeps the node's
+      // rotation. The anchor is the node translation times dRenderScale.
+      RMAP::MAP::MAP_OBJECT::VEC3 vScreenUp = Camera_ScreenUp (Camera.vDirection, Camera.vUp);
+
       std::vector<PANEL_DATA> aPanel_Data;
       aPanel_Data.reserve (aPanelBuild.size ());
+
+      // The host's ray is world metres. Panel quads are in render units, which
+      // is that same space scaled about the origin.
+      bool bRay = Input.bRay;
+      RMAP::MAP::MAP_OBJECT::VEC3 vRayO = { 0.0, 0.0, 0.0 };
+      RMAP::MAP::MAP_OBJECT::VEC3 vRayD = { 0.0, 0.0, 0.0 };
+      NODE*    pHit    = nullptr;
+      uint64_t qwHit   = 0;
+      int      nHitX   = 0;
+      int      nHitY   = 0;
+      double   dHitK   = 0.0;
+      bool     bHaveHit = false;
+
+      if (bRay)
+      {
+         RMAP::MAP::MAP_OBJECT::VEC3 vDir = { Input.aRayDirection[0], Input.aRayDirection[1], Input.aRayDirection[2] };
+
+         if (vDir.Length () > 1.0e-12)
+         {
+            vRayO.dX = Input.aRayOrigin[0] * dRenderScale;
+            vRayO.dY = Input.aRayOrigin[1] * dRenderScale;
+            vRayO.dZ = Input.aRayOrigin[2] * dRenderScale;
+            vRayD = Vec3_Unit (vDir, { 0.0, 0.0, 0.0 });
+         }
+         else
+            bRay = false;
+      }
+
       for (const auto& pb : aPanelBuild)
       {
-         double dHeight = 0.26 * TARGET_EXTENT;          // quad height, render units
-         double dWidth  = dHeight * pb.dAspect;
+         RMAP::MAP::MAP_OBJECT::VEC3 vAnchor;
+         vAnchor.dX = pb.mWorld.d[12] * dRenderScale;
+         vAnchor.dY = pb.mWorld.d[13] * dRenderScale;
+         vAnchor.dZ = pb.mWorld.d[14] * dRenderScale;
 
-         RMAP::MAP::MAP_OBJECT::VEC3 vAnchor = pb.vWorld * dRenderScale;
+         RMAP::MAP::MAP_OBJECT::VEC3 vAxisX;
+         RMAP::MAP::MAP_OBJECT::VEC3 vAxisY;
+         RMAP::MAP::MAP_OBJECT::VEC3 vAxisZ;
+         Panel_Axes (pb.bScale, pb.bBillboard, pb.mWorld, pb.dBoundW, pb.dBoundH, dRenderScale, vAnchor, vEye, vScreenUp, vAxisX, vAxisY, vAxisZ);
 
-         // Billboard basis: +Z (panel local normal) points at the eye; world-up = (0,0,1).
-         RMAP::MAP::MAP_OBJECT::VEC3   vNormal = { vEye.dX - vAnchor.dX, vEye.dY - vAnchor.dY, vEye.dZ - vAnchor.dZ };
-         double dNLen   = vNormal.Length ();
-         if (dNLen < 1e-9) { vNormal = { 1.0, 0.0, 0.0 }; dNLen = 1.0; }
-         vNormal.dX /= dNLen; vNormal.dY /= dNLen; vNormal.dZ /= dNLen;
+         if (bRay  &&  pb.pNode  &&  pb.dim.nW > 0  &&  pb.dim.nH > 0)
+         {
+            double dK = 0.0;
+            double dS = 0.0;
+            double dT = 0.0;
 
-         // right = normalize(worldUp x normal); worldUp = (0,0,1)
-         RMAP::MAP::MAP_OBJECT::VEC3   vRight = { -vNormal.dY, vNormal.dX, 0.0 };
-         double dRLen  = vRight.Length ();
-         if (dRLen < 1e-9) { vRight = { 1.0, 0.0, 0.0 }; dRLen = 1.0; }
-         vRight.dX /= dRLen; vRight.dY /= dRLen;
+            if (Ray_Quad (vRayO, vRayD, vAnchor, vAxisX, vAxisY, dK, dS, dT)  &&  (!bHaveHit  ||  dK < dHitK))
+            {
+               double dU = dS + 0.5;
+               double dV = 0.5 - dT;
+               int nX = static_cast<int> (dU * pb.dim.nW);
+               int nY = static_cast<int> (dV * pb.dim.nH);
 
-         // up = normal x right
-         RMAP::MAP::MAP_OBJECT::VEC3 vUp;
+               if (nX < 0) nX = 0;
+               if (nY < 0) nY = 0;
+               if (nX >= pb.dim.nW) nX = pb.dim.nW - 1;
+               if (nY >= pb.dim.nH) nY = pb.dim.nH - 1;
 
-         vUp.dX = vNormal.dY * vRight.dZ - vNormal.dZ * vRight.dY;
-         vUp.dY = vNormal.dZ * vRight.dX - vNormal.dX * vRight.dZ;
-         vUp.dZ = vNormal.dX * vRight.dY - vNormal.dY * vRight.dX;
+               bHaveHit = true;
+               dHitK = dK;
+               pHit = pb.pNode;
+               qwHit = pb.qwObjectIx;
+               nHitX = nX;
+               nHitY = nY;
+            }
+         }
 
          PANEL_DATA Panel_Data;
-         Panel_Data.mWorld.f[0]  = static_cast<float> (vRight.dX * dWidth);
-         Panel_Data.mWorld.f[1]  = static_cast<float> (vRight.dY * dWidth);
-         Panel_Data.mWorld.f[2]  = static_cast<float> (vRight.dZ * dWidth);
+         Panel_Data.mWorld.f[0]  = static_cast<float> (vAxisX.dX);
+         Panel_Data.mWorld.f[1]  = static_cast<float> (vAxisX.dY);
+         Panel_Data.mWorld.f[2]  = static_cast<float> (vAxisX.dZ);
          Panel_Data.mWorld.f[3]  = 0.0f;
-         Panel_Data.mWorld.f[4]  = static_cast<float> (vUp.dX * dHeight);
-         Panel_Data.mWorld.f[5]  = static_cast<float> (vUp.dY * dHeight);
-         Panel_Data.mWorld.f[6]  = static_cast<float> (vUp.dZ * dHeight);
+         Panel_Data.mWorld.f[4]  = static_cast<float> (vAxisY.dX);
+         Panel_Data.mWorld.f[5]  = static_cast<float> (vAxisY.dY);
+         Panel_Data.mWorld.f[6]  = static_cast<float> (vAxisY.dZ);
          Panel_Data.mWorld.f[7]  = 0.0f;
-         Panel_Data.mWorld.f[8]  = static_cast<float> (vNormal.dX);
-         Panel_Data.mWorld.f[9]  = static_cast<float> (vNormal.dY);
-         Panel_Data.mWorld.f[10] = static_cast<float> (vNormal.dZ);
+         Panel_Data.mWorld.f[8]  = static_cast<float> (vAxisZ.dX);
+         Panel_Data.mWorld.f[9]  = static_cast<float> (vAxisZ.dY);
+         Panel_Data.mWorld.f[10] = static_cast<float> (vAxisZ.dZ);
          Panel_Data.mWorld.f[11] = 0.0f;
          Panel_Data.mWorld.f[12] = static_cast<float> (vAnchor.dX);
          Panel_Data.mWorld.f[13] = static_cast<float> (vAnchor.dY);
@@ -1451,7 +1807,49 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
          Panel_Data.dim.nW = pb.dim.nW;
          Panel_Data.dim.nH = pb.dim.nH;
          Panel_Data.nSerial = pb.nSerial;
+         Panel_Data.qwObjectIx = pb.qwObjectIx;
+         Panel_Data.bFilter = pb.bFilter;
          aPanel_Data.push_back (Panel_Data);
+      }
+
+      if (bRay)
+      {
+         uint64_t qwPrev = pViewport->Ray_Panel ();
+
+         if (qwPrev != 0  &&  qwPrev != qwHit)
+         {
+            bool bRelease = Input.bRayUp  &&  !bHaveHit;
+
+            for (const auto& pb : aPanelBuild)
+            {
+               if (pb.qwObjectIx == qwPrev  &&  pb.pNode)
+                  pb.pNode->Pointer (-1, -1, false, bRelease);
+            }
+         }
+
+         if (pHit)
+         {
+            std::string sId = pHit->Pointer (nHitX, nHitY, Input.bRayDown, Input.bRayUp);
+            FABRIC* pFabric = pHit->Fabric ();
+            CONTAINER* pContainer = pFabric ? pFabric->Container () : nullptr;
+
+            if (pContainer  &&  !sId.empty ())
+            {
+               PANEL_CLICK Click;
+               Click.pContainer = pContainer;
+               Click.twFabricIx = pFabric->FabricIx ();
+               Click.sId = sId;
+               aClick.push_back (Click);
+            }
+         }
+
+         pViewport->Ray_Panel (bHaveHit ? qwHit : 0);
+
+         if (Input.bRayDown)
+            pViewport->Ray_Captured (bHaveHit);
+
+         if (Input.bRayUp)
+            pViewport->Ray_Captured (false);
       }
 
       // glTF/GLB draws ride the same single render scale as boxes: the world
@@ -1522,6 +1920,14 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
 
       if (pContext_Live)
          pContext_Live->Live_Unlock ();
+
+      // The guest may close and reopen the panel. That takes the live lock,
+      // so it runs only after this frame has released it.
+      for (const PANEL_CLICK& Click : aClick)
+      {
+         if (Click.pContainer)
+            Click.pContainer->Pointer_Notify (Click.twFabricIx, Click.sId);
+      }
 
       for (auto& Collapse : aCollapse)
       {

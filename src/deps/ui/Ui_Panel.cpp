@@ -19,6 +19,7 @@
 #include <RmlUi/Core.h>
 #include <RmlUi/Core/Context.h>
 #include <RmlUi/Core/ElementDocument.h>
+#include <RmlUi/Core/EventListener.h>
 
 #include <algorithm>
 #include <atomic>
@@ -28,6 +29,16 @@ using namespace SNEEZE::DEP;
 namespace
 {
    std::atomic<int> s_nPanelSeq { 0 };
+
+   // Raster generation, engine-wide rather than per panel. The renderer decides
+   // whether a panel's pixels are the ones it already uploaded by comparing this
+   // value, and it finds a panel by the address of its pixel buffer -- an address
+   // the allocator hands out again once a panel is destroyed. A per-panel counter
+   // made every freshly built panel claim the same generation, so a reused address
+   // carrying a different document looked like an upload already done and the
+   // stale image stayed on screen. One counter for all panels means no two rasters
+   // anywhere ever share a generation.
+   std::atomic<uint32_t> s_nSerialSeq { 0 };
 
    // Default panel document: a translucent, bordered panel with Inter text and
    // a glow on the heading -- proves real RML+CSS (background alpha, borders,
@@ -78,29 +89,69 @@ namespace
       "</rml>";
 } // anonymous namespace
 
+class SNEEZE::DEP::UI_PANEL::CLICK : public Rml::EventListener
+{
+public:
+   explicit CLICK (std::string* pId) : m_pId (pId) {}
+
+   void ProcessEvent (Rml::Event& Event) override
+   {
+      if (!m_pId)
+         return;
+
+      Rml::Element* pElement = Event.GetTargetElement ();
+
+      while (pElement)
+      {
+         const Rml::String& sId = pElement->GetId ();
+
+         if (!sId.empty ())
+         {
+            *m_pId = sId;
+            return;
+         }
+
+         pElement = pElement->GetParentNode ();
+      }
+   }
+
+private:
+   std::string* m_pId;
+};
+
 UI_PANEL::UI_PANEL ()
    : m_pEngine (nullptr)
    , m_pRmlContext (nullptr)
    , m_pDocument (nullptr)
+   , m_pClick (nullptr)
    , m_sSource (szDEFAULT_DOC)
    , m_sName ("panel" + std::to_string (s_nPanelSeq.fetch_add (1)))
    , m_nWidth (0)
    , m_nHeight (0)
+   , m_dDensity (0.0f)
    , m_nSerial (0)
    , m_nWaitLive (0)
    , m_bDirty (true)
+   , m_bOver (false)
+   , m_bListening (false)
 {
+   m_pClick = new CLICK (&m_sClick);
 }
 
 UI_PANEL::~UI_PANEL ()
 {
    SNEEZE::ENGINE::UI_GUARD uiGuard;   // serialize process-global RmlUi access
 
+   DetachClick ();
+
    if (m_pDocument)
    {
       m_pDocument->Close ();
       m_pDocument = nullptr;
    }
+
+   delete m_pClick;
+   m_pClick = nullptr;
    // Remove only this panel's context. The render interface is shared and owned
    // by UI_CONTEXT, so it is not touched here -- that single interface must stay
    // alive for the whole engine so RmlUi never releases a render manager for a
@@ -114,13 +165,82 @@ UI_PANEL::~UI_PANEL ()
 
 void UI_PANEL::Source (const std::string& sSource)
 {
+   // Close() mutates the process-global RmlUi tree. The compositor renders
+   // that tree under the same lock; doing it here without the lock aborts
+   // the host (the failure a live RML rewrite used to hit).
+   SNEEZE::ENGINE::UI_GUARD uiGuard;
+
    m_sSource = sSource;
+   DetachClick ();
    if (m_pDocument)
    {
       m_pDocument->Close ();
       m_pDocument = nullptr;
    }
+   m_bOver = false;
    m_bDirty = true;
+}
+
+void UI_PANEL::DetachClick ()
+{
+   if (m_pDocument  &&  m_pClick  &&  m_bListening)
+   {
+      m_pDocument->RemoveEventListener (Rml::EventId::Click, m_pClick, false);
+      m_bListening = false;
+   }
+}
+
+std::string UI_PANEL::Pointer (int nX, int nY, bool bDown, bool bUp)
+{
+   SNEEZE::ENGINE::UI_GUARD uiGuard;
+
+   std::string sClick;
+   m_sClick.clear ();
+
+   if (m_pRmlContext  &&  m_pDocument)
+   {
+      if (nX < 0  ||  nY < 0)
+      {
+         if (m_bOver)
+         {
+            m_pRmlContext->ProcessMouseLeave ();
+            m_bOver = false;
+            m_bDirty = true;
+         }
+
+         if (bUp)
+         {
+            m_pRmlContext->ProcessMouseButtonUp (0, 0);
+            m_bDirty = true;
+         }
+      }
+      else
+      {
+         bool bMiss = m_pRmlContext->ProcessMouseMove (nX, nY, 0);
+         bool bOver = !bMiss;
+
+         if (bOver != m_bOver)
+         {
+            m_bOver = bOver;
+            m_bDirty = true;
+         }
+
+         if (bDown)
+         {
+            m_pRmlContext->ProcessMouseButtonDown (0, 0);
+            m_bDirty = true;
+         }
+
+         if (bUp)
+         {
+            m_pRmlContext->ProcessMouseButtonUp (0, 0);
+            m_bDirty = true;
+            sClick = m_sClick;
+         }
+      }
+   }
+
+   return sClick;
 }
 
 bool UI_PANEL::EnsureDocument ()
@@ -133,6 +253,13 @@ bool UI_PANEL::EnsureDocument ()
       if (m_pDocument)
       {
          m_pDocument->Show ();
+
+         if (m_pClick  &&  !m_bListening)
+         {
+            m_pDocument->AddEventListener (Rml::EventId::Click, m_pClick, false);
+            m_bListening = true;
+         }
+
          bResult = true;
       }
       else if (m_pEngine)
@@ -144,13 +271,16 @@ bool UI_PANEL::EnsureDocument ()
    return bResult;
 }
 
-bool UI_PANEL::Render (ENGINE* pEngine, int nWidth, int nHeight)
+bool UI_PANEL::Render (ENGINE* pEngine, int nWidth, int nHeight, float dDensity)
 {
    SNEEZE::ENGINE::UI_GUARD uiGuard;   // serialize process-global RmlUi access
 
    bool bResult = false;
 
    m_pEngine = pEngine;
+
+   if (dDensity < 1.0f)
+      dDensity = 1.0f;
 
    UI_CONTEXT* pUi_Context = pEngine ? pEngine->Ui_Context () : nullptr;
    UI_RENDER*  pUi_Render  = pUi_Context ? pUi_Context->Render () : nullptr;
@@ -161,28 +291,44 @@ bool UI_PANEL::Render (ENGINE* pEngine, int nWidth, int nHeight)
       // contexts on one interface is the normal RmlUi arrangement; panels render
       // one at a time on the compositor thread, so the interface's single canvas
       // is reused as scratch and the result is copied out per panel.
+      // dDensity scales the 'dp' unit. CSS 'px' stays one texture pixel, so a
+      // document written in dp keeps its layout when the raster is supersampled.
       if (!m_pRmlContext)
       {
          m_pRmlContext = Rml::CreateContext (m_sName, Rml::Vector2i (nWidth, nHeight), pUi_Render);
          if (m_pRmlContext)
+         {
+            m_pRmlContext->SetDensityIndependentPixelRatio (dDensity);
+            m_dDensity = dDensity;
             m_bDirty = true;
+         }
       }
-      else if (m_nWidth != nWidth  ||  m_nHeight != nHeight)
+      else
       {
-         m_pRmlContext->SetDimensions (Rml::Vector2i (nWidth, nHeight));
-         m_bDirty = true;
+         if (m_nWidth != nWidth  ||  m_nHeight != nHeight)
+         {
+            m_pRmlContext->SetDimensions (Rml::Vector2i (nWidth, nHeight));
+            m_bDirty = true;
+         }
+         if (m_dDensity != dDensity)
+         {
+            m_pRmlContext->SetDensityIndependentPixelRatio (dDensity);
+            m_dDensity = dDensity;
+            m_bDirty = true;
+         }
       }
 
       if (m_pRmlContext  &&  EnsureDocument ())
       {
          const bool bLive = pUi_Render->LiveTexture_Update ();
 
-         // A new camera sample only needs the img rect rewritten. Full RmlUi
-         // software-raster of the 512 panel is what dropped a 60 Hz compositor
-         // to ~40 FPS.
-         if (bLive  &&  !m_aStraight.empty ()  &&  pUi_Render->LiveTexture_Stamp (m_aStraight.data (), m_nWidth, m_nHeight))
+         // A new camera sample only needs the img rect rewritten. A full RmlUi
+         // software raster of the panel is what drops a 60 Hz compositor.
+         // A size or density change sets m_bDirty and must take the full path,
+         // because the stamp writes into the previous canvas.
+         if (bLive  &&  !m_bDirty  &&  !m_aStraight.empty ()  &&  pUi_Render->LiveTexture_Stamp (m_aStraight.data (), m_nWidth, m_nHeight))
          {
-            m_nSerial++;
+            m_nSerial = ++s_nSerialSeq;
          }
          else
          {
@@ -253,7 +399,7 @@ void UI_PANEL::Straighten (UI_RENDER* pUi_Render)
       }
    }
 
-   m_nSerial++;
+   m_nSerial = ++s_nSerialSeq;
 }
 
 const uint8_t* UI_PANEL::Pixels () const
