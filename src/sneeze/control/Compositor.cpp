@@ -1445,6 +1445,9 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
 #endif
       }
       Camera.fAspect  = (nW > 0  &&  nH > 0) ? static_cast<float> (nW) / static_cast<float> (nH) : 1.0f;
+      float fHostAspect = 0.0f;
+      if (pHost->FrameAspect (fHostAspect)  &&  fHostAspect > 0.05f)
+         Camera.fAspect = fHostAspect;
 
       // Camera.fNear / fFar are set below, once dRenderScale is known, so the
       // clip range can be expressed in rational world metres and the camera
@@ -1982,21 +1985,10 @@ void AGENT::COMPOSITOR::Execute_Present (JOB_COMPOSITOR* pJob_Compositor)
    {
       const uint32_t* puPixels = pRenderer->GetFrameBuffer ();
 
-      if (puPixels)
-      {
-         pViewport->FrameBuffer_Write (puPixels, pRenderer->GetWidth (), pRenderer->GetHeight ());
-
-         if (pHost)
-         {
-            int nFbW, nFbH;
-            const uint32_t* puFB = pViewport->FrameBuffer_Capture (nFbW, nFbH);
-
-            if (puFB != nullptr)
-               pHost->OnFrameReady (puFB, nFbW, nFbH);
-
-            pViewport->FrameBuffer_Release ();
-         }
-      }
+      // Hand the renderer buffer straight to the host. The Write/Capture path
+      // copied the full frame once more (~20–26 ms on Pico) before OnFrameReady.
+      if (puPixels  &&  pHost)
+         pHost->OnFrameReady (puPixels, pRenderer->GetWidth (), pRenderer->GetHeight ());
    }
 
    pViewport->Accumulate (VIEWPORT::kACCUMULATE_PUBLISH, tpPublishStart);

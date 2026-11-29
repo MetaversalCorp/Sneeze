@@ -5,6 +5,10 @@ drives **face** (`XR_ANDROID_face_tracking`) and **body**
 (`XR_ANDROIDSYS_body_tracking` / aliases) tracking into openxr-free PODs
 consumed by Space-Time Host and OpenNexus.
 
+Pico Host does not use this Android face path. Its session is created in
+`SpaceTimeHost` with `SPACETIME_HOST_PICO`, and `PumpTracking` returns before
+any `XR_ANDROID_face_tracking` read. In-process Pico face is not implemented.
+
 ## Public types
 
 [`include/XrTracking.h`](../../../include/XrTracking.h) — `XR_FACE_STATE` (68 params),

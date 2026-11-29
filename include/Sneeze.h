@@ -127,6 +127,9 @@ namespace SNEEZE
       // Vertical field of view (radians) the host presents the frame with, e.g.
       // an XR eye frustum. Return false to keep the height-scaled default.
       virtual bool  FrameFovY (float& fFovY) { (void) fFovY; return false; }
+
+      // Frustum width / height. Return false to use the framebuffer pixel aspect.
+      virtual bool  FrameAspect (float& fAspect) { (void) fAspect; return false; }
    };
 
    // ------------------------------------------------------------------------

@@ -44,6 +44,18 @@ namespace SNEEZE
          std::vector<uint32_t> aIndex;
          std::vector<uint16_t> aJoint;            // 4 indices per vertex, or empty
          std::vector<float>    aWeight;           // 4 weights per vertex, or empty
+         // Mouth blend-shape deltas (A/I/U/E/O and the same aliases OpenNexus uses).
+         // nSlot: 0 aa, 1 ih, 2 ee, 3 oh, 4 ou. fBind is the VRM bind weight in 0..1.
+         // aDelta is xyz per vertex, same length as aPosition. aPositionRest is the
+         // unmodified POSITION stream so lip sync can rewrite aPosition in place.
+         struct GLTF_VISEME
+         {
+            int                nSlot  = 0;
+            float              fBind  = 1.0f;
+            std::vector<float> aDelta;
+         };
+         std::vector<GLTF_VISEME> aViseme;
+         std::vector<float>       aPositionRest;
          int                   nMaterial = -1;   // index into GLTF_MODEL::aMaterial, -1 = none
          float                 aBoundMin[3] = { 0.0f, 0.0f, 0.0f };
          float                 aBoundMax[3] = { 0.0f, 0.0f, 0.0f };
@@ -163,7 +175,8 @@ namespace SNEEZE
          std::vector<int> aChild;
       };
 
-      // One glTF animation channel (node TRS). Morph weights are not loaded.
+      // One glTF animation channel (node TRS). Animation morph weights are not loaded.
+      // Viseme blend shapes are stored on GLTF_PRIMITIVE::aViseme.
       struct GLTF_CHANNEL
       {
          enum ePATH
@@ -224,7 +237,8 @@ namespace SNEEZE
          std::vector<GLTF_ANIMATION>  aAnimation;
          std::vector<int>             aRoot;      // root node indices of the default scene
          std::vector<GLTF_CONSTRAINT> aConstraint;
-         std::vector<GLTF_HUMANOID>   aHumanoid;  // VRMC_vrm / VRMC_vrm_animation bone map
+         std::vector<GLTF_HUMANOID>   aHumanoid;  // VRMC_vrm / VRMC_vrm_animation / VRM 0 bone map
+         bool                         bLegacyVrm = false; // extensions.VRM (0.x), not VRMC_vrm
       };
 
       class GLTF

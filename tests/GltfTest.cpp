@@ -1734,6 +1734,37 @@ static void TestHumanoidMap ()
    Check (bVrma, "VRMA GLB parsed");
    Check (modelVrma.aHumanoid.size () == 1  &&  modelVrma.aHumanoid[0].sName == "hips"  &&  modelVrma.aHumanoid[0].nNode == 0,
       "VRMC_vrm_animation hips maps to node 0");
+
+   const char* szVrm0 =
+      "{"
+      "\"asset\":{\"version\":\"2.0\"},"
+      "\"scene\":0,"
+      "\"scenes\":[{\"nodes\":[0]}],"
+      "\"nodes\":[{\"translation\":[0,1,0]}],"
+      "\"extensionsUsed\":[\"VRM\"],"
+      "\"extensions\":{\"VRM\":{\"humanoid\":{\"humanBones\":["
+      "{\"bone\":\"hips\",\"node\":0,\"useDefaultValues\":true},"
+      "{\"bone\":\"spine\",\"node\":0,\"useDefaultValues\":true}"
+      "]}}}"
+      "}";
+   std::vector<uint8_t> aVrm0;
+   PackGlb (szVrm0, reinterpret_cast<const uint8_t*> (aPos), sizeof (aPos), aVrm0);
+   SNEEZE::DEP::GLTF_MODEL modelVrm0;
+   bool bVrm0 = SNEEZE::DEP::GLTF::Load (aVrm0.data (), aVrm0.size (), modelVrm0, sError);
+   Check (bVrm0, "VRM 0 GLB parsed");
+   if (!bVrm0)
+      std::printf ("    error: %s\n", sError.c_str ());
+   bool bVrm0Hips = false;
+   bool bVrm0Spine = false;
+   for (const SNEEZE::DEP::GLTF_HUMANOID& bone : modelVrm0.aHumanoid)
+   {
+      if (bone.sName == "hips"  &&  bone.nNode == 0)
+         bVrm0Hips = true;
+      if (bone.sName == "spine"  &&  bone.nNode == 0)
+         bVrm0Spine = true;
+   }
+   Check (modelVrm0.aHumanoid.size () == 2  &&  bVrm0Hips  &&  bVrm0Spine,
+      "VRM 0 humanBones hips and spine map to node 0");
 }
 
 static void TestVrmaRetarget ()

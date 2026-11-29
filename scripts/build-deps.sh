@@ -75,7 +75,9 @@ DEPS_VERIFY_CMAKE="$SNEEZE_DIR/deps/verify.cmake"
 # ---------------------------------------------------------------------------
 
 DEPS_ORDERED=()
-while IFS= read -r _line; do
+while IFS= read -r _line || [[ -n "$_line" ]]; do
+   # Windows checkouts / py launchers may emit CR; ninja rejects 'dep\r' targets.
+   _line="${_line%$'\r'}"
    if [[ -n "$_line" ]]; then DEPS_ORDERED+=("$_line"); fi
 done < <("$PYTHON" "$DEPGRAPH" order)
 if [[ ${#DEPS_ORDERED[@]} -eq 0 ]]; then
