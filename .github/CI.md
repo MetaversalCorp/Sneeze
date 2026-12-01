@@ -8,7 +8,7 @@ if that cache misses, then Sneeze is compiled in that same job.
 
 - **`build.yml`** — orchestrator, one job per platform, calls the reusable workflow
 - **`build-platform.yml`** — reusable workflow for Linux; runs the tiered dep build
-- **`build-macos.yml`** — one macOS job: restore or build every dependency in tier order, then Sneeze
+- **`build-macos.yml`** — one macOS job: restore or build every dependency in tier order, then Sneeze. Also has a manual run (Actions, Build macOS, Run workflow) on `macos-15` with the universal Rust targets
 - **`docs.yml`** — documentation drift check for `docs/` still in this repo (warn-only)
 
 ## Documentation

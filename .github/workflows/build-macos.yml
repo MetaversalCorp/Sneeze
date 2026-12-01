@@ -1,16 +1,29 @@
 name: Build macOS
 
 on:
+  workflow_dispatch:
+    inputs:
+      runs-on:
+        description: "Runner label"
+        required: false
+        default: macos-15
+        type: string
+      rust-targets:
+        description: "Rust targets to install (comma-separated, empty = no rust)"
+        required: false
+        default: "aarch64-apple-darwin,x86_64-apple-darwin"
+        type: string
   workflow_call:
     inputs:
       runs-on:
-        required: true
+        required: false
         type: string
+        default: macos-15
         description: "Runner label"
       rust-targets:
         required: false
         type: string
-        default: ""
+        default: "aarch64-apple-darwin,x86_64-apple-darwin"
         description: "Rust targets to install (comma-separated, empty = no rust)"
     secrets:
       DEP_GIT_TOKEN:
