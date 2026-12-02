@@ -1,6 +1,9 @@
 name: Build macOS
 
 on:
+  push:
+    branches: [main]
+  pull_request:
   workflow_dispatch:
     inputs:
       runs-on:
@@ -29,9 +32,13 @@ on:
       DEP_GIT_TOKEN:
         required: false
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   macos:
-    runs-on: ${{ inputs.runs-on }}
+    runs-on: ${{ inputs.runs-on || 'macos-15' }}
     steps:
       - uses: actions/checkout@v7
 
@@ -55,10 +62,10 @@ jobs:
           echo "Configured DEP_GIT_TOKEN for private github.com clones (len=${#DEP_GIT_TOKEN})"
 
       - name: Install Rust
-        if: inputs.rust-targets != ''
+        if: github.event_name != 'workflow_dispatch' || inputs.rust-targets != ''
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ inputs.rust-targets }}
+          targets: ${{ inputs.rust-targets || 'aarch64-apple-darwin,x86_64-apple-darwin' }}
 
       - name: Restore or build dependencies
         env:

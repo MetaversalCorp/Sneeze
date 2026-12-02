@@ -124,7 +124,7 @@ sudo apt-get update
 sudo apt-get install -y clang lld libc++-dev libc++abi-dev libvulkan-dev libgl-dev libx11-dev ninja-build
 ```
 
-This is the same package set that CI installs (`.github/workflows/build.yml`, the `linux` job's `system-deps`). On Fedora or other distributions, translate the package names — the names above (`libvulkan-dev`, `libgl-dev`, etc.) are Debian-flavor.
+This is the same package set that CI installs (`.github/workflows/build-linux.yml`, the `linux` job's `system-deps`). On Fedora or other distributions, translate the package names — the names above (`libvulkan-dev`, `libgl-dev`, etc.) are Debian-flavor.
 
 Optional — silences a few "Could NOT find" status messages during configure. The deps fall back to bundled or unused paths, so the build still succeeds without these:
 
@@ -483,8 +483,9 @@ Sneeze/
 ├── .github/
 │   ├── CI.md                  CI/CD design doc
 │   └── workflows/
-│       ├── build.yml          CI entry point
-│       └── build-platform.yml Reusable per-platform job
+│       ├── build-linux.yml    Build Linux (push, pull request, manual)
+│       ├── build-macos.yml    Build macOS (push, pull request, manual)
+│       └── build-platform.yml Reusable Linux tier build
 ├── deps/                      Deps CMake project (standalone, never references src/)
 │   ├── dependencies.json      SINGLE SOURCE OF TRUTH: every dep's url/folder/ref + edges
 │   ├── DepGraph.cmake         Exposes the manifest to CMake (DEP_URL_*, DEP_REF_*, ...)

@@ -1,0 +1,22 @@
+name: Build Linux
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    uses: ./.github/workflows/build-platform.yml
+    secrets: inherit
+    with:
+      platform: linux
+      runs-on: ubuntu-22.04
+      cmake-args: "-DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-linux-clang.cmake"
+      rust-targets: ""
+      system-deps: "clang lld libc++-dev libc++abi-dev libvulkan-dev libgl-dev libx11-dev ninja-build"

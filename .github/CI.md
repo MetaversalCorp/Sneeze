@@ -6,9 +6,9 @@ if that cache misses, then Sneeze is compiled in that same job.
 
 ## Workflows
 
-- **`build.yml`** — orchestrator, one job per platform, calls the reusable workflow
+- **`build-linux.yml`** — Build Linux. Push to `main`, pull requests, and a manual run. Calls the reusable Linux workflow
 - **`build-platform.yml`** — reusable workflow for Linux; runs the tiered dep build
-- **`build-macos.yml`** — one macOS job: restore or build every dependency in tier order, then Sneeze. Also has a manual run (Actions, Build macOS, Run workflow) on `macos-15` with the universal Rust targets
+- **`build-macos.yml`** — Build macOS. Push to `main`, pull requests, and a manual run. One runner restores or builds every dependency in tier order, then compiles Sneeze. Manual run defaults to `macos-15` and the universal Rust targets
 - **`docs.yml`** — documentation drift check for `docs/` still in this repo (warn-only)
 
 ## Documentation
@@ -77,9 +77,9 @@ Re-run `python3 scripts/ci-tier-matrix.py` locally to see the live assignment.
 Adding a dep only requires a manifest entry (+ edges); CI picks the tier.
 
 Private deps (`RMAP`, `Map`, and other private Metaversal repos): set repo secret
-`DEP_GIT_TOKEN` (PAT with `contents:read`). `build.yml` passes `secrets: inherit`
+`DEP_GIT_TOKEN` (PAT with `contents:read`). `build-linux.yml` passes `secrets: inherit`
 into `build-platform.yml`, which rewrites `https://github.com/` clones to use the
-token before ExternalProject fetch.
+token before ExternalProject fetch. `build-macos.yml` reads the same secret directly.
 
 ## Per-dep CMake files
 
