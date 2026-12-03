@@ -1,0 +1,101 @@
+diff --git a/src/materials/matte.mat b/src/materials/matte.mat
+index 3977a38..a08cc8a 100644
+--- a/src/materials/matte.mat
++++ b/src/materials/matte.mat
+@@ -49,5 +49,6 @@ fragment {
+         material.baseColor = color;
+         material.roughness = 1.0;
+         material.metallic = 0.0;
++        material.reflectance = 0.0;
+     }
+ }
+diff --git a/src/materials/physicallyBased.mat b/src/materials/physicallyBased.mat
+index 6351c16..6ad40ba 100644
+--- a/src/materials/physicallyBased.mat
++++ b/src/materials/physicallyBased.mat
+@@ -169,6 +169,25 @@ fragment {
+         material.metallic = m;
+         material.roughness = r;
+ 
++        // Scene Assembler look for unmapped dielectrics. Metal-roughness maps stay as authored.
++        if (!materialParams.hasMetallicRoughnessMap && m < 0.01) {
++            float3 albedo = color.rgb;
++            bool isTrim = (albedo.r > 0.35 && albedo.g > 0.28 && albedo.b < 0.50
++                           && (albedo.r + albedo.g) > (albedo.b + 0.75))
++                       || (albedo.r > 0.38 && albedo.g > 0.38 && albedo.b > 0.38
++                           && (albedo.r + albedo.g + albedo.b) > 1.05);
++            if (r >= 0.99) {
++                material.reflectance = 0.0;
++                material.roughness = 1.0;
++            } else if (isTrim) {
++                material.roughness = max(r, 0.35);
++                material.reflectance = mix(0.42, 0.55, clamp((0.68 - r) / 0.33, 0.0, 1.0));
++            } else {
++                material.roughness = max(r, 0.55);
++                material.reflectance = 0.0;
++            }
++        }
++
+         vec3 emissive = materialParams.emissive;
+         if (materialParams.hasEmissiveMap) {
+             vec2 eUv = uvApply(materialParams.emissiveUV, materialParams.emissiveUvMatrix);
+diff --git a/src/materials/physicallyBasedBlend.mat b/src/materials/physicallyBasedBlend.mat
+index 43a3c43..4a60b92 100644
+--- a/src/materials/physicallyBasedBlend.mat
++++ b/src/materials/physicallyBasedBlend.mat
+@@ -170,6 +170,25 @@ fragment {
+         material.metallic = m;
+         material.roughness = r;
+ 
++        // Scene Assembler look for unmapped dielectrics. Metal-roughness maps stay as authored.
++        if (!materialParams.hasMetallicRoughnessMap && m < 0.01) {
++            float3 albedo = color.rgb;
++            bool isTrim = (albedo.r > 0.35 && albedo.g > 0.28 && albedo.b < 0.50
++                           && (albedo.r + albedo.g) > (albedo.b + 0.75))
++                       || (albedo.r > 0.38 && albedo.g > 0.38 && albedo.b > 0.38
++                           && (albedo.r + albedo.g + albedo.b) > 1.05);
++            if (r >= 0.99) {
++                material.reflectance = 0.0;
++                material.roughness = 1.0;
++            } else if (isTrim) {
++                material.roughness = max(r, 0.35);
++                material.reflectance = mix(0.42, 0.55, clamp((0.68 - r) / 0.33, 0.0, 1.0));
++            } else {
++                material.roughness = max(r, 0.55);
++                material.reflectance = 0.0;
++            }
++        }
++
+         vec3 emissive = materialParams.emissive;
+         if (materialParams.hasEmissiveMap) {
+             vec2 eUv = uvApply(materialParams.emissiveUV, materialParams.emissiveUvMatrix);
+diff --git a/src/materials/physicallyBasedMasked.mat b/src/materials/physicallyBasedMasked.mat
+index 69f86cc..613957f 100644
+--- a/src/materials/physicallyBasedMasked.mat
++++ b/src/materials/physicallyBasedMasked.mat
+@@ -170,6 +170,25 @@ fragment {
+         material.metallic = m;
+         material.roughness = r;
+ 
++        // Scene Assembler look for unmapped dielectrics. Metal-roughness maps stay as authored.
++        if (!materialParams.hasMetallicRoughnessMap && m < 0.01) {
++            float3 albedo = color.rgb;
++            bool isTrim = (albedo.r > 0.35 && albedo.g > 0.28 && albedo.b < 0.50
++                           && (albedo.r + albedo.g) > (albedo.b + 0.75))
++                       || (albedo.r > 0.38 && albedo.g > 0.38 && albedo.b > 0.38
++                           && (albedo.r + albedo.g + albedo.b) > 1.05);
++            if (r >= 0.99) {
++                material.reflectance = 0.0;
++                material.roughness = 1.0;
++            } else if (isTrim) {
++                material.roughness = max(r, 0.35);
++                material.reflectance = mix(0.42, 0.55, clamp((0.68 - r) / 0.33, 0.0, 1.0));
++            } else {
++                material.roughness = max(r, 0.55);
++                material.reflectance = 0.0;
++            }
++        }
++
+         vec3 emissive = materialParams.emissive;
+         if (materialParams.hasEmissiveMap) {
+             vec2 eUv = uvApply(materialParams.emissiveUV, materialParams.emissiveUvMatrix);

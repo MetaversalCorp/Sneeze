@@ -150,6 +150,8 @@ namespace SNEEZE
       float                                                 aBoundMin[3]    = { 0.0f, 0.0f, 0.0f };
       float                                                 aBoundMax[3]    = { 0.0f, 0.0f, 0.0f };
       bool                                                  bBound          = false;
+      bool                                                  bViseme         = false;     // mouth blend shapes rewrite pfPosition
+      uint32_t                                              uPositionGen    = 0;         // bumps when lip sync rewrites positions
    };
 
    // A loaded glTF model prepared for rendering. Owns all backing storage: the
@@ -212,6 +214,9 @@ namespace SNEEZE
    // least one drawable primitive was produced.
    bool Gltf_Render_Model_Build (DEP::GLTF_MODEL model, const MAT4& matPlacement, GLTF_RENDER_MODEL& out);
 
+   // Writes the five VRM vowel weights into the viseme meshes. Returns how many draws changed.
+   int Gltf_Render_ApplyLipSync (GLTF_RENDER_MODEL& render, const float* pWeight, int nWeight);
+
    // Samples clip nClip at time dTime (seconds, not wrapped here), reapplies
    // VRMC_node_constraint, and writes one packed palette per skin into aPalette.
    // Rigid draws also write posed worlds into pMeshWorld (one MAT4F per aMesh
@@ -223,6 +228,20 @@ namespace SNEEZE
    bool Gltf_Render_Model_Pose (const GLTF_RENDER_MODEL& render, uint32_t nClip, double dTime, std::vector<std::vector<float>>& aPalette);
    bool Gltf_Render_Model_Pose (const GLTF_RENDER_MODEL& render, const DEP::GLTF_ANIMATION& anim, double dTime, std::vector<std::vector<float>>& aPalette);
    bool Gltf_Render_Model_Pose (const GLTF_RENDER_MODEL& render, const DEP::GLTF_ANIMATION& anim, double dTime, std::vector<DEP::GLTF_NODE>& aNode, std::vector<std::vector<float>>& aPalette, std::vector<MAT4F>* pMeshWorld = nullptr);
+
+   // One humanoid bone whose local rotation replaces the clip pose for this frame.
+   // Legs stay on the locomotion clip when they are not in the list.
+   struct GLTF_HUMANOID_ROT
+   {
+      const char* sName;
+      double      qx;
+      double      qy;
+      double      qz;
+      double      qw;
+   };
+
+   // After Gltf_Render_Model_Pose, write these local rotations and rebuild the palette.
+   bool Gltf_Render_ApplyHumanoidRotations (const GLTF_RENDER_MODEL& render, std::vector<DEP::GLTF_NODE>& aNode, std::vector<std::vector<float>>& aPalette, std::vector<MAT4F>* pMeshWorld, const GLTF_HUMANOID_ROT* pRot, int nRot);
 
    // Retarget clip 0 of a VRMA (VRMC_vrm_animation) onto modelDst's humanoid
    // nodes. Rotation uses the spec rest-pose sandwich; hips translation is
@@ -238,6 +257,9 @@ namespace SNEEZE
    bool Gltf_Render_Model_Acquire (const std::string& sKey, GLTF_RENDER_MODEL*& pOut);
    void Gltf_Render_Model_Publish (GLTF_RENDER_MODEL* pModel, const std::string& sKey, GLTF_RENDER_MODEL*& pOut);
    void Gltf_Render_Model_Release (GLTF_RENDER_MODEL* pModel);
+
+   /** Drop all URL-cached glTF models (call on fabric reload). */
+   void Gltf_Render_Model_ClearCache ();
 
    struct CAMERA_DATA
    {

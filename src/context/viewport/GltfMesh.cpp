@@ -14,7 +14,9 @@
 
 #include "Viewport.h"
 #include <Image.h>
+#include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <utility>
 
@@ -128,6 +130,9 @@ namespace
    bool Primitive_Compatible (const DEP::GLTF_PRIMITIVE& primA, const DEP::GLTF_PRIMITIVE& primB)
    {
       bool bResult = false;
+
+      if (!primA.aViseme.empty () || !primB.aViseme.empty ())
+         return false;
 
       if (!primA.aPosition.empty ()  &&  !primB.aPosition.empty ()
        &&  primA.nMaterial == primB.nMaterial
@@ -867,6 +872,7 @@ namespace
          MESH_DATA data;
          data.uCount_Vertex = static_cast<uint32_t> (prim.aPosition.size () / 3);
          data.pfPosition    = prim.aPosition.data ();
+         data.bViseme       = !prim.aViseme.empty ();
          data.nNode         = nNode;
          data.bBound        = prim.bBound;
          data.aBoundMin[0]  = prim.aBoundMin[0];
@@ -906,6 +912,9 @@ namespace
             data.pfTangent = prim.aTangent.data ();
          if (!prim.aIndex.empty ())
          {
+            // Authored indices only. Winding reverse / dual-emit aborted
+            // Filament SurfaceOrientation on Pico (SIGABRT). Double-sided
+            // materials below are the safe visibility path.
             data.puIndex      = prim.aIndex.data ();
             data.uCount_Index = static_cast<uint32_t> (prim.aIndex.size ());
          }
@@ -917,15 +926,24 @@ namespace
             data.rgbaBaseColor.fG = mat.baseColor[1];
             data.rgbaBaseColor.fB = mat.baseColor[2];
             data.rgbaBaseColor.fA = mat.baseColor[3];
-            data.fMetallic        = mat.dMetallic;
-            data.fRoughness       = mat.dRoughness;
-            data.rgbEmissive.fR   = mat.emissive[0];
-            data.rgbEmissive.fG   = mat.emissive[1];
-            data.rgbEmissive.fB   = mat.emissive[2];
+            // Keep authored metal and roughness. Ambient above zero builds the studio
+            // specular cubemap (Viewport.md), which is what makes them visible.
+            // Emissive stays capped so the Hello World screens do not blow out.
+            const float fMetal = static_cast<float> (mat.dMetallic);
+            const float fRough = static_cast<float> (mat.dRoughness);
+            data.fMetallic        = fMetal < 0.f ? 0.f : (fMetal > 1.f ? 1.f : fMetal);
+            data.fRoughness       = fRough < 0.045f ? 0.045f : (fRough > 1.f ? 1.f : fRough);
+            // Hello World / capsule.glb theater screens ship emissive (1,1,1);
+            // without tonemap headroom that floods the frame white.
+            data.rgbEmissive.fR   = std::min (mat.emissive[0], 0.35f);
+            data.rgbEmissive.fG   = std::min (mat.emissive[1], 0.35f);
+            data.rgbEmissive.fB   = std::min (mat.emissive[2], 0.35f);
             data.fNormalScale     = mat.dNormalScale;
             data.fOcclusionStrength = mat.dOcclusionStrength;
             data.bUnlit           = mat.bUnlit;
-            data.bDoubleSided     = mat.bDoubleSided;
+            // Auto-rig / kit GLBs often ship single-sided. Draw both faces.
+            // Orientation (matConvert) unchanged.
+            data.bDoubleSided     = true;
             data.eAlpha           = mat.eAlpha;
             data.fAlphaCutoff     = mat.dAlphaCutoff;
 
@@ -941,6 +959,11 @@ namespace
                data.eTextureFilter = tex.eMag;
                data.nTextureTexCoord = mat.uvBaseColor.nTexCoord;
                UvMatrix_FromKhr (mat.uvBaseColor, data.aTextureUvMatrix);
+            }
+            else
+            {
+               // No usable albedo — force dielectric so untextured assets stay lit.
+               data.fMetallic = 0.0f;
             }
 
             const int nEmissive = mat.nEmissiveTexture;
@@ -981,6 +1004,9 @@ namespace
    bool Mesh_SkinnedCompatible (const MESH_DATA& a, const MESH_DATA& b)
    {
       bool bOk = false;
+
+      if (a.bViseme || b.bViseme)
+         return false;
 
       if (a.nSkin >= 0  &&  a.nSkin == b.nSkin
        &&  a.puJoint  &&  b.puJoint
@@ -1266,10 +1292,10 @@ namespace
             if (prim.nMaterial >= 0  &&  prim.nMaterial < static_cast<int> (model.aMaterial.size ()))
                bUnlit = model.aMaterial[static_cast<size_t> (prim.nMaterial)].bUnlit;
             if (bUnlit)
-            {
-               const size_t nUVCount = prim.aTexCoord.size () / 2;
-               for (size_t i = 0; i < nUVCount; i++)
-                  prim.aTexCoord[i * 2 + 1] = 1.0f - prim.aTexCoord[i * 2 + 1];
+         {
+            const size_t nUVCount = prim.aTexCoord.size () / 2;
+            for (size_t i = 0; i < nUVCount; i++)
+               prim.aTexCoord[i * 2 + 1] = 1.0f - prim.aTexCoord[i * 2 + 1];
                const size_t nUV1Count = prim.aTexCoord1.size () / 2;
                for (size_t i = 0; i < nUV1Count; i++)
                   prim.aTexCoord1[i * 2 + 1] = 1.0f - prim.aTexCoord1[i * 2 + 1];
@@ -1776,6 +1802,156 @@ namespace
             aMeshWorld[nI].f[n] = static_cast<float> (mWorld.d[n]);
       }
    }
+
+   QUATD Quat_FromWorld (const MAT4& mat)
+   {
+      VEC3D vT;
+      QUATD qR;
+      VEC3D vS;
+      Mat4_Decompose (mat, vT, qR, vS);
+      return qR;
+   }
+
+   // Same retarget OpenNexus uses for Mixamo clips on a VRM (loadMixamoAnimation.js).
+   // qNorm = qSrcParentWorld * qAnimLocal * inv(qSrcWorld)
+   // VRM 0 then negates X and Z. Raw bone local is
+   // inv(qDstParentWorld) * qNorm * qDstParentWorld * qDstRestLocal.
+   void Bake_MixamoVrmRotations (const DEP::GLTF_ANIMATION& animSrc,
+      const std::vector<DEP::GLTF_NODE>& aNodeDst, const std::vector<MAT4>& aGlobalSrc,
+      const std::vector<MAT4>& aGlobalDst, const std::vector<int>& aParentSrc,
+      const std::vector<int>& aParentDst, const std::vector<std::pair<int, int>>& aBone,
+      bool bLegacyVrm, DEP::GLTF_ANIMATION& animOut)
+   {
+      if (aBone.empty ())
+         return;
+
+      const int nSrc = static_cast<int> (aGlobalSrc.size ());
+      const int nDst = static_cast<int> (aGlobalDst.size ());
+      std::vector<QUATD> aQSrc (static_cast<size_t> (nSrc), Quat_Identity ());
+      std::vector<QUATD> aQDst (static_cast<size_t> (nDst), Quat_Identity ());
+      for (int nI = 0; nI < nSrc; nI++)
+         aQSrc[static_cast<size_t> (nI)] = Quat_FromWorld (aGlobalSrc[static_cast<size_t> (nI)]);
+      for (int nI = 0; nI < nDst; nI++)
+         aQDst[static_cast<size_t> (nI)] = Quat_FromWorld (aGlobalDst[static_cast<size_t> (nI)]);
+
+      for (const std::pair<int, int>& bone : aBone)
+      {
+         const DEP::GLTF_CHANNEL* pSrc = nullptr;
+         for (const DEP::GLTF_CHANNEL& channel : animSrc.aChannel)
+         {
+            if (channel.ePath == DEP::GLTF_CHANNEL::kROTATION && channel.nNode == bone.first)
+            {
+               pSrc = &channel;
+               break;
+            }
+         }
+         if (!pSrc || bone.second < 0 || bone.second >= nDst || bone.second >= static_cast<int> (aNodeDst.size ()))
+            continue;
+
+         const int nSrcParent = (bone.first >= 0 && bone.first < static_cast<int> (aParentSrc.size ()))
+            ? aParentSrc[static_cast<size_t> (bone.first)] : -1;
+         const int nDstParent = (bone.second >= 0 && bone.second < static_cast<int> (aParentDst.size ()))
+            ? aParentDst[static_cast<size_t> (bone.second)] : -1;
+         const QUATD qSrcParent = (nSrcParent >= 0 && nSrcParent < nSrc) ? aQSrc[static_cast<size_t> (nSrcParent)] : Quat_Identity ();
+         const QUATD qSrcWorld  = (bone.first >= 0 && bone.first < nSrc) ? aQSrc[static_cast<size_t> (bone.first)] : Quat_Identity ();
+         const QUATD qDstParent = (nDstParent >= 0 && nDstParent < nDst) ? aQDst[static_cast<size_t> (nDstParent)] : Quat_Identity ();
+         const DEP::GLTF_NODE& nodeDst = aNodeDst[static_cast<size_t> (bone.second)];
+         const QUATD qDstRest = { nodeDst.aRotation[0], nodeDst.aRotation[1], nodeDst.aRotation[2], nodeDst.aRotation[3] };
+
+         const bool bCubic = (pSrc->eInterp == DEP::GLTF_CHANNEL::kCUBIC);
+         const int nStride = bCubic ? 12 : 4;
+         const int nValueOff = bCubic ? 4 : 0;
+
+         DEP::GLTF_CHANNEL channel;
+         channel.nNode   = bone.second;
+         channel.ePath   = DEP::GLTF_CHANNEL::kROTATION;
+         channel.eInterp = DEP::GLTF_CHANNEL::kLINEAR;
+         channel.aTime   = pSrc->aTime;
+         channel.aValue.reserve (pSrc->aTime.size () * 4);
+
+         for (size_t nKey = 0; nKey < pSrc->aTime.size (); nKey++)
+         {
+            const size_t nBase = nKey * static_cast<size_t> (nStride) + static_cast<size_t> (nValueOff);
+            QUATD qAnim = Quat_Identity ();
+            if (nBase + 3 < pSrc->aValue.size ())
+               qAnim = { pSrc->aValue[nBase], pSrc->aValue[nBase + 1], pSrc->aValue[nBase + 2], pSrc->aValue[nBase + 3] };
+
+            QUATD qNorm = Quat_Mul (Quat_Mul (qSrcParent, qAnim), Quat_Conjugate (qSrcWorld));
+            qNorm = Quat_Normalize (qNorm);
+            if (bLegacyVrm)
+            {
+               qNorm.dX = -qNorm.dX;
+               qNorm.dZ = -qNorm.dZ;
+               qNorm = Quat_Normalize (qNorm);
+            }
+            QUATD qRaw = Quat_Mul (Quat_Mul (Quat_Mul (Quat_Conjugate (qDstParent), qNorm), qDstParent), qDstRest);
+            qRaw = Quat_Normalize (qRaw);
+            if (!channel.aValue.empty ())
+            {
+               const size_t nPrev = channel.aValue.size () - 4;
+               const double dDot = channel.aValue[nPrev] * qRaw.dX
+                  + channel.aValue[nPrev + 1] * qRaw.dY
+                  + channel.aValue[nPrev + 2] * qRaw.dZ
+                  + channel.aValue[nPrev + 3] * qRaw.dW;
+               if (dDot < 0.0)
+               {
+                  qRaw.dX = -qRaw.dX;
+                  qRaw.dY = -qRaw.dY;
+                  qRaw.dZ = -qRaw.dZ;
+                  qRaw.dW = -qRaw.dW;
+               }
+            }
+            channel.aValue.push_back (static_cast<float> (qRaw.dX));
+            channel.aValue.push_back (static_cast<float> (qRaw.dY));
+            channel.aValue.push_back (static_cast<float> (qRaw.dZ));
+            channel.aValue.push_back (static_cast<float> (qRaw.dW));
+         }
+
+         if (!channel.aTime.empty ())
+            animOut.aChannel.push_back (std::move (channel));
+      }
+   }
+
+}
+
+int SNEEZE::Gltf_Render_ApplyLipSync (GLTF_RENDER_MODEL& render, const float* pWeight, int nWeight)
+{
+   int nDraw = 0;
+   if (!pWeight || nWeight <= 0)
+      return 0;
+
+   for (DEP::GLTF_MESH& mesh : render.model.aMesh)
+   {
+      for (DEP::GLTF_PRIMITIVE& prim : mesh.aPrimitive)
+      {
+         if (prim.aViseme.empty () || prim.aPositionRest.size () != prim.aPosition.size ())
+            continue;
+         const size_t nFloat = prim.aPosition.size ();
+         float* pLive = prim.aPosition.data ();
+         const float* pRest = prim.aPositionRest.data ();
+         std::memcpy (pLive, pRest, nFloat * sizeof (float));
+         for (const DEP::GLTF_PRIMITIVE::GLTF_VISEME& vis : prim.aViseme)
+         {
+            if (vis.nSlot < 0 || vis.nSlot >= nWeight || vis.aDelta.size () != nFloat)
+               continue;
+            const float fScale = pWeight[vis.nSlot] * vis.fBind;
+            if (fScale == 0.0f)
+               continue;
+            for (size_t nI = 0; nI < nFloat; nI++)
+               pLive[nI] += fScale * vis.aDelta[nI];
+         }
+         for (MESH_DATA& draw : render.aMesh)
+         {
+            if (draw.pfPosition == pLive)
+            {
+               draw.uPositionGen++;
+               nDraw++;
+            }
+         }
+      }
+   }
+
+   return nDraw;
 }
 
 bool SNEEZE::Gltf_Render_Model_Build (DEP::GLTF_MODEL model, const MAT4& matPlacement, GLTF_RENDER_MODEL& out)
@@ -1806,7 +1982,7 @@ bool SNEEZE::Gltf_Render_Model_Build (DEP::GLTF_MODEL model, const MAT4& matPlac
    {
       if (abNeed[i])
       {
-         IMAGE::Decode (out.model.aTexture[i].aEncoded, out.aTextureWidth[i], out.aTextureHeight[i], out.aTexturePixel[i]);
+      IMAGE::Decode (out.model.aTexture[i].aEncoded, out.aTextureWidth[i], out.aTextureHeight[i], out.aTexturePixel[i]);
          Texture_DownscaleMax (out.aTextureWidth[i], out.aTextureHeight[i], out.aTexturePixel[i], 1024);
       }
    }
@@ -1835,6 +2011,7 @@ bool SNEEZE::Gltf_Render_Model_Build (DEP::GLTF_MODEL model, const MAT4& matPlac
       0.0, -1.0, 0.0, 0.0,
       0.0,  0.0, 0.0, 1.0,
    } };
+
    MAT4 matRoot = Mat4_Multiply (matPlacement, matConvert);
    out.mConvert = matRoot;
 
@@ -1921,6 +2098,48 @@ bool SNEEZE::Gltf_Render_Model_Pose (const GLTF_RENDER_MODEL& render, const DEP:
    return bResult;
 }
 
+bool SNEEZE::Gltf_Render_ApplyHumanoidRotations (const GLTF_RENDER_MODEL& render, std::vector<DEP::GLTF_NODE>& aNode, std::vector<std::vector<float>>& aPalette, std::vector<MAT4F>* pMeshWorld, const GLTF_HUMANOID_ROT* pRot, int nRot)
+{
+   if (!pRot  ||  nRot <= 0  ||  aNode.empty ())
+      return false;
+
+   const DEP::GLTF_MODEL& model = render.model;
+   bool bAny = false;
+   for (int nI = 0; nI < nRot; nI++)
+   {
+      if (!pRot[nI].sName  ||  !pRot[nI].sName[0])
+         continue;
+      const int nNode = Humanoid_Node (model, pRot[nI].sName);
+      if (nNode < 0  ||  nNode >= static_cast<int> (aNode.size ()))
+         continue;
+      DEP::GLTF_NODE& node = aNode[static_cast<size_t> (nNode)];
+      node.aRotation[0] = pRot[nI].qx;
+      node.aRotation[1] = pRot[nI].qy;
+      node.aRotation[2] = pRot[nI].qz;
+      node.aRotation[3] = pRot[nI].qw;
+      Node_Compose (node);
+      bAny = true;
+   }
+   if (!bAny)
+      return false;
+
+   std::vector<MAT4> aGlobal;
+   Node_Globals (aNode, aGlobal);
+   if (!model.aSkin.empty ())
+   {
+      aPalette.resize (model.aSkin.size ());
+      for (size_t nSkin = 0; nSkin < model.aSkin.size (); nSkin++)
+      {
+         std::vector<MAT4> aPacked;
+         Skin_Palette (model.aSkin[nSkin], aGlobal, aPacked);
+         Palette_Pack (aPacked, aPalette[nSkin]);
+      }
+   }
+   if (pMeshWorld)
+      Mesh_PoseWorlds (render, aGlobal, *pMeshWorld);
+   return true;
+}
+
 bool SNEEZE::Gltf_Vrma_Retarget (const DEP::GLTF_MODEL& modelSrc, const DEP::GLTF_MODEL& modelDst, DEP::GLTF_ANIMATION& animOut)
 {
    bool bResult = false;
@@ -1971,6 +2190,8 @@ bool SNEEZE::Gltf_Vrma_Retarget (const DEP::GLTF_MODEL& modelSrc, const DEP::GLT
 
       const int nNodeSrc = static_cast<int> (aNodeSrc.size ());
       const int nNodeDst = static_cast<int> (aNodeDst.size ());
+      std::vector<std::pair<int, int>> aBone;
+      std::vector<uint8_t> abBoneSeen (static_cast<size_t> (nNodeDst), 0);
 
       for (const DEP::GLTF_CHANNEL& channelSrc : animSrc.aChannel)
       {
@@ -1987,25 +2208,26 @@ bool SNEEZE::Gltf_Vrma_Retarget (const DEP::GLTF_MODEL& modelSrc, const DEP::GLT
          if (nDst < 0  ||  nDst >= nNodeDst)
             continue;
 
-         if (channelSrc.ePath == DEP::GLTF_CHANNEL::kTRANSLATION  &&  sBone != "hips")
+         if (channelSrc.ePath == DEP::GLTF_CHANNEL::kROTATION)
+         {
+            if (!abBoneSeen[static_cast<size_t> (nDst)])
+            {
+               abBoneSeen[static_cast<size_t> (nDst)] = 1;
+               aBone.push_back ({ channelSrc.nNode, nDst });
+            }
+            continue;
+         }
+
+         if (sBone != "hips")
             continue;
 
          DEP::GLTF_CHANNEL channel = channelSrc;
          channel.nNode = nDst;
-
-         if (channel.ePath == DEP::GLTF_CHANNEL::kROTATION)
-         {
-            const QUATD qLsrc = Quat_Local (aNodeSrc[static_cast<size_t> (channelSrc.nNode)]);
-            const QUATD qWsrc = Quat_FromMatrix (aGlobalSrc[static_cast<size_t> (channelSrc.nNode)]);
-            const QUATD qLdst = Quat_Local (aNodeDst[static_cast<size_t> (nDst)]);
-            const QUATD qWdst = Quat_FromMatrix (aGlobalDst[static_cast<size_t> (nDst)]);
-            Channel_RetargetRotation (channel, qLsrc, qWsrc, qLdst, qWdst);
-         }
-         else
-            Channel_RetargetHipsT (channel, matHipsParentSrc, matHipsParentDstInv, dScale);
-
+         Channel_RetargetHipsT (channel, matHipsParentSrc, matHipsParentDstInv, dScale);
          animOut.aChannel.push_back (std::move (channel));
       }
+
+      Bake_MixamoVrmRotations (animSrc, aNodeDst, aGlobalSrc, aGlobalDst, aParentSrc, aParentDst, aBone, modelDst.bLegacyVrm, animOut);
 
       bResult = !animOut.aChannel.empty ();
       if (!bResult)
@@ -2090,3 +2312,16 @@ void SNEEZE::Gltf_Render_Model_Release (GLTF_RENDER_MODEL* pModel)
          delete pModel;
    }
 }
+
+void SNEEZE::Gltf_Render_Model_ClearCache ()
+{
+   std::lock_guard<std::mutex> guard (s_mutexCache);
+   for (auto& pair : s_mapCache)
+   {
+      delete pair.second->pModel;
+      delete pair.second;
+   }
+   s_mapCache.clear ();
+   s_mapCacheByPtr.clear ();
+}
+

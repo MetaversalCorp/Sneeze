@@ -236,6 +236,10 @@ releases rather than uniquely deleting. (A `bSubtype == 255` resource is the
 exception — it is an attachment-point URL routed to `SCENE::Fabric_Spawn`, not
 a fetched asset.)
 
+`LoadGltfBytes` replaces that node’s glTF/VRM from memory and returns the scale
+that makes the Z-up bounds about **1.8 m** tall. `WalkStandMetrics` reports the
+model-space feet (`min Z`) and that standing height, before the node scale.
+
 Optional extra files sit in fabric JSON as `Resource.aSupplementary`, an array
 of key/value pairs that do **not** enter the 128-byte `sReference` wire field.
 Each element is either `{ "sKey": "vrma", "sReference": "idle.vrma" }` or a

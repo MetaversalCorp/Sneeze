@@ -17,7 +17,15 @@
 #include "stb/stb_image.h"
 #include "ui/Ui_Panel.h"
 
+#include <algorithm>
+#include <array>
+#include <atomic>
 #include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <limits>
+#include <mutex>
+#include <string>
 
 using namespace SNEEZE;
 
@@ -131,8 +139,14 @@ public:
       m_bAnim_Clock        (false),
       m_bVrma_Fetch        (false),
       m_bAnim_Vrma         (false),
+      m_nVrma_Slot         (0),
+      m_abAnim_Vrma_Slot   {},
       m_pPanel             (nullptr)
    {
+      // C++17 atomics are not value-initialized. A peer VRM with ARKit
+      // mouth groups would otherwise apply garbage visemes on the first tick.
+      for (std::atomic<float>& w : m_aLip)
+         w.store (0.0f, std::memory_order_relaxed);
       if (m_pNode_Parent)
          m_pNode_Parent->Node_Add (m_pNode);
       else m_pFabric->Node_Root (m_pNode);
@@ -258,10 +272,26 @@ if (strncmp (Pod.Resource.sReference, "action:", 7) != 0) // TODO: REMOVE THIS T
                if (m_pFabric  &&  m_pFabric->Scene ()  &&  m_pFabric->Scene ()->Engine ())
                {
                   uint32_t nVertex = 0;
+                  uint32_t nTextured = 0;
                   for (const MESH_DATA& mesh : pModel->aMesh)
+                  {
                      nVertex += mesh.uCount_Vertex;
+                     if (mesh.pbTexturePixels  &&  mesh.dimTexture.nW > 0  &&  mesh.dimTexture.nH > 0)
+                     {
+                        nTextured++;
+                        if (nTextured == 1)
+                        {
+                           m_pFabric->Scene ()->Engine ()->Log (IENGINE::kLOGLEVEL_Info, "GLTF",
+                              "PBR draw metallic=" + std::to_string (mesh.fMetallic)
+                              + " roughness=" + std::to_string (mesh.fRoughness)
+                              + " albedo=" + std::to_string (mesh.dimTexture.nW) + "x" + std::to_string (mesh.dimTexture.nH)
+                              + " " + sUrl);
+                        }
+                     }
+                  }
                   m_pFabric->Scene ()->Engine ()->Log (IENGINE::kLOGLEVEL_Info, "GLTF",
                      "loaded " + std::to_string (pModel->aMesh.size ()) + " draws, "
+                     + std::to_string (nTextured) + " textured, "
                      + std::to_string (nVertex) + " vertices (" + std::to_string (aData.size ()) + " bytes) " + sUrl);
                }
 
@@ -311,6 +341,26 @@ if (strncmp (Pod.Resource.sReference, "action:", 7) != 0) // TODO: REMOVE THIS T
       }
    }
 
+   static void StripHipsTranslation (DEP::GLTF_ANIMATION& anim, const DEP::GLTF_MODEL& modelDst)
+   {
+      auto isHips = [&] (int nNode) -> bool
+      {
+         for (const DEP::GLTF_HUMANOID& bone : modelDst.aHumanoid)
+         {
+            if (bone.nNode == nNode  &&  bone.sName == "hips")
+               return true;
+         }
+         return false;
+      };
+      anim.aChannel.erase (
+         std::remove_if (anim.aChannel.begin (), anim.aChannel.end (),
+            [&] (const DEP::GLTF_CHANNEL& channel)
+            {
+               return channel.ePath == DEP::GLTF_CHANNEL::kTRANSLATION  &&  isHips (channel.nNode);
+            }),
+         anim.aChannel.end ());
+   }
+
    void Vrma_Load (const std::vector<uint8_t>& aData, const std::string& sUrl)
    {
       const GLTF_RENDER_MODEL* pModel = Gltf_Render_Model ();
@@ -324,6 +374,7 @@ if (strncmp (Pod.Resource.sReference, "action:", 7) != 0) // TODO: REMOVE THIS T
             DEP::GLTF_ANIMATION anim;
             if (Gltf_Vrma_Retarget (modelVrma, pModel->model, anim))
             {
+               StripHipsTranslation (anim, pModel->model);
                m_Anim_Vrma = std::move (anim);
                m_dTime_Anim  = 0.0;
                m_bAnim_Clock = false;
@@ -340,6 +391,77 @@ if (strncmp (Pod.Resource.sReference, "action:", 7) != 0) // TODO: REMOVE THIS T
             m_pFabric->Scene ()->Engine ()->Log (IENGINE::kLOGLEVEL_Error, "GLTF",
                "VRMA load failed (" + std::to_string (aData.size ()) + " bytes): " + sError + " " + sUrl);
       }
+   }
+
+   bool LoadVrmaBytes (const uint8_t* pData, size_t nLen, uint32_t nSlot)
+   {
+      if (!pData  ||  nLen == 0  ||  nSlot >= NODE::kVrmaSlotCount)
+         return false;
+      const GLTF_RENDER_MODEL* pModel = Gltf_Render_Model ();
+      if (!pModel)
+         return false;
+
+      DEP::GLTF_MODEL modelVrma;
+      std::string     sError;
+      if (!DEP::GLTF::Load (pData, nLen, modelVrma, sError))
+         return false;
+
+      DEP::GLTF_ANIMATION anim;
+      if (!Gltf_Vrma_Retarget (modelVrma, pModel->model, anim))
+         return false;
+
+      StripHipsTranslation (anim, pModel->model);
+      m_aAnim_Vrma_Bank[nSlot] = std::move (anim);
+      m_abAnim_Vrma_Slot[nSlot] = true;
+      if (m_pFabric  &&  m_pFabric->Scene ()  &&  m_pFabric->Scene ()->Engine ())
+         m_pFabric->Scene ()->Engine ()->Log (IENGINE::kLOGLEVEL_Info, "GLTF",
+            "VRMA bank slot " + std::to_string (nSlot) + " retargeted "
+            + std::to_string (m_aAnim_Vrma_Bank[nSlot].aChannel.size ()) + " channels ("
+            + std::to_string (nLen) + " bytes)");
+      return true;
+   }
+
+   bool SetVrmaClip (uint32_t nSlot)
+   {
+      if (nSlot >= NODE::kVrmaSlotCount  ||  !m_abAnim_Vrma_Slot[nSlot])
+         return false;
+      if (m_nVrma_Slot != nSlot  ||  !m_bAnim_Vrma.load (std::memory_order_acquire))
+      {
+         m_nVrma_Slot = nSlot;
+         m_dTime_Anim  = 0.0;
+         m_bAnim_Clock = false;
+         m_bAnim_Vrma.store (true, std::memory_order_release);
+      }
+      return true;
+   }
+
+   void SetVrmaTime (double dTime)
+   {
+      if (dTime < 0.0)
+         dTime = 0.0;
+      m_dTime_Anim = dTime;
+   }
+
+   bool HasVrmaClip (uint32_t nSlot) const
+   {
+      return nSlot < NODE::kVrmaSlotCount  &&  m_abAnim_Vrma_Slot[nSlot];
+   }
+
+   double VrmaClipDuration (uint32_t nSlot) const
+   {
+      if (!HasVrmaClip (nSlot))
+         return 0.0;
+      return m_aAnim_Vrma_Bank[nSlot].dDuration;
+   }
+
+   void ClearVrmaBank ()
+   {
+      for (uint32_t i = 0; i < NODE::kVrmaSlotCount; ++i)
+      {
+         m_aAnim_Vrma_Bank[i] = DEP::GLTF_ANIMATION ();
+         m_abAnim_Vrma_Slot[i] = false;
+      }
+      m_nVrma_Slot = 0;
    }
 
    void OnFileReady (FILE* pFile) override
@@ -472,6 +594,7 @@ if (strncmp (Pod.Resource.sReference, "action:", 7) != 0) // TODO: REMOVE THIS T
          m_bAnim_Clock = false;
          m_Anim_Vrma   = DEP::GLTF_ANIMATION ();
          m_bAnim_Vrma.store (false, std::memory_order_release);
+         ClearVrmaBank ();
          m_bRenderModelReady.store (pModel != nullptr, std::memory_order_release);
          if (pModel  &&  m_pFabric  &&  m_pFabric->Scene ()  &&  m_pFabric->Scene ()->Context ()  &&  m_pFabric->Scene ()->Context ()->Viewport ())
             m_pFabric->Scene ()->Context ()->Viewport ()->Mesh_Notify ();
@@ -544,14 +667,58 @@ if (strncmp (Pod.Resource.sReference, "action:", 7) != 0) // TODO: REMOVE THIS T
          m_aBonePalette[nSkin].clear ();
    }
 
+   void SetLipSync (float fAa, float fIh, float fEe, float fOh, float fOu)
+   {
+      m_aLip[52 + 8].store (fAa, std::memory_order_relaxed);
+      m_aLip[52 + 4].store (fIh, std::memory_order_relaxed);
+      m_aLip[52 + 17].store (fEe, std::memory_order_relaxed);
+      m_aLip[52 + 3].store (fOh, std::memory_order_relaxed);
+      m_aLip[52 + 11].store (fOu, std::memory_order_relaxed);
+   }
+
+   void SetFaceWeights (const float* pWeight, int nWeight)
+   {
+      const int nCopy = nWeight < static_cast<int> (m_aLip.size ()) ? nWeight : static_cast<int> (m_aLip.size ());
+      for (int nI = 0; nI < nCopy; nI++)
+         m_aLip[static_cast<size_t> (nI)].store (pWeight ? pWeight[nI] : 0.0f, std::memory_order_relaxed);
+   }
+
    void Animation_Tick ()
    {
+      if (m_pRenderModel)
+      {
+         float aW[72];
+         bool bChanged = !m_bLipLogged;
+         for (int nI = 0; nI < 72; nI++)
+         {
+            aW[nI] = m_aLip[static_cast<size_t> (nI)].load (std::memory_order_relaxed);
+            if (aW[nI] != m_aLipApplied[nI])
+               bChanged = true;
+         }
+         if (bChanged)
+         {
+            const int nDraw = Gltf_Render_ApplyLipSync (*m_pRenderModel, aW, 72);
+            for (int nI = 0; nI < 72; nI++)
+               m_aLipApplied[nI] = aW[nI];
+            if (!m_bLipLogged && m_pFabric && m_pFabric->Scene () && m_pFabric->Scene ()->Engine ())
+            {
+               m_bLipLogged = true;
+               m_pFabric->Scene ()->Engine ()->Log (IENGINE::kLOGLEVEL_Info, "GLTF",
+                  "lip sync viseme draws " + std::to_string (nDraw));
+            }
+         }
+      }
+
       const GLTF_RENDER_MODEL* pModel = Gltf_Render_Model ();
       if (pModel)
       {
          const DEP::GLTF_MODEL& model = pModel->model;
          const DEP::GLTF_ANIMATION* pAnim = nullptr;
-         if (m_bAnim_Vrma.load (std::memory_order_acquire))
+         if (m_bAnim_Vrma.load (std::memory_order_acquire)
+          &&  m_nVrma_Slot < NODE::kVrmaSlotCount
+          &&  m_abAnim_Vrma_Slot[m_nVrma_Slot])
+            pAnim = &m_aAnim_Vrma_Bank[m_nVrma_Slot];
+         else if (m_bAnim_Vrma.load (std::memory_order_acquire))
             pAnim = &m_Anim_Vrma;
          else if (m_nClip_Anim < model.aAnimation.size ())
             pAnim = &model.aAnimation[m_nClip_Anim];
@@ -582,6 +749,27 @@ if (strncmp (Pod.Resource.sReference, "action:", 7) != 0) // TODO: REMOVE THIS T
             }
          }
       }
+
+      GLTF_HUMANOID_ROT aRot[24];
+      char aName[24][32];
+      int nRot = 0;
+      {
+         std::lock_guard<std::mutex> lock (m_mutexOverride);
+         for (const Override& over : m_aOverride)
+         {
+            if (!over.bOn  ||  nRot >= 24)
+               continue;
+            std::snprintf (aName[nRot], sizeof (aName[nRot]), "%s", over.sName);
+            aRot[nRot].sName = aName[nRot];
+            aRot[nRot].qx = over.q[0];
+            aRot[nRot].qy = over.q[1];
+            aRot[nRot].qz = over.q[2];
+            aRot[nRot].qw = over.q[3];
+            nRot++;
+         }
+      }
+      if (nRot > 0  &&  m_pRenderModel)
+         Gltf_Render_ApplyHumanoidRotations (*m_pRenderModel, m_aNode_Pose, m_aBonePalette, &m_aMeshWorld, aRot, nRot);
    }
 
    void EnsurePanel ()
@@ -695,6 +883,21 @@ public:
    bool                                m_bVrma_Fetch;
    DEP::GLTF_ANIMATION                 m_Anim_Vrma;
    std::atomic<bool>                   m_bAnim_Vrma;
+   uint32_t                            m_nVrma_Slot;
+   std::array<DEP::GLTF_ANIMATION, NODE::kVrmaSlotCount> m_aAnim_Vrma_Bank;
+   std::array<bool, NODE::kVrmaSlotCount>                m_abAnim_Vrma_Slot;
+   std::array<std::atomic<float>, 72>                    m_aLip;
+   float                                                 m_aLipApplied[72] = {};
+   bool                                                  m_bLipLogged = false;
+
+   struct Override
+   {
+      char  sName[32] = {};
+      float q[4]      = { 0.f, 0.f, 0.f, 1.f };
+      bool  bOn       = false;
+   };
+   std::array<Override, 24>                              m_aOverride;
+   std::mutex                                            m_mutexOverride;
 
    DEP::UI_PANEL*                      m_pPanel;
 };
@@ -840,6 +1043,152 @@ void        NODE::Node_Remove       (NODE* pNode_Child)         {        m_pImpl
 const GLTF_RENDER_MODEL* NODE::Gltf_Render_Model () const                     { return m_pImpl->Gltf_Render_Model (); }
 void                     NODE::Gltf_Render_Model (GLTF_RENDER_MODEL* pModel)  { m_pImpl->Gltf_Render_Model (pModel);  }
 
+bool NODE::LoadGltfBytes (const uint8_t* pData, size_t nLen, double& outScale)
+{
+   outScale = 1.0;
+   if (!m_pImpl || !pData || nLen == 0) return false;
+   std::vector<uint8_t> aData (pData, pData + nLen);
+   static int nPick = 0;
+   const std::string sKey = "walker-picked-" + std::to_string (++nPick);
+   m_pImpl->Gltf_Load (aData, sKey);
+   const GLTF_RENDER_MODEL* pModel = m_pImpl->Gltf_Render_Model ();
+   double dFoot = 0.0;
+   double dHeight = 0.0;
+   if (WalkStandMetrics (dFoot, dHeight) && dHeight > 1e-3)
+      outScale = 1.8 / dHeight;
+   return pModel != nullptr;
+}
+
+bool NODE::LoadVrmaBytes (const uint8_t* pData, size_t nLen, uint32_t nSlot)
+{
+   if (!m_pImpl) return false;
+   return m_pImpl->LoadVrmaBytes (pData, nLen, nSlot);
+}
+
+bool NODE::SetVrmaClip (uint32_t nSlot)
+{
+   if (!m_pImpl) return false;
+   return m_pImpl->SetVrmaClip (nSlot);
+}
+
+void NODE::SetVrmaTime (double dTime)
+{
+   if (!m_pImpl) return;
+   m_pImpl->SetVrmaTime (dTime);
+}
+
+bool NODE::HasVrmaClip (uint32_t nSlot) const
+{
+   if (!m_pImpl) return false;
+   return m_pImpl->HasVrmaClip (nSlot);
+}
+
+double NODE::VrmaClipDuration (uint32_t nSlot) const
+{
+   if (!m_pImpl) return 0.0;
+   return m_pImpl->VrmaClipDuration (nSlot);
+}
+
+bool NODE::WalkStandMetrics (double& footZ, double& height) const
+{
+   footZ = 0.0;
+   height = 0.0;
+   const GLTF_RENDER_MODEL* pModel = Gltf_Render_Model ();
+   if (!pModel) return false;
+   double yMin = std::numeric_limits<double>::max ();
+   double yMax = -std::numeric_limits<double>::max ();
+   double zMin = std::numeric_limits<double>::max ();
+   double zMax = -std::numeric_limits<double>::max ();
+   bool bAny = false;
+   for (const MESH_DATA& mesh : pModel->aMesh)
+   {
+      if (!mesh.bBound) continue;
+      for (int nCorner = 0; nCorner < 8; nCorner++)
+      {
+         const double px = (nCorner & 1) ? mesh.aBoundMax[0] : mesh.aBoundMin[0];
+         const double py = (nCorner & 2) ? mesh.aBoundMax[1] : mesh.aBoundMin[1];
+         const double pz = (nCorner & 4) ? mesh.aBoundMax[2] : mesh.aBoundMin[2];
+         const double wy = mesh.mWorld.f[1] * px + mesh.mWorld.f[5] * py + mesh.mWorld.f[9] * pz + mesh.mWorld.f[13];
+         const double wz = mesh.mWorld.f[2] * px + mesh.mWorld.f[6] * py + mesh.mWorld.f[10] * pz + mesh.mWorld.f[14];
+         if (wy < yMin) yMin = wy;
+         if (wy > yMax) yMax = wy;
+         if (wz < zMin) zMin = wz;
+         if (wz > zMax) zMax = wz;
+         bAny = true;
+      }
+   }
+   if (!bAny) return false;
+   const double ySpan = yMax - yMin;
+   const double zSpan = zMax - zMin;
+   // Standing height is the long vertical axis. After Y-up to Z-up that is Z.
+   // If the box is still Y-up, height is Y. Scaling by the short thickness
+   // (the other axis) is what made the walker several times too tall.
+   if (zSpan >= ySpan) {
+      if (zSpan < 0.02) return false;
+      footZ = zMin;
+      height = zSpan;
+   } else {
+      if (ySpan < 0.02) return false;
+      footZ = yMin;
+      height = ySpan;
+   }
+   return true;
+}
+
+size_t NODE::AppendWalkTriangles (std::vector<float>& xyz) const
+{
+   const GLTF_RENDER_MODEL* pModel = Gltf_Render_Model ();
+   if (!pModel) return 0;
+   // Floors, capsule decks, and rock tops are the contact the feet need.
+   // Taking triangles in file order filled the old 80k cap with the first
+   // meshes and dropped those surfaces, so the walker slid on the ground plane.
+   std::vector<float> aFloor;
+   std::vector<float> aWall;
+   constexpr size_t kFloorCap = 250000;
+   constexpr size_t kWallCap = 60000;
+   for (const MESH_DATA& mesh : pModel->aMesh)
+   {
+      if (mesh.nSkin >= 0) continue;
+      if (!mesh.pfPosition || !mesh.puIndex || mesh.uCount_Index < 3) continue;
+      const MAT4F& m = mesh.mWorld;
+      auto world = [&] (uint32_t v, float& x, float& y, float& z) {
+         const float px = mesh.pfPosition[v * 3 + 0];
+         const float py = mesh.pfPosition[v * 3 + 1];
+         const float pz = mesh.pfPosition[v * 3 + 2];
+         x = m.f[0] * px + m.f[4] * py + m.f[8]  * pz + m.f[12];
+         y = m.f[1] * px + m.f[5] * py + m.f[9]  * pz + m.f[13];
+         z = m.f[2] * px + m.f[6] * py + m.f[10] * pz + m.f[14];
+      };
+      const uint32_t nTri = mesh.uCount_Index / 3;
+      for (uint32_t t = 0; t < nTri; ++t)
+      {
+         float p[3][3];
+         for (int k = 0; k < 3; ++k)
+            world (mesh.puIndex[t * 3 + k], p[k][0], p[k][1], p[k][2]);
+         const float e1x = p[1][0] - p[0][0], e1y = p[1][1] - p[0][1], e1z = p[1][2] - p[0][2];
+         const float e2x = p[2][0] - p[0][0], e2y = p[2][1] - p[0][1], e2z = p[2][2] - p[0][2];
+         const float nx = e1y * e2z - e1z * e2y;
+         const float ny = e1z * e2x - e1x * e2z;
+         const float nz = e1x * e2y - e1y * e2x;
+         const float n2 = nx * nx + ny * ny + nz * nz;
+         if (n2 < 1e-12f) continue;
+         const bool bFloor = (nz * nz) > (0.42f * 0.42f) * n2;
+         std::vector<float>& dest = bFloor ? aFloor : aWall;
+         const size_t nCap = bFloor ? kFloorCap : kWallCap;
+         if (dest.size () / 9 >= nCap) continue;
+         for (int k = 0; k < 3; ++k)
+         {
+            dest.push_back (p[k][0]);
+            dest.push_back (p[k][1]);
+            dest.push_back (p[k][2]);
+         }
+      }
+   }
+   xyz.insert (xyz.end (), aFloor.begin (), aFloor.end ());
+   xyz.insert (xyz.end (), aWall.begin (), aWall.end ());
+   return (aFloor.size () + aWall.size ()) / 9;
+}
+
 const std::string& NODE::Resource_Supplementary (const std::string& sKey) const
 {
    return m_pImpl->Resource_Supplementary (sKey);
@@ -863,6 +1212,51 @@ void NODE::BonePalette (uint32_t nSkin, const float* pfMatrix, uint32_t nBone)
 bool NODE::MeshWorld (uint32_t nDrawIx, MAT4& mWorld) const
 {
    return m_pImpl->MeshWorld (nDrawIx, mWorld);
+}
+
+void NODE::SetLipSync (float fAa, float fIh, float fEe, float fOh, float fOu)
+{
+   m_pImpl->SetLipSync (fAa, fIh, fEe, fOh, fOu);
+}
+
+void NODE::SetFaceWeights (const float* pWeight, int nWeight)
+{
+   m_pImpl->SetFaceWeights (pWeight, nWeight);
+}
+
+void NODE::SetHumanoidRotation (const char* sName, float qx, float qy, float qz, float qw)
+{
+   if (!sName  ||  !sName[0]  ||  !m_pImpl)
+      return;
+   std::lock_guard<std::mutex> lock (m_pImpl->m_mutexOverride);
+   NODE::Impl::Override* pSlot = nullptr;
+   for (NODE::Impl::Override& over : m_pImpl->m_aOverride)
+   {
+      if (over.bOn  &&  std::strcmp (over.sName, sName) == 0)
+      {
+         pSlot = &over;
+         break;
+      }
+      if (!over.bOn  &&  !pSlot)
+         pSlot = &over;
+   }
+   if (!pSlot)
+      return;
+   std::snprintf (pSlot->sName, sizeof (pSlot->sName), "%s", sName);
+   pSlot->q[0] = qx;
+   pSlot->q[1] = qy;
+   pSlot->q[2] = qz;
+   pSlot->q[3] = qw;
+   pSlot->bOn = true;
+}
+
+void NODE::ClearHumanoidRotations ()
+{
+   if (!m_pImpl)
+      return;
+   std::lock_guard<std::mutex> lock (m_pImpl->m_mutexOverride);
+   for (NODE::Impl::Override& over : m_pImpl->m_aOverride)
+      over.bOn = false;
 }
 
 void NODE::Animation_Tick ()

@@ -15,7 +15,8 @@ if (WIN32)
    find_library (CURL_LIB NAMES libcurl_a libcurl_a-d libcurl libcurl-d
       PATHS "${_ROOT}/lib" NO_DEFAULT_PATH REQUIRED)
 else ()
-   find_library (CURL_LIB NAMES curl
+   # Android/Linux Debug curl installs as libcurl-d.a (CMAKE_DEBUG_POSTFIX).
+   find_library (CURL_LIB NAMES curl curl-d libcurl libcurl-d
       PATHS "${_ROOT}/lib" NO_DEFAULT_PATH REQUIRED)
 endif ()
 

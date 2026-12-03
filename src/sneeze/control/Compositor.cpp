@@ -1431,14 +1431,23 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       int nW = pRenderer->GetWidth ();
       int nH = pRenderer->GetHeight ();
 
+      float fHostFovY = 0.0f;
+      if (pHost->FrameFovY (fHostFovY)  &&  fHostFovY > 0.0f)
+         Camera.fFovY = fHostFovY;
+      else
+      {
 #if (1)
-      float dBaseFovY = static_cast<float> (DEFAULT_FOVY_DEG * DEG_TO_RAD);
-      int   nRefH     = REFERENCE_HEIGHT_PX;
-      Camera.fFovY    = 2.0f * std::atan (std::tan (dBaseFovY * 0.5f) * static_cast<float> (nH) / static_cast<float> (nRefH));
+         float dBaseFovY = static_cast<float> (DEFAULT_FOVY_DEG * DEG_TO_RAD);
+         int   nRefH     = REFERENCE_HEIGHT_PX;
+         Camera.fFovY    = 2.0f * std::atan (std::tan (dBaseFovY * 0.5f) * static_cast<float> (nH) / static_cast<float> (nRefH));
 #else
-      Camera.fFovY    = static_cast<float> (DEFAULT_FOVY_DEG * DEG_TO_RAD);
+         Camera.fFovY    = static_cast<float> (DEFAULT_FOVY_DEG * DEG_TO_RAD);
 #endif
+      }
       Camera.fAspect  = (nW > 0  &&  nH > 0) ? static_cast<float> (nW) / static_cast<float> (nH) : 1.0f;
+      float fHostAspect = 0.0f;
+      if (pHost->FrameAspect (fHostAspect)  &&  fHostAspect > 0.05f)
+         Camera.fAspect = fHostAspect;
 
       // Camera.fNear / fFar are set below, once dRenderScale is known, so the
       // clip range can be expressed in rational world metres and the camera
@@ -1485,9 +1494,12 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
          if (dTanHalfFovy > 1e-4f)
             View.m_dDistance = static_cast<float> (TARGET_EXTENT / dTanHalfFovy * 1.15);
 
-         View.m_vTarget = { 0.0, 0.0, 0.0 };
-         View.m_dTheta  = 0.3f;
-         View.m_dPhi    = 0.4f;
+         // Orbit around character mid-height (Z-up metres), not the ground/feet at origin.
+         View.m_vTarget = { 0.0, 0.0, 1.0 };
+         // Look from -Y: Blender→glTF characters often face +Z → -Y after Y→Z import,
+         // so +Y azimuth shows their back; -π/2 shows the front.
+         View.m_dTheta  = -1.5707963f;
+         View.m_dPhi    = 0.35f;
       }
 
       double dMaxReach = 0.0;
@@ -1577,6 +1589,40 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       double dNearWorld = std::max (NEAR_PLANE_MIN, dFarWorld / NEAR_FAR_RATIO);
       Camera.fNear = static_cast<float> (dNearWorld * dRenderScale);
       Camera.fFar  = static_cast<float> (dFarWorld * dRenderScale);
+
+      // Absolute world pose (Host XR / fabric seed): apply to THIS frame's SetCamera.
+      // Previously we only reseeded the orbit VIEW after SetCamera, so the rendered
+      // eye always lagged one frame on the orbit — and a bad look quat permanently
+      // poisoned View (Pico Host 0.3.20 / 0.3.23 unreadable fabric). Same-frame
+      // application uses pose position + quat→(+X) look directly.
+      VIEWPORT::CAMERA CameraPose;
+      if (dMaxReach > MIN_REACH  &&  pViewport->Camera_Active (CameraPose))
+      {
+         RMAP::MAP::MAP_OBJECT::VEC3 vEyePose = {
+            CameraPose.aPosition[0] * dRenderScale,
+            CameraPose.aPosition[1] * dRenderScale,
+            CameraPose.aPosition[2] * dRenderScale
+         };
+
+         RMAP::MAP::MAP_OBJECT::QUAT qPose = { CameraPose.aRotation[0], CameraPose.aRotation[1], CameraPose.aRotation[2], CameraPose.aRotation[3] };
+         RMAP::MAP::MAP_OBJECT::VEC3 vT;
+
+         vT.dX = 2.0 * (qPose.dY * 0.0 - qPose.dZ * 0.0);
+         vT.dY = 2.0 * (qPose.dZ * 1.0 - qPose.dX * 0.0);
+         vT.dZ = 2.0 * (qPose.dX * 0.0 - qPose.dY * 1.0);
+
+         RMAP::MAP::MAP_OBJECT::VEC3 vDir;
+
+         vDir.dX = 1.0 + qPose.dW * vT.dX + (qPose.dY * vT.dZ - qPose.dZ * vT.dY);
+         vDir.dY = 0.0 + qPose.dW * vT.dY + (qPose.dZ * vT.dX - qPose.dX * vT.dZ);
+         vDir.dZ = 0.0 + qPose.dW * vT.dZ + (qPose.dX * vT.dY - qPose.dY * vT.dX);
+         double dLen = vDir.Length ();
+         if (dLen > 1e-9) { vDir.dX /= dLen; vDir.dY /= dLen; vDir.dZ /= dLen; }
+
+         Camera.vPosition  = vEyePose;
+         Camera.vDirection = vDir;
+         Camera.vUp        = { 0.0, 0.0, 1.0 };
+      }
 
       pRenderer->SetCamera (Camera);
 
@@ -1939,21 +1985,10 @@ void AGENT::COMPOSITOR::Execute_Present (JOB_COMPOSITOR* pJob_Compositor)
    {
       const uint32_t* puPixels = pRenderer->GetFrameBuffer ();
 
-      if (puPixels)
-      {
-         pViewport->FrameBuffer_Write (puPixels, pRenderer->GetWidth (), pRenderer->GetHeight ());
-
-         if (pHost)
-         {
-            int nFbW, nFbH;
-            const uint32_t* puFB = pViewport->FrameBuffer_Capture (nFbW, nFbH);
-
-            if (puFB != nullptr)
-               pHost->OnFrameReady (puFB, nFbW, nFbH);
-
-            pViewport->FrameBuffer_Release ();
-         }
-      }
+      // Hand the renderer buffer straight to the host. The Write/Capture path
+      // copied the full frame once more (~20–26 ms on Pico) before OnFrameReady.
+      if (puPixels  &&  pHost)
+         pHost->OnFrameReady (puPixels, pRenderer->GetWidth (), pRenderer->GetHeight ());
    }
 
    pViewport->Accumulate (VIEWPORT::kACCUMULATE_PUBLISH, tpPublishStart);

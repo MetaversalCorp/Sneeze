@@ -944,6 +944,23 @@ namespace
       return bHas;
    }
 
+   // VRM 0 stores the humanoid under the extension key "VRM" (quote right after M).
+   // VRMC_* is a different prefix, so this does not match VRM 1.
+   bool Json_HasVrm0 (const char* pJson, size_t nJson)
+   {
+      bool bHas = false;
+      if (pJson  &&  nJson >= 4)
+      {
+         for (size_t nI = 0; !bHas  &&  nI + 4 <= nJson; nI++)
+         {
+            if (pJson[nI] == 'V'  &&  pJson[nI + 1] == 'R'  &&  pJson[nI + 2] == 'M'
+             &&  pJson[nI + 3] == '"')
+               bHas = true;
+         }
+      }
+      return bHas;
+   }
+
    uint32_t U32LE_Read (const uint8_t* p)
    {
       return static_cast<uint32_t> (p[0])
@@ -1204,6 +1221,7 @@ namespace
             {
                const nlohmann::json& ExtRoot = j["extensions"];
                const nlohmann::json* pHuman  = nullptr;
+               bool bLegacy = false;
                if (ExtRoot.contains ("VRMC_vrm_animation")  &&  ExtRoot["VRMC_vrm_animation"].is_object ()
                 &&  ExtRoot["VRMC_vrm_animation"].contains ("humanoid"))
                   pHuman = &ExtRoot["VRMC_vrm_animation"]["humanoid"];
@@ -1212,9 +1230,14 @@ namespace
                   pHuman = &ExtRoot["VRMC_vrm"]["humanoid"];
                else if (ExtRoot.contains ("VRM")  &&  ExtRoot["VRM"].is_object ()
                 &&  ExtRoot["VRM"].contains ("humanoid"))
+               {
                   pHuman = &ExtRoot["VRM"]["humanoid"];
+                  bLegacy = true;
+               }
                if (pHuman)
                   Humanoid_Map (*pHuman, model);
+               if (bLegacy)
+                  model.bLegacyVrm = true;
             }
 
             if (j.contains ("materials")  &&  j["materials"].is_array ())
@@ -1401,6 +1424,251 @@ bool GLTF::Initialize ()
    return true;
 }
 
+namespace {
+
+   // Channel layout matches the OpenXR face tracker:
+   // 0..51 XrFaceExpressionBD, 52..71 XrLipExpressionBD.
+   // Names cover this walker's VRM groups (ARKit, WebXR, and A/I/U/E/O).
+   int Viseme_Slot (const std::string& sName)
+   {
+      std::string s;
+      s.reserve (sName.size ());
+      for (char c : sName)
+      {
+         const unsigned char u = static_cast<unsigned char> (c);
+         if (std::isalnum (u))
+            s.push_back (static_cast<char> (std::tolower (u)));
+      }
+      if (s == "a" || s == "aa" || s == "ah") return 52 + 8;
+      if (s == "i" || s == "ih") return 52 + 4;
+      if (s == "e" || s == "ee") return 52 + 17;
+      if (s == "o" || s == "oh") return 52 + 3;
+      if (s == "u" || s == "ou" || s == "oo") return 52 + 11;
+      struct FACE_NAME { const char* s; int n; };
+      static const FACE_NAME aName[] = {
+         {"browdownleft", 0}, {"browlowererl", 0},
+         {"browdownright", 1}, {"browlowererr", 1},
+         {"browinnerup", 2}, {"innerbrowraiserl", 2}, {"innerbrowraiserr", 2},
+         {"browouterupleft", 3}, {"outerbrowraiserl", 3},
+         {"browouterupright", 4}, {"outerbrowraiserr", 4},
+         {"eyeblinkleft", 5}, {"blinkl", 5}, {"eyesclosedl", 5}, {"eyeleftblink", 5},
+         {"eyelookdownleft", 6}, {"eyeslookdownl", 6}, {"eyeleftdown", 6},
+         {"eyelookinleft", 7}, {"eyeslookrightl", 7}, {"eyeleftleft", 7},
+         {"eyelookoutleft", 8}, {"eyeslookleftl", 8}, {"eyeleftright", 8},
+         {"eyelookupleft", 9}, {"eyeslookupl", 9}, {"eyeleftup", 9},
+         {"eyesquintleft", 10}, {"lidtightenerl", 10}, {"eyeleftsqueeze", 10},
+         {"eyewideleft", 11}, {"upperlidraiserl", 11}, {"eyeleftwide", 11},
+         {"eyeblinkright", 12}, {"blinkr", 12}, {"eyesclosedr", 12}, {"eyerightblink", 12},
+         {"eyelookdownright", 13}, {"eyeslookdownr", 13}, {"eyerightdown", 13},
+         {"eyelookinright", 14}, {"eyeslookleftr", 14}, {"eyerightleft", 14},
+         {"eyelookoutright", 15}, {"eyeslookrightr", 15}, {"eyerightright", 15},
+         {"eyelookupright", 16}, {"eyeslookupr", 16}, {"eyerightup", 16},
+         {"eyesquintright", 17}, {"lidtightenerr", 17}, {"eyerightsqueeze", 17},
+         {"eyewideright", 18}, {"upperlidraiserr", 18}, {"eyerightwide", 18},
+         {"nosesneerleft", 19}, {"nosewrinklerl", 19},
+         {"nosesneerright", 20}, {"nosewrinklerr", 20},
+         {"cheekpuff", 21}, {"cheekpuffl", 21}, {"cheekpuffr", 21}, {"cheekpuffleft", 21},
+         {"cheeksquintleft", 22}, {"cheekraiserl", 22},
+         {"cheeksquintright", 23}, {"cheekraiserr", 23},
+         {"mouthclose", 24}, {"lipstoward", 24},
+         {"mouthfunnel", 25},
+         {"mouthpucker", 26}, {"lippuckerl", 26}, {"lippuckerr", 26}, {"mouthpout", 26},
+         {"mouthleft", 27},
+         {"mouthright", 28},
+         {"mouthsmileleft", 29}, {"lipcornerpullerl", 29},
+         {"mouthsmileright", 30}, {"lipcornerpullerr", 30},
+         {"mouthfrownleft", 31}, {"lipcornerdepressorl", 31}, {"mouthsadleft", 31},
+         {"mouthfrownright", 32}, {"lipcornerdepressorr", 32}, {"mouthsadright", 32},
+         {"mouthdimpleleft", 33}, {"dimplerl", 33},
+         {"mouthdimpleright", 34}, {"dimplerr", 34},
+         {"mouthstretchleft", 35}, {"lipstretcherl", 35},
+         {"mouthstretchright", 36}, {"lipstretcherr", 36},
+         {"mouthrolllower", 37},
+         {"mouthrollupper", 38},
+         {"mouthshruglower", 39}, {"chinraiserb", 39},
+         {"mouthshrugupper", 40}, {"chinraisert", 40},
+         {"mouthpressleft", 41}, {"liptightenerl", 41}, {"lippressorl", 41},
+         {"mouthpressright", 42}, {"liptightenerr", 42}, {"lippressorr", 42},
+         {"mouthlowerdownleft", 43}, {"lowerlipdepressorl", 43}, {"mouthlowerdownleft", 43},
+         {"mouthlowerdownright", 44}, {"lowerlipdepressorr", 44},
+         {"mouthupperupleft", 45}, {"upperlipraiserl", 45}, {"mouthupperupleft", 45},
+         {"mouthupperupright", 46}, {"upperlipraiserr", 46},
+         {"jawforward", 47}, {"jawthrust", 47},
+         {"jawleft", 48}, {"jawsidewaysleft", 48},
+         {"jawright", 49}, {"jawsidewaysright", 49},
+         {"jawopen", 50}, {"jawdrop", 50},
+         {"tongueout", 51},
+      };
+      for (const FACE_NAME& Name : aName)
+      {
+         if (s == Name.s)
+            return Name.n;
+      }
+      return -1;
+   }
+
+   // Copy one float VEC3 morph target out of a GLB BIN chunk. VRM mouth shapes
+   // on the saved walker are tightly packed float32 deltas.
+   bool Viseme_ReadDelta (const nlohmann::json& j, const uint8_t* pBin, size_t nBin, int nAccessor, size_t nVertex, std::vector<float>& aDelta)
+   {
+      if (!j.contains ("accessors") || !j.contains ("bufferViews") || nAccessor < 0)
+         return false;
+      const nlohmann::json& aAcc = j["accessors"];
+      const nlohmann::json& aView = j["bufferViews"];
+      if (!aAcc.is_array () || nAccessor >= static_cast<int> (aAcc.size ()))
+         return false;
+      const nlohmann::json& Acc = aAcc[nAccessor];
+      if (Acc.contains ("sparse"))
+         return false;
+      if (Json_Int (Acc, "componentType", 0) != 5126)
+         return false;
+      if (!Acc.contains ("type") || !Acc["type"].is_string () || Acc["type"].get<std::string> () != "VEC3")
+         return false;
+      if (static_cast<size_t> (Json_Int (Acc, "count", 0)) != nVertex)
+         return false;
+      const int nView = Json_Int (Acc, "bufferView", -1);
+      if (nView < 0 || nView >= static_cast<int> (aView.size ()))
+         return false;
+      const nlohmann::json& View = aView[nView];
+      const size_t nOff = static_cast<size_t> (Json_Int (View, "byteOffset", 0))
+         + static_cast<size_t> (Json_Int (Acc, "byteOffset", 0));
+      const int nStride = Json_Int (View, "byteStride", 0);
+      const size_t nStep = (nStride > 0) ? static_cast<size_t> (nStride) : 12;
+      if (nOff + nVertex * nStep > nBin || nStep < 12)
+         return false;
+      aDelta.resize (nVertex * 3);
+      for (size_t nV = 0; nV < nVertex; nV++)
+      {
+         float aV[3] = {};
+         std::memcpy (aV, pBin + nOff + nV * nStep, 12);
+         aDelta[nV * 3]     = aV[0];
+         aDelta[nV * 3 + 1] = aV[1];
+         aDelta[nV * 3 + 2] = aV[2];
+      }
+      return true;
+   }
+
+   void Viseme_Attach (const uint8_t* pData, size_t nLen, GLTF_MODEL& model)
+   {
+      if (!pData || nLen < 28 || pData[0] != 'g' || pData[1] != 'l' || pData[2] != 'T' || pData[3] != 'F')
+         return;
+      const uint32_t nJsonLen = U32LE_Read (pData + 12);
+      if (20 + static_cast<size_t> (nJsonLen) + 8 > nLen)
+         return;
+      const uint8_t* pBinChunk = pData + 20 + nJsonLen;
+      const uint32_t nBinLen = U32LE_Read (pBinChunk);
+      if (20 + static_cast<size_t> (nJsonLen) + 8 + nBinLen > nLen)
+         return;
+      const uint8_t* pBin = pBinChunk + 8;
+
+      std::string sJson (reinterpret_cast<const char*> (pData + 20), nJsonLen);
+      nlohmann::json j;
+      try
+      {
+         j = nlohmann::json::parse (sJson);
+      }
+      catch (...)
+      {
+         return;
+      }
+      if (!j.contains ("meshes") || !j["meshes"].is_array ())
+         return;
+      if (!j.contains ("extensions") || !j["extensions"].is_object ())
+         return;
+      const nlohmann::json* pGroups = nullptr;
+      const nlohmann::json& Ext = j["extensions"];
+      if (Ext.contains ("VRM") && Ext["VRM"].is_object ()
+       && Ext["VRM"].contains ("blendShapeMaster")
+       && Ext["VRM"]["blendShapeMaster"].contains ("blendShapeGroups"))
+         pGroups = &Ext["VRM"]["blendShapeMaster"]["blendShapeGroups"];
+      else if (Ext.contains ("VRMC_vrm") && Ext["VRMC_vrm"].is_object ()
+       && Ext["VRMC_vrm"].contains ("expressions")
+       && Ext["VRMC_vrm"]["expressions"].contains ("preset"))
+         pGroups = nullptr;
+      if (!pGroups || !pGroups->is_array ())
+         return;
+
+      const nlohmann::json& aMesh = j["meshes"];
+      struct SEEN { int nMesh; int nPrim; int nIndex; };
+      std::vector<SEEN> aSeen;
+      for (const nlohmann::json& Group : *pGroups)
+      {
+         if (!Group.is_object () || !Group.contains ("name") || !Group["name"].is_string ())
+            continue;
+         const int nSlot = Viseme_Slot (Group["name"].get<std::string> ());
+         if (nSlot < 0 || !Group.contains ("binds") || !Group["binds"].is_array ())
+            continue;
+         for (const nlohmann::json& Bind : Group["binds"])
+         {
+            const int nMesh = Json_Int (Bind, "mesh", -1);
+            const int nIndex = Json_Int (Bind, "index", -1);
+            float fBind = 1.0f;
+            if (Bind.contains ("weight") && Bind["weight"].is_number ())
+               fBind = static_cast<float> (Bind["weight"].get<double> () / 100.0);
+            if (nMesh < 0 || nIndex < 0 || nMesh >= static_cast<int> (aMesh.size ()))
+               continue;
+            if (nMesh >= static_cast<int> (model.aMesh.size ()))
+               continue;
+            const nlohmann::json& Mesh = aMesh[nMesh];
+            if (!Mesh.contains ("primitives") || !Mesh["primitives"].is_array ())
+               continue;
+            const nlohmann::json& aPrim = Mesh["primitives"];
+            GLTF_MESH& mesh = model.aMesh[static_cast<size_t> (nMesh)];
+            const size_t nPrim = (aPrim.size () < mesh.aPrimitive.size ()) ? aPrim.size () : mesh.aPrimitive.size ();
+            for (size_t nP = 0; nP < nPrim; nP++)
+            {
+               const nlohmann::json& Prim = aPrim[nP];
+               if (!Prim.contains ("targets") || !Prim["targets"].is_array ())
+                  continue;
+               if (nIndex >= static_cast<int> (Prim["targets"].size ()))
+                  continue;
+               const nlohmann::json& Target = Prim["targets"][nIndex];
+               if (!Target.contains ("POSITION") || !Target["POSITION"].is_number ())
+                  continue;
+               GLTF_PRIMITIVE& prim = mesh.aPrimitive[nP];
+               const size_t nVertex = prim.aPosition.size () / 3;
+               if (nVertex == 0)
+                  continue;
+               bool bSeen = false;
+               for (const SEEN& Seen : aSeen)
+               {
+                  if (Seen.nMesh == nMesh && Seen.nPrim == static_cast<int> (nP) && Seen.nIndex == nIndex)
+                  {
+                     bSeen = true;
+                     break;
+                  }
+               }
+               if (bSeen)
+                  continue;
+               // A VRM preset such as Blink_L bundles several morphs under one
+               // name. The first of those is often a brow, not the eyelid.
+               // Keep a bind only when the morph's own name is this expression.
+               if (Mesh.contains ("extras") && Mesh["extras"].is_object ()
+                && Mesh["extras"].contains ("targetNames") && Mesh["extras"]["targetNames"].is_array ())
+               {
+                  const nlohmann::json& aName = Mesh["extras"]["targetNames"];
+                  if (nIndex < static_cast<int> (aName.size ()) && aName[nIndex].is_string ())
+                  {
+                     if (Viseme_Slot (aName[nIndex].get<std::string> ()) != nSlot)
+                        continue;
+                  }
+               }
+               GLTF_PRIMITIVE::GLTF_VISEME vis;
+               vis.nSlot = nSlot;
+               vis.fBind = fBind;
+               if (!Viseme_ReadDelta (j, pBin, nBinLen, Target["POSITION"].get<int> (), nVertex, vis.aDelta))
+                  continue;
+               if (prim.aPositionRest.empty ())
+                  prim.aPositionRest = prim.aPosition;
+               prim.aViseme.push_back (std::move (vis));
+               aSeen.push_back (SEEN { nMesh, static_cast<int> (nP), nIndex });
+            }
+         }
+      }
+   }
+
+}
+
 bool GLTF::Load (const uint8_t* pData, size_t nLen, GLTF_MODEL& model, std::string& sError)
 {
    bool bResult = false;
@@ -1454,8 +1722,12 @@ bool GLTF::Load (const uint8_t* pData, size_t nLen, GLTF_MODEL& model, std::stri
                   Nodes_Map (asset, model);
                   Skins_Map (asset, model, adapter);
                   Animations_Map (asset, model, adapter);
-                  if (Json_HasVrmc (reinterpret_cast<const char*> (pLoad), nLoad))
+                  // VRM 0 humanoid lives under "VRM", not "VRMC_". Without this the
+                  // walker loads as a mesh and Mixamo retarget finds no bones.
+                  if (Json_HasVrmc (reinterpret_cast<const char*> (pLoad), nLoad)
+                   || Json_HasVrm0 (reinterpret_cast<const char*> (pLoad), nLoad))
                      Vrm_Extras_Map (pLoad, nLoad, model);
+                  Viseme_Attach (pLoad, nLoad, model);
                   bResult = true;
                }
             }
