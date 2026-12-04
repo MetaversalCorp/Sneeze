@@ -932,17 +932,9 @@ if (WIN32)
    target_sources (Sneeze INTERFACE ${KERNEL_EMBED_FILES})
 endif ()
 
-# A sibling SneezeSDK checkout wins over the installed ABI header so local
-# IO_* method numbers are visible before the dep tree is refreshed.
-set (SNEEZE_SDK_SIBLING "${CMAKE_CURRENT_SOURCE_DIR}/../../SneezeSDK/include")
-if (NOT EXISTS "${SNEEZE_SDK_SIBLING}/sneeze_abi.h")
-   set (SNEEZE_SDK_SIBLING)
-endif ()
-
 target_include_directories (Sneeze PUBLIC
    ${CMAKE_CURRENT_SOURCE_DIR}
    ${CMAKE_CURRENT_SOURCE_DIR}/../include
-   ${SNEEZE_SDK_SIBLING}
    ${SNEEZE_SDK_INCLUDE}
    ${CMAKE_CURRENT_SOURCE_DIR}/sneeze
    ${CMAKE_CURRENT_SOURCE_DIR}/context
