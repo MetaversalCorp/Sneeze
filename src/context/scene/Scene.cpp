@@ -414,6 +414,11 @@ public:
       {
          CameraFrame_Bind (Frame, pViewport);
          pViewport->Scene_Invalidate ();
+
+         // Open the camera-placement gate: the primary presentation block has
+         // been applied (a pose was set above iff the fabric authored one), so
+         // the compositor may now place or frame the camera for this scene.
+         pViewport->Primary_Resolved ();
       }
    }
 

@@ -15,6 +15,7 @@
 #include "AnariRenderer.h"
 #include "sneeze/control/Control.h"
 
+#include <atomic>
 #include <cmath>
 
 using namespace SNEEZE;
@@ -361,6 +362,7 @@ public:
 
    // Camera
    VIEW                    m_View;
+   COMPOSITOR_STATE        m_CompositorState;
 
    // Camera basis for Ray_From_Pointer, written by the compositor. Guarded by
    // m_mxInput along with m_Input.
@@ -395,6 +397,10 @@ public:
    std::mutex              m_mxAmbient;
    float                   m_fAmbient     = 0.2f;
    bool                    m_bAmbient_Set = false;
+
+   // Set once the primary fabric's presentation block has been applied (with or
+   // without an authored camera). Gates all camera placement in the compositor.
+   std::atomic<bool>       m_bPrimary_Resolved { false };
 };
 
 
@@ -456,6 +462,7 @@ IVIEWPORT*           VIEWPORT::Host            () const { return m_pImpl->m_pHos
 SNEEZE::SCENE*       VIEWPORT::Scene           () const { return m_pImpl->m_pContext->Scene ();  }
 bool                 VIEWPORT::IsActive        () const { return m_pImpl->m_pHost != nullptr;     }
 VIEWPORT::VIEW&      VIEWPORT::View            ()       { return m_pImpl->m_View;                }
+VIEWPORT::COMPOSITOR_STATE& VIEWPORT::CompositorState () { return m_pImpl->m_CompositorState;     }
 VIEWPORT::RENDERER*  VIEWPORT::Renderer        () const { return m_pImpl->m_pRenderer;           }
 
 // ---------------------------------------------------------------------------
@@ -510,6 +517,16 @@ bool VIEWPORT::Ambient_Override (float& fIntensity) const
       fIntensity = m_pImpl->m_fAmbient;
 
    return m_pImpl->m_bAmbient_Set;
+}
+
+void VIEWPORT::Primary_Resolved ()
+{
+   m_pImpl->m_bPrimary_Resolved.store (true, std::memory_order_release);
+}
+
+bool VIEWPORT::IsPrimaryResolved () const
+{
+   return m_pImpl->m_bPrimary_Resolved.load (std::memory_order_acquire);
 }
 
 static void Quat_From_Forward (double dX, double dY, double dZ, double aRotation[4])

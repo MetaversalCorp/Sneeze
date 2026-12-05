@@ -32,7 +32,11 @@ void GenerateUVSphere (UV_SPHERE& sphere, float dRadius,
 
       for (int nSlice = 0; nSlice <= nSlices; nSlice++)
       {
-         float dTheta = 2.0f * PI * static_cast<float> (nSlice) / static_cast<float> (nSlices);
+         // + PI starts theta on -X so the texture seam (u = 0/1, the +/-180
+         // meridian) lands on the duplicated slice-0 / slice-N vertices there,
+         // which puts the equirectangular map's centre (u = 0.5, longitude 0 /
+         // Greenwich) on +X -- aligned with the body's prime-meridian guide.
+         float dTheta = 2.0f * PI * static_cast<float> (nSlice) / static_cast<float> (nSlices) + PI;
          float dSinTheta = std::sin (dTheta);
          float dCosTheta = std::cos (dTheta);
 

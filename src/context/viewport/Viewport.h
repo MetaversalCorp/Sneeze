@@ -19,6 +19,8 @@
 #include "gltf/Gltf.h"
 #include "Scene.h"
 
+#include <unordered_map>
+
 struct UV_SPHERE
 {
    std::vector<float>                                       aPositions;
@@ -42,6 +44,12 @@ namespace SNEEZE
       float                                                 fRadius;
       RGB                                                   rgbColor;
 
+      // The body's own orientation in render space (rotation only, unit
+      // columns; identity = axis-aligned). A textured sphere's surface texture
+      // is mapped to the unit sphere's local axes, so without this the texture
+      // stays pinned to render-space axes instead of turning with the body.
+      MAT4F                                                 mOrient         = { { 1.0f, 0.0f, 0.0f, 0.0f,  0.0f, 1.0f, 0.0f, 0.0f,  0.0f, 0.0f, 1.0f, 0.0f,  0.0f, 0.0f, 0.0f, 1.0f } };
+
       const uint8_t*                                        pbTexturePixels = nullptr;
       DIM2                                                  dimTexture      = { 0, 0 };
       bool                                                  bEmissive       = false;
@@ -56,6 +64,21 @@ namespace SNEEZE
    struct CURVE_DATA
    {
       std::vector<CURVE_POINT>                              aPoints;
+      RGB                                                   rgbColor;
+   };
+
+   // One point in the batched star field. Distant celestial frames (star
+   // systems) that are too small to render as true-scale geometry are drawn as
+   // self-luminous impostor points -- the ENTIRE field is one ANARI sphere
+   // geometry (position/radius/color arrays), so a galaxy of thousands of
+   // systems costs a constant handful of GPU handles instead of one geometry
+   // per point (which exhausts Filament's handle pool). vPosition is in render
+   // space; fRadius is render-space and is sized by the compositor to a
+   // constant on-screen angle so a point never shrinks below a pixel.
+   struct STARFIELD_POINT
+   {
+      RMAP::MAP::MAP_OBJECT::VEC3                           vPosition;
+      float                                                 fRadius;
       RGB                                                   rgbColor;
    };
 
@@ -268,6 +291,8 @@ namespace SNEEZE
       float                                                 fIntensity      = 4.0f;                   // point/spot intensity, ambient radiance, directional irradiance
       float                                                 fOpeningAngle   = 0.0f;                   // spot cone opening, radians (full half-angle)
       float                                                 fFalloffAngle   = 0.0f;                   // spot cone penumbra, radians
+      float                                                 fRadius         = 0.0f;                   // point/spot influence radius (render space); sizes the shadow-map far plane. 0 = let the device pick
+      bool                                                  bGlobal         = false;                 // bypass froxel culling: evaluate on every fragment (stars, far-placed lights)
    };
 
    class VIEWPORT::RENDERER
@@ -290,6 +315,7 @@ namespace SNEEZE
       virtual void BeginFrame    () = 0;
       virtual void SubmitSpheres (const std::vector<SPHERE_DATA>& aSphere_Data) = 0;
       virtual void SubmitCurves  (const std::vector<CURVE_DATA>&  aCurve_Data)  = 0;
+      virtual void SubmitStarfield (const std::vector<STARFIELD_POINT>& aStarfield_Data) = 0;
       virtual void SubmitBoxes   (const std::vector<BOX_DATA>&    aBox_Data)   { (void) aBox_Data; }
       virtual void BoundingBoxOverlay (bool bEnable) { (void) bEnable; }
       virtual void SubmitPanels  (const std::vector<PANEL_DATA>&  aPanel_Data) { (void) aPanel_Data; }
@@ -312,6 +338,25 @@ namespace SNEEZE
       virtual double GetLastSubmitSeconds () const { return 0.0; }
       virtual double GetLastRenderSeconds () const { return 0.0; }
       virtual bool   LastPresented        () const { return true; }
+   };
+
+   // Persistent compositor state (forward-declared on VIEWPORT in the public
+   // header). JOB_COMPOSITOR is destroyed on VIEWPORT::Deactivate and recreated
+   // on Activate, so state held on the job reset on every tab switch: the render
+   // scale dropped to zero (the next frame's proximity eye was computed at the
+   // wrong scale), the learned node extents were forgotten (the render scale
+   // could snap as streamed-out nodes fell back to their declared bounds), and
+   // the camera-held latch re-armed. The SCENE and the camera VIEW both survive
+   // a tab switch, so the state that describes them must too. A real scene load
+   // (new SCENE object on navigate / F5) still resets it, because
+   // m_pScene_Last then differs from the live scene.
+   struct VIEWPORT::COMPOSITOR_STATE
+   {
+      SCENE*                               m_pScene_Last         = nullptr;
+      float                                m_dRenderScale        = 0.0f;
+      bool                                 m_bCameraHeld         = false;    // fabric asked the orbit re-seed to stop
+
+      std::unordered_map<uint64_t, double> m_mapExtent;
    };
 }
 

@@ -54,6 +54,7 @@ namespace SNEEZE
       void SetSceneLighting (const SCENE_LIGHT& Ambient, const SCENE_LIGHT& Directional) override;
       void SubmitSpheres (const std::vector<SPHERE_DATA>& aSphere_Data) override;
       void SubmitCurves  (const std::vector<CURVE_DATA>&  aCurve_Data)  override;
+      void SubmitStarfield (const std::vector<STARFIELD_POINT>& aStarfield_Data) override;
       void SubmitBoxes   (const std::vector<BOX_DATA>&    aBox_Data)    override;
       void BoundingBoxOverlay (bool bEnable) override;
       void SubmitPanels  (const std::vector<PANEL_DATA>&  aPanel_Data)  override;
@@ -101,11 +102,12 @@ namespace SNEEZE
 
       std::vector<uint32_t> m_aPixels;
 
-      std::vector<SPHERE_DATA> m_aSphere_Data;
-      std::vector<CURVE_DATA>  m_aCurve_Data;
-      std::vector<BOX_DATA>    m_aBox_Data;
-      std::vector<PANEL_DATA>  m_aPanel_Data;
-      std::vector<MESH_DATA>   m_aMesh_Data;
+      std::vector<SPHERE_DATA>    m_aSphere_Data;
+      std::vector<CURVE_DATA>     m_aCurve_Data;
+      std::vector<STARFIELD_POINT> m_aStarfield_Data;
+      std::vector<BOX_DATA>       m_aBox_Data;
+      std::vector<PANEL_DATA>     m_aPanel_Data;
+      std::vector<MESH_DATA>      m_aMesh_Data;
 
       UV_SPHERE m_pUnitSphere;
       bool      m_bUnitSphereReady;

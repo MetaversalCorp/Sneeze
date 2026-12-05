@@ -36,6 +36,17 @@ Owned by CONTEXT. pImpl pattern.
 - Scene invalidation: `Scene_Invalidate()` (set, called from any thread) /
   `Scene_Invalidate_Consume()` (test-and-clear, called by the compositor) carry
   a request to fully rebuild the renderer scene across threads (atomic flag).
+- Compositor state: `CompositorState()` returns the viewport's
+  `COMPOSITOR_STATE` (declared in the private `Viewport.h`): the previous
+  frame's render scale, learned node extents, the camera-held latch, and the
+  last `SCENE*` seen. It lives here, not on JOB_COMPOSITOR, because the job is
+  destroyed and recreated on every `Deactivate`/`Activate` (a tab switch) and
+  the viewport is not. The compositor resets it when the `SCENE*` changes (see
+  Control.md).
+- Primary gate: `Primary_Resolved()` (set once by SCENE after the primary
+  fabric's presentation block and camera overrides are applied) /
+  `IsPrimaryResolved()` (read every frame). The compositor seeds no camera pose
+  until it is set.
 
 ## RENDERER (abstract)
 
@@ -50,6 +61,7 @@ SetSceneLighting (SCENE_LIGHT Ambient, SCENE_LIGHT Directional)
 BeginFrame ()
 SubmitSpheres (vector<SPHERE_DATA>)
 SubmitCurves (vector<CURVE_DATA>)
+SubmitStarfield (vector<STARFIELD_POINT>)
 SubmitBoxes (vector<BOX_DATA>)
 SubmitPanels (vector<PANEL_DATA>)
 SubmitMeshes (vector<MESH_DATA>)
@@ -68,15 +80,16 @@ framebuffer publish path is skipped entirely.
 
 | Type | Purpose |
 |------|---------|
-| `SPHERE_DATA` | Position, radius, color, optional texture pixels, emissive flag |
+| `SPHERE_DATA` | Position, radius, color, optional texture pixels, emissive flag, `mOrient` (body rotation the textured sphere follows; identity by default) |
 | `CURVE_POINT` | Vertex with position and radius |
 | `CURVE_DATA` | Polyline (vector of CURVE_POINTs) with color |
+| `STARFIELD_POINT` | One star-system impostor: render-space position, radius (sized by the compositor to a constant on-screen angle), color |
 | `BOX_DATA` | Column-major world transform (`mWorld`) + color |
 | `PANEL_DATA` | Column-major world transform (`mWorld`, size baked in) + straight-alpha RGBA8 pixels + width/height + `nSerial` (engine-wide unique raster generation) + `qwObjectIx` (emitting node's composed OBJECTIX — the panel's identity across frames) |
 | `MESH_DATA` | One drawable glTF surface: column-major `mWorld`, borrowed vertex streams (position/normal/TEXCOORD_0/TEXCOORD_1/tangent + uint32 indices), metallic-roughness PBR factors, optional decoded RGBA8 maps (base color, emissive, ORM, normal, occlusion) with wrap/filter/texCoord/`KHR_texture_transform`, `bUnlit`, `bDoubleSided`, `eAlpha` / `fAlphaCutoff` (glTF MASK/BLEND), `nSkin` / `nNode` |
 | `GLTF_RENDER_MODEL` | A loaded glTF prepared for rendering — owns the source `DEP::GLTF_MODEL`, the decoded textures, the flattened `aMesh` draw list, and a model-space bounding sphere (`vCenter`, `dRadius`) |
 | `CAMERA_DATA` | Eye, look direction, up, FOV, aspect, near/far |
-| `LIGHT_DATA` | One placed (point/spot) light: `eType` (`kPOINT`/`kSPOT`), `vPosition` (world position, `VEC3`), `vDirection` (spot aim, unit `VEC3`), `rgbColor` (`RGB`), `fIntensity`, and spot cone (`fOpeningAngle`, `fFalloffAngle`, radians) |
+| `LIGHT_DATA` | One placed (point/spot) light: `eType` (`kPOINT`/`kSPOT`), `vPosition` (world position, `VEC3`), `vDirection` (spot aim, unit `VEC3`), `rgbColor` (`RGB`), `fIntensity`, spot cone (`fOpeningAngle`, `fFalloffAngle`, radians), `fRadius` (influence radius, render space; 0 lets the device pick) and `bGlobal` (bypass froxel culling) |
 | `SCENE_LIGHT` | Scene-global ambient or directional light (declared in `Scene.h`): `rgbColor` (`RGB`), `fIntensity` (ambient radiance / directional irradiance), `vDirection` (`VEC3`, directional only) |
 | `UV_SPHERE` | Generated mesh: positions, normals, texcoords, indices |
 
@@ -100,8 +113,15 @@ light is unaffected.
 
 In `BuildScene` the ANARI backend switches on each placed light's `eType`:
 
-- `kPOINT` → `"point"` (`position`, `color`, `intensity`)
-- `kSPOT` → `"spot"` (`position`, `direction`, `color`, `intensity`, `openingAngle`, `falloffAngle`)
+- `kPOINT` -> `"point"` (`position`, `color`, `intensity`, `global`, plus `falloff` when `fRadius > 0`)
+- `kSPOT` -> `"spot"` (`position`, `direction`, `color`, `intensity`, `openingAngle`, `falloffAngle`, `global`, plus `falloff` when `fRadius > 0`)
+
+Halogen sizes a point/spot light's shadow-map far plane from `falloff`, and a
+`global` light skips Filament's froxel culling and lights every fragment.
+`UpdateScene()` re-commits every placed light each frame (position, intensity,
+colour, radius, `global`, spot aim and cone) and re-seats the world's light
+array, so a light that moves or changes intensity without a count change still
+reaches Filament.
 
 and handles the two scene-global lights directly: ambient feeds the renderer's own
 ambient term (`ambientColor`, `ambientRadiance`), not a separate ANARI light
@@ -343,7 +363,7 @@ through `BuildScene`, which uses the same capped `SyncMeshes` for meshes.
 Concrete ANARI backend. Constructor takes library name (e.g. `"halogen"`).
 Scene retention: ANARI objects created once via `BuildScene()`, updated via
 `UpdateScene()`. `SceneNeedsRebuild()` detects structural changes (sphere/curve
-counts, texture presence). When there is no geometry, `BuildScene()` clears the
+counts, texture presence, the star field appearing or disappearing). When there is no geometry, `BuildScene()` clears the
 world's `"instance"` parameter so a transition to an empty scene leaves nothing
 on screen. Timing exposed via `GetLastSubmitSeconds()` / `GetLastRenderSeconds()`.
 
@@ -356,10 +376,19 @@ up blank.
 
 ### Scene Invalidation
 
-`UpdateScene()` only refreshes transforms, bone palettes, and position/radius
-arrays -- instance transform and bone commits do not rebind the world -- and
-it does not notice content changes (colors, materials) when the
-structure is unchanged.
+`UpdateScene()` only refreshes transforms (a textured sphere's includes its
+`mOrient`), bone palettes, position/radius arrays (curves and the star field),
+and placed lights. When a mesh transform or a light changed, it re-seats the
+same world instance / light array handle (unset then set) so the next world
+commit finalizes the change. It does not notice content changes (colors,
+materials) when the structure is unchanged.
+
+The star field is one `"sphere"` geometry holding every impostor point, one
+`"unlit"` material and one surface, so thousands of points cost a constant
+handful of handles. Halogen honours only a scalar radius on sphere geometry, so
+the batch uses the largest submitted `fRadius`. `SceneNeedsRebuild()` rebuilds
+only when the field appears or disappears; a change in the point count or the
+points themselves is a re-upload in `UpdateScene()`, gated by a content hash.
 When the whole scene is swapped (e.g. `SCENE::Url()` loads a different fabric),
 the renderer must rebuild from scratch instead of updating stale objects.
 
@@ -367,8 +396,9 @@ the renderer must rebuild from scratch instead of updating stale objects.
 the next `EndFrame()` releases and rebuilds the scene, then clears the flag.
 The flag is delivered across threads: SCENE (UI thread) calls
 `VIEWPORT::Scene_Invalidate()`, the compositor agent reads it via
-`VIEWPORT::Scene_Invalidate_Consume()` before traversal (so learned extents
-from the previous fabric are discarded) and forwards to `InvalidateScene()`.
+`VIEWPORT::Scene_Invalidate_Consume()` before traversal and forwards to
+`InvalidateScene()`. Learned node extents survive an invalidate; they reset only
+when the viewport's `SCENE*` changes (see Control.md).
 
 ## VIEW (Camera Orbit)
 
@@ -389,8 +419,7 @@ at `(dTargetX, dTargetY, dTargetZ)`. Zoom distance is clamped to
 `[MIN_DISTANCE, MAX_DISTANCE]` = `[0.001, 1e14]`. Units are the compositor's
 per-scene render space, not AU (see Control.md "Rendering pipeline / scaling" —
 each scene's root-anchored bounding sphere is fitted to `TARGET_EXTENT` = 5.0
-render units). `MOUSE_SENSITIVITY` is `0.0025` and `SCROLL_FACTOR` is `1.075`
-(both halved from earlier values to make orbit/zoom less jumpy).
+render units). `MOUSE_SENSITIVITY` is `0.002` and `SCROLL_FACTOR` is `1.05`.
 
 ## INPUT
 
@@ -403,7 +432,9 @@ Consumed by `Input_Consume()` (resets accumulated deltas). Protected by
 
 `GenerateUVSphere(nStacks, nSlices)` produces a UV_SPHERE struct with
 positions, normals, texcoords, and indices for a unit sphere. Used by the
-ANARI renderer for textured planet rendering.
+ANARI renderer for textured planet rendering. Longitude is offset by pi so the
+texture's center column (u = 0.5, Greenwich in an equirectangular map) lands on
+local +X, the body's prime meridian.
 
 ## Files
 

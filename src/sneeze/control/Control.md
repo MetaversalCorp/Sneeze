@@ -68,11 +68,16 @@ succeeded, whatever the HTTP status.
 
 `JOB_COMPOSITOR` has a state machine: kSTATE_CREATE -> kSTATE_RENDER ->
 kSTATE_PRESENT -> kSTATE_DESTROY. `Cancel()` blocks until the compositor
-thread completes destruction on agent 0. `m_dRenderScale` and `m_mapExtent`
-(learned node metres, keyed by composed OBJECTIX) are per-job scratch: a
-URL-bar context swap allocates a new job, so a heavy fabric's extents cannot
-leak into the next load. Same-viewport `Scene_Invalidate` clears `m_mapExtent`
-before the next traverse.
+thread completes destruction on agent 0. The job holds no per-scene state,
+because a viewport `Deactivate`/`Activate` (a tab switch) destroys and recreates
+it. That state lives on the viewport in `VIEWPORT::COMPOSITOR_STATE` (reached via
+`VIEWPORT::CompositorState()`): the previous frame's render scale, the learned
+node extents (metres, keyed by composed OBJECTIX), the camera-held latch, and
+the last `SCENE*` seen. When the viewport's `SCENE*` changes, all of it resets,
+so a heavy fabric's extents cannot leak into the next load. `Scene_Invalidate`
+(which fires every time a branch streams in) only rebuilds the renderer scene and
+re-arms the camera-held latch; it keeps the learned extents, which the proximity
+hysteresis depends on.
 
 ## Pool Configuration
 
@@ -148,6 +153,14 @@ JOB_COMPOSITOR and dispatches by state:
 `Execute_Render` walks the scene graph (`TraverseNode`, recursive) to build
 metre-space draw lists, then flattens them to render space in a single seam.
 
+**Simulation clock.** Each frame starts by setting `VIEWPORT::m_tmNow` from the
+system wall clock, in the engine's tick (1/64 s since 1601-01-01 UTC). Every
+orbit, spin and trail in the frame is evaluated at that one time.
+
+**Camera pose.** `CameraFrame_Pose` (the fabric pose -> orbit seed) runs only
+once `VIEWPORT::IsPrimaryResolved()` is true, so no pose is seeded before the
+primary fabric's presentation block and its camera overrides are all applied.
+
 **Universal TRS.** Every node — from the synthetic `ROOT` down to the
 bottom-most `PHYSICAL` node, celestial bodies included, with no exceptions —
 composes a full Translation·Rotation·Scale transform and inherits its parent's
@@ -182,27 +195,36 @@ only bounds culling and the shadow cascades: the camera's reach across the scene
 
 **Proximity-driven lazy loading (map-managed fabrics).** Deeper tiers of a
 map-managed scene stream in as the camera approaches, rather than all at once.
-Detection is folded into the read-only `TraverseNode` walk: for each node it
-computes the distance (world metres) from the node's world position to the camera
-and, when under the global `PROXIMITY_LOAD_METERS` threshold, records
-`(CONTAINER*, NODE::ObjectIx())` in an `aExpand` collection. The camera's metre
-position is `vEye` (render units) divided by the **previous** frame's
-`m_dRenderScale` (this frame's scale isn't known until traversal finishes; the
+Detection is folded into the read-only `TraverseNode` walk. For each node it
+compares the node's size (its learned extent in metres) with its distance from
+the camera. A node is visible when the camera is inside it or its extent over
+distance exceeds the load ratio, and it unloads when the camera is outside it and
+the ratio drops under `PROXIMITY_UNLOAD_ANGULAR_RATIO = 0.01`. The gap between the
+two ratios is hysteresis. The load ratio is `PROXIMITY_LOAD_ANGULAR_RATIO = 0.15`,
+except for terrestrial tiles, which use `TERRESTRIAL_LOAD_ANGULAR_RATIO = 0.05` so
+county, town, and street tiers populate at a normal viewing distance. A **star**
+is always visible once resident and never unloads itself: its disk is its surface
+child, and its radius over any in-system distance sits far below the load ratio.
+Flying away still unloads it, because its parent system collapses. A visible
+map-managed node is recorded in `aExpand`; an unloading one with children is
+recorded in `aCollapse` and its subtree is skipped. Nodes the map service did not
+open (WASM-injected or static MSF) never stream in or out.
+
+The camera's metre position is `vEye` (render units) divided by the **previous**
+frame's render scale (this frame's scale isn't known until traversal finishes; the
 one-frame lag is harmless for a proximity gate, and the scale defaults to `1.0`
-before the first frame). Nothing is mutated during traversal. Immediately after
-`TraverseNode` returns, `Execute_Render` drains `aExpand`, calling
-`CONTAINER::Node_Expand(handle)` on each entry. Map-managed containers forward to
-`MAPSVC::Expand`, which streams one child level (`Node_Open`) when the node's
-RMAP model is ready or defers until it becomes ready; every other container
-no-ops. Collection is recomputed every frame and de-duplicated downstream
-(`bChildrenLoaded`), so no per-node "already requested" bookkeeping lives in the
-compositor. Load-only for now — nodes are never `Node_Close`d as the camera
-recedes (streaming-out is future work). Because the drain runs on the render
-thread after traversal, the ready-now `Node_Open` is safe against the current
-frame; a model that becomes ready later opens on the RMAP thread and shares the
-same pre-existing traversal/mutation hazard documented in `Scene.md` "Known
-Limitations" (no shared read-guard yet). `PROXIMITY_LOAD_METERS` is a tunable
-file-scope constant in `Compositor.cpp`.
+before the first frame). Nothing is mutated during traversal. After
+`TraverseNode` returns, `Execute_Render` drains `aExpand` through
+`CONTAINER::Node_Expand(handle)` and `aCollapse` through
+`CONTAINER::Node_Collapse(handle)`. Map-managed containers forward to `MAPSVC`,
+which streams one child level (`Node_Open`) when the node's RMAP model is ready
+or defers until it becomes ready; every other container no-ops. Collection is
+recomputed every frame and de-duplicated downstream (`bChildrenLoaded`), so no
+per-node "already requested" bookkeeping lives in the compositor. Because the
+drain runs on the render thread after traversal, the ready-now `Node_Open` is
+safe against the current frame; a model that becomes ready later opens on the
+RMAP thread and shares the same pre-existing traversal/mutation hazard documented
+in `Scene.md` "Known Limitations" (no shared read-guard yet).
 
 **Body magnification.** Visual radii do not use the raw scaled metre radius (the
 Moon would be sub-pixel from afar). `MagnifyRadius` applies a power law:
@@ -210,6 +232,12 @@ Moon would be sub-pixel from afar). `MagnifyRadius` applies a power law:
 `BODY_EXP = 0.7`. `BODY_EXP < 1` compresses the huge range so small bodies grow
 faster than large ones (Earth vs. Jupiter stay visibly different without the Sun
 ballooning). `MIN_SPHERE_RADIUS = 0.0` (no clamp).
+
+**Textured bodies turn with their frame.** A celestial surface's sphere carries
+`mOrient`, the rotation part of its world frame (`Mat4_OrientOnly`: the three
+columns normalized, identity if degenerate). The renderer applies it to the
+textured sphere, so the texture follows the body's spin and tilt and lines up
+with the orientation guides.
 
 **Moon kludge.** Moons need to clear their magnified planet and read as small,
 distinct bodies. `MOON_ORBIT_BOOST = 5.0` multiplies the local position of
@@ -224,6 +252,15 @@ each exhausts Filament's handle pool). Each point's tube radius is a fraction of
 that point's distance from the eye -- `TRAIL_SCREEN_PLANET = 0.0010`,
 `TRAIL_SCREEN_MOON = 0.0005` (moon/debris systems use the thinner one) -- so a
 trail is a constant on-screen width along its whole length, tapering to its tail.
+
+**Star field.** A star system with no children loaded yet (too distant to have
+opened into real stars, or still streaming them in) draws as one self-luminous
+impostor point instead. Traversal records a `STARFIELD_BUILD` (metres, colour);
+the flatten seam scales it to render space and sizes its radius to
+`STARFIELD_SCREEN_FRAC = 0.0025` of its distance from the eye, so the point keeps
+a constant on-screen size at any range. All points go to the renderer in one
+`SubmitStarfield` batch (one geometry, see `Viewport.md`). Once the system's
+stars have streamed in, they draw themselves and the impostor is dropped.
 
 **Orientation guides.** When `ENGINE::CONFIG::bLines` is set (read once per
 frame), every celestial surface also emits curves showing its body frame: the
@@ -285,10 +322,23 @@ scaling a light's frame must be compensated to keep illumination constant. Each
 column norms). At the seam a point light's intensity is multiplied by
 `(dWorldScale · dRenderScale)²`, so a light authored at unit scale illuminates
 identically no matter how the fabric is embedded/scaled or how the whole scene is
-fitted to the render volume. The engine-generated **star** light opts out via
-`bCompensate = false` (already tuned at render scale, `intensity 0.09` to keep
-sunlit limbs from clipping to white). See `Viewport.md` "Lighting" for the ANARI
-side.
+fitted to the render volume. The engine-generated **star** light is a special
+case (`bStar`, no compensation). At the flatten seam its intensity is set to
+`E0 * dRef^2`, where `E0 = fIntensity * STAR_GAIN` (`fIntensity = 0.09`,
+`STAR_GAIN = 10.0`) and `dRef` is the render-space distance from the star to the
+lit body nearest the camera (the render-space scene reach until a lit body
+exists), clamped to `[1, STAR_REF_MAX = 1e13]` metres times `dRenderScale`. The
+`dRef^2` cancels the `1/r^2` at that body, so the body you are looking at
+receives about `E0` whatever the scene's size. See `Viewport.md` "Lighting" for
+the ANARI side.
+
+*Global promotion and radius.* A star light is always `bGlobal` (it bypasses
+Filament's froxel culling and lights every fragment). Any other placed light is
+promoted to global when its distance from the camera, in world metres, exceeds
+`GLOBAL_LIGHT_PROMOTE_M = 10000`, beyond which the froxel grid is unreliable. A
+global light gets `fRadius = 0`, letting Halogen derive a scene-spanning radius
+from its intensity; a froxel-culled light gets 100 world metres (times
+`dRenderScale`), which keeps its shadow-map depth range tight.
 
 **Backdrop.** After the draw lists are built, the compositor calls
 `SCENE::Background_Consume` and, only when the colour changed, pushes it to

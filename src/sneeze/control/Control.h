@@ -167,9 +167,11 @@ namespace SNEEZE
       void Complete () override;
 
       int64_t                                   m_nLastFrame;
-      float                                     m_dRenderScale;
-      bool                                      m_bCameraHeld;    // fabric asked the orbit re-seed to stop
-      std::unordered_map<uint64_t, double>      m_mapExtent;
+
+      // Per-scene / per-view compositor state does not belong here: this job is
+      // destroyed and recreated on every viewport Deactivate/Activate (a tab
+      // switch). It lives on the VIEWPORT instead -- VIEWPORT::COMPOSITOR_STATE,
+      // reached via Viewport ()->CompositorState ().
 
    protected:
       void Complete_Deliver () override;

@@ -27,6 +27,13 @@ namespace SNEEZE
    public:
       class RENDERER;
 
+      // Persistent compositor state -- defined in the engine-private viewport
+      // header. It describes the SCENE and camera VIEW, both of which outlive the
+      // transient JOB_COMPOSITOR (destroyed on viewport Deactivate, recreated on
+      // Activate). Holding it here, not on the job, keeps a tab switch from
+      // resetting it. See CompositorState ().
+      struct COMPOSITOR_STATE;
+
    public:
 
       // --- Camera orbit state ---
@@ -186,6 +193,12 @@ namespace SNEEZE
 
       VIEW& View ();
 
+      // Persistent per-view compositor state: the scene-swap detector, the
+      // previous frame's render scale, the camera-held latch, and the learned
+      // per-node extents. Lives on the viewport (via Impl) so a detach/reattach
+      // -- which destroys and recreates the JOB_COMPOSITOR -- does not reset it.
+      COMPOSITOR_STATE& CompositorState ();
+
       // Absolute world pose. Setting it (any thread) makes the pose "active": the
       // compositor re-seeds the orbit VIEW from it every frame while the fabric
       // leaves bounds dynamic (so it self-corrects while the scene streams in),
@@ -210,6 +223,13 @@ namespace SNEEZE
       // push cannot stomp it. fIntensity is clamped to [0, 1].
       void   Ambient          (float fIntensity);
       bool   Ambient_Override (float& fIntensity) const;
+
+      // Primary-fabric gate. The compositor makes no attempt to place or frame
+      // the camera until the primary fabric has been resolved -- i.e. its
+      // presentation block has been applied, whether or not it authored a camera
+      // pose. Set once by SCENE when the primary MSF loads; read every frame.
+      void   Primary_Resolved     ();
+      bool   IsPrimaryResolved    () const;
 
       // --- Renderer ---
 

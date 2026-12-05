@@ -153,6 +153,11 @@ struct RENDERER::ANARI::SCENE_STATE
       // which keys off its persistent vertex-buffer pointer. Compare by value.
       float          dCommX = 0.0f, dCommY = 0.0f, dCommZ = 0.0f, dCommR = 0.0f;
 
+      // Last orientation (3x3 basis columns) pushed to ANARI. A textured sphere
+      // rides its body's spin, so the update guard must react to orientation,
+      // not just centre+radius. Identity start.
+      float          afCommOrient[9] = { 1.0f, 0.0f, 0.0f,  0.0f, 1.0f, 0.0f,  0.0f, 0.0f, 1.0f };
+
    };
 
    struct CURVE_ENTRY
@@ -497,6 +502,23 @@ struct RENDERER::ANARI::SCENE_STATE
       ANARISampler pSampler    = nullptr;
       int          nRef        = 0;
    };
+
+   // Batched star field: the whole point set is ONE ANARI sphere geometry
+   // (position array + one scalar radius), one unlit material, one surface. A
+   // galaxy of thousands of impostor points therefore costs a constant handful
+   // of handles -- unlike a per-point sphere/curve, which is what exhausts
+   // Filament's handle pool. Positions and radii are recomputed every frame
+   // and re-uploaded in UpdateScene, exactly like curves. nStarCount/nStarHash
+   // guard the rebuild (count change) and the per-frame array re-upload (hash
+   // change). The vertex array is owned by pStarGeometry (it retains a ref when
+   // set as a parameter), exactly like the per-curve / single-sphere paths --
+   // we do not keep a separate handle for it. Retiring pStarGeometry drops the
+   // array with it.
+   ANARIGeometry pStarGeometry = nullptr;
+   ANARIMaterial pStarMaterial = nullptr;
+   ANARISurface  pStarSurface  = nullptr;
+   size_t        nStarCount    = 0;
+   uint64_t      nStarHash     = 0;
 
    std::vector<SPHERE_ENTRY> aSphere_Entry;
    std::vector<CURVE_ENTRY>  aCurve_Entry;
@@ -896,6 +918,7 @@ void RENDERER::ANARI::BeginFrame ()
 {
    m_aSphere_Data.clear ();
    m_aCurve_Data.clear ();
+   m_aStarfield_Data.clear ();
    m_aBox_Data.clear ();
    m_aPanel_Data.clear ();
    m_aMesh_Data.clear ();
@@ -909,6 +932,11 @@ void RENDERER::ANARI::SubmitSpheres (const std::vector<SPHERE_DATA>& aSphere_Dat
 void RENDERER::ANARI::SubmitCurves (const std::vector<CURVE_DATA>& aCurve_Data)
 {
    m_aCurve_Data.insert (m_aCurve_Data.end (), aCurve_Data.begin (), aCurve_Data.end ());
+}
+
+void RENDERER::ANARI::SubmitStarfield (const std::vector<STARFIELD_POINT>& aStarfield_Data)
+{
+   m_aStarfield_Data.insert (m_aStarfield_Data.end (), aStarfield_Data.begin (), aStarfield_Data.end ());
 }
 
 void RENDERER::ANARI::SubmitBoxes (const std::vector<BOX_DATA>& aBox_Data)
@@ -3039,6 +3067,22 @@ bool RENDERER::ANARI::SceneNeedsRebuild (const std::vector<SPHERE_DATA>& aSphere
          bRebuild = true;
    }
 
+   // The star field is a single surface, so it only needs a rebuild when it
+   // APPEARS or DISAPPEARS (its surface joins/leaves the shared surface group).
+   // A change in the NUMBER of points is just a longer/shorter vertex array on
+   // the same persistent geometry -- re-uploaded in UpdateScene, exactly like a
+   // curve changing its control-point count. Rebuilding on every count change
+   // would tear down and rebuild the ENTIRE scene each time a system streams in
+   // (hundreds of times during load), churning the ANARI retire/drain queue far
+   // more than necessary.
+   if (!bRebuild)
+   {
+      bool bHaveData = !m_aStarfield_Data.empty ();
+      bool bHaveGeom = (S.pStarGeometry != nullptr);
+      if (bHaveData != bHaveGeom)
+         bRebuild = true;
+   }
+
    if (!bRebuild)
    {
       for (size_t i = 0; i < aSphere_Data.size (); i++)
@@ -3097,6 +3141,15 @@ void RENDERER::ANARI::ReleaseScene ()
       Retire (S, Curve_Entry.pGeometry);
    }
    S.aCurve_Entry.clear ();
+
+   // Batched star field: surface -> material -> geometry, retired outer-to-inner
+   // like everything else. The vertex arrays are owned by the geometry and go
+   // with it. Guards reset so the next BuildScene treats the field as fresh.
+   Retire (S, S.pStarSurface);  S.pStarSurface  = nullptr;
+   Retire (S, S.pStarMaterial); S.pStarMaterial = nullptr;
+   Retire (S, S.pStarGeometry); S.pStarGeometry = nullptr;
+   S.nStarCount = 0;
+   S.nStarHash  = 0;
 
    for (SCENE_STATE::BOX_ENTRY& Box_Entry : S.aBox_Entry)
       BoxEntry_Retire (S, Box_Entry);
@@ -3186,6 +3239,23 @@ namespace
       uint64_t nHash = 14695981039346656037ull;
       const uint8_t* pByte = reinterpret_cast<const uint8_t*> (aPoint.data ());
       const size_t   nByte = aPoint.size () * sizeof (CURVE_POINT);
+      for (size_t i = 0; i < nByte; i++)
+      {
+         nHash ^= pByte[i];
+         nHash *= 1099511628211ull;
+      }
+      return nHash;
+   }
+
+   // Same FNV-1a fingerprint for the batched star field. The point set is
+   // re-submitted every frame (radii track the live camera distance), so a
+   // content hash is the "did anything move" test that gates the per-frame
+   // array re-upload in UpdateScene.
+   uint64_t Hash_Starfield (const std::vector<STARFIELD_POINT>& aPoint)
+   {
+      uint64_t nHash = 14695981039346656037ull;
+      const uint8_t* pByte = reinterpret_cast<const uint8_t*> (aPoint.data ());
+      const size_t   nByte = aPoint.size () * sizeof (STARFIELD_POINT);
       for (size_t i = 0; i < nByte; i++)
       {
          nHash ^= pByte[i];
@@ -3297,11 +3367,15 @@ void RENDERER::ANARI::BuildScene (const std::vector<SPHERE_DATA>& aSphere_Data, 
          anariCommitParameters (m_pDevice, Sphere_Entry.pGroup);
          anariRelease (m_pDevice, pSurfaceArray);
 
+         // Scale (radius) then rotate (body frame): each basis column of the
+         // orientation is scaled by the radius, so the textured unit sphere is
+         // oriented to the body instead of to render-space axes.
+         const float fR = Sphere_Data.fRadius;
          float afTransform[16] =
          {
-            Sphere_Data.fRadius, 0.0f,                0.0f,                0.0f,
-            0.0f,                Sphere_Data.fRadius, 0.0f,                0.0f,
-            0.0f,                0.0f,                Sphere_Data.fRadius, 0.0f,
+            fR * Sphere_Data.mOrient.f[0], fR * Sphere_Data.mOrient.f[1], fR * Sphere_Data.mOrient.f[2],  0.0f,
+            fR * Sphere_Data.mOrient.f[4], fR * Sphere_Data.mOrient.f[5], fR * Sphere_Data.mOrient.f[6],  0.0f,
+            fR * Sphere_Data.mOrient.f[8], fR * Sphere_Data.mOrient.f[9], fR * Sphere_Data.mOrient.f[10], 0.0f,
             static_cast<float> (Sphere_Data.vPosition.dX), static_cast<float> (Sphere_Data.vPosition.dY), static_cast<float> (Sphere_Data.vPosition.dZ), 1.0f,
          };
 
@@ -3356,6 +3430,9 @@ void RENDERER::ANARI::BuildScene (const std::vector<SPHERE_DATA>& aSphere_Data, 
       Sphere_Entry.dCommY = static_cast<float> (Sphere_Data.vPosition.dY);
       Sphere_Entry.dCommZ = static_cast<float> (Sphere_Data.vPosition.dZ);
       Sphere_Entry.dCommR = Sphere_Data.fRadius;
+      Sphere_Entry.afCommOrient[0] = Sphere_Data.mOrient.f[0];  Sphere_Entry.afCommOrient[1] = Sphere_Data.mOrient.f[1];  Sphere_Entry.afCommOrient[2] = Sphere_Data.mOrient.f[2];
+      Sphere_Entry.afCommOrient[3] = Sphere_Data.mOrient.f[4];  Sphere_Entry.afCommOrient[4] = Sphere_Data.mOrient.f[5];  Sphere_Entry.afCommOrient[5] = Sphere_Data.mOrient.f[6];
+      Sphere_Entry.afCommOrient[6] = Sphere_Data.mOrient.f[8];  Sphere_Entry.afCommOrient[7] = Sphere_Data.mOrient.f[9];  Sphere_Entry.afCommOrient[8] = Sphere_Data.mOrient.f[10];
 
       S.aSphere_Entry.push_back (Sphere_Entry);
 
@@ -3472,6 +3549,68 @@ void RENDERER::ANARI::BuildScene (const std::vector<SPHERE_DATA>& aSphere_Data, 
          aInstanceHandle.push_back (Mesh_Entry.pInstance);
    }
 
+   // --- Star field (one batched sphere geometry for the whole point set) ---
+   //
+   // Every impostor point is a vertex of a single "sphere" geometry: N
+   // positions share ONE scalar radius and ONE unlit material color -> one
+   // geometry, one material, one surface for the entire galaxy. This is the
+   // whole reason the field exists as its own primitive: thousands of per-point
+   // spheres/curves each allocate their own geometry+material+surface and
+   // exhaust Filament's handle pool, whereas this stays constant no matter how
+   // many systems stream in. "unlit" makes the points self-luminous (a star
+   // glows on its own). Per-vertex radius/color are deliberately NOT used:
+   // Halogen only honors the scalar "radius" on sphere geometry (per-vertex
+   // radius is a curve-only feature here, and a "sphere" with vertex.radius set
+   // falls back to the 1 m default -> sub-pixel -> invisible at galaxy scale).
+   // The batch is therefore sized by the largest impostor, so every point
+   // renders at least that big and none fall below a pixel.
+   if (!m_aStarfield_Data.empty ())
+   {
+      std::vector<float> aPosition;
+      aPosition.reserve (m_aStarfield_Data.size () * 3);
+
+      // One scalar radius for the whole batch = the largest impostor's radius,
+      // so even the farthest system clears a pixel; nearer ones render a touch
+      // larger, which reads fine for a star field.
+      float fMaxRadius = 0.0f;
+
+      for (const STARFIELD_POINT& Star : m_aStarfield_Data)
+      {
+         aPosition.push_back (static_cast<float> (Star.vPosition.dX));
+         aPosition.push_back (static_cast<float> (Star.vPosition.dY));
+         aPosition.push_back (static_cast<float> (Star.vPosition.dZ));
+         if (Star.fRadius > fMaxRadius)
+            fMaxRadius = Star.fRadius;
+      }
+
+      S.pStarGeometry = anariNewGeometry (m_pDevice, "sphere");
+
+      ANARIArray1D pPositionArray = anariNewArray1D (m_pDevice, aPosition.data (), nullptr, nullptr, ANARI_FLOAT32_VEC3, m_aStarfield_Data.size ());
+
+      anariSetParameter (m_pDevice, S.pStarGeometry, "vertex.position", ANARI_ARRAY1D, &pPositionArray);
+      anariSetParameter (m_pDevice, S.pStarGeometry, "radius", ANARI_FLOAT32, &fMaxRadius);
+      anariCommitParameters (m_pDevice, S.pStarGeometry);
+
+      // The geometry now holds a reference to the array; drop ours (matches the
+      // curve and single-sphere paths). It is re-uploaded in UpdateScene.
+      anariRelease (m_pDevice, pPositionArray);
+
+      S.pStarMaterial = anariNewMaterial (m_pDevice, "unlit");
+      float afStarColor[3] = { 1.0f, 0.96f, 0.88f };
+      anariSetParameter (m_pDevice, S.pStarMaterial, "color", ANARI_FLOAT32_VEC3, afStarColor);
+      anariCommitParameters (m_pDevice, S.pStarMaterial);
+
+      S.pStarSurface = anariNewSurface (m_pDevice);
+      anariSetParameter (m_pDevice, S.pStarSurface, "geometry", ANARI_GEOMETRY, &S.pStarGeometry);
+      anariSetParameter (m_pDevice, S.pStarSurface, "material", ANARI_MATERIAL, &S.pStarMaterial);
+      anariCommitParameters (m_pDevice, S.pStarSurface);
+
+      aSurfaceHandle.push_back (S.pStarSurface);
+
+      S.nStarCount = m_aStarfield_Data.size ();
+      S.nStarHash  = Hash_Starfield (m_aStarfield_Data);
+   }
+
    // --- Surface group for analytical spheres + curves ---
 
    if (!aSurfaceHandle.empty ())
@@ -3549,6 +3688,14 @@ void RENDERER::ANARI::BuildScene (const std::vector<SPHERE_DATA>& aSphere_Data, 
          anariSetParameter (m_pDevice, pLight, "intensity", ANARI_FLOAT32, &fIntensity);
          anariSetParameter (m_pDevice, pLight, "openingAngle", ANARI_FLOAT32, &fOpeningAngle);
          anariSetParameter (m_pDevice, pLight, "falloffAngle", ANARI_FLOAT32, &fFalloffAngle);
+         if (Light.fRadius > 0.0f)
+         {
+            float fRadius = Light.fRadius;
+            anariSetParameter (m_pDevice, pLight, "falloff", ANARI_FLOAT32, &fRadius);
+         }
+         // Global: bypass froxel culling so a far-placed light still lights the scene.
+         bool bGlobal = Light.bGlobal;
+         anariSetParameter (m_pDevice, pLight, "global", ANARI_BOOL, &bGlobal);
          anariCommitParameters (m_pDevice, pLight);
          S.aLight.push_back (pLight);
       }
@@ -3560,6 +3707,14 @@ void RENDERER::ANARI::BuildScene (const std::vector<SPHERE_DATA>& aSphere_Data, 
          anariSetParameter (m_pDevice, pLight, "position", ANARI_FLOAT32_VEC3, afPosition);
          anariSetParameter (m_pDevice, pLight, "color", ANARI_FLOAT32_VEC3, &Light.rgbColor);
          anariSetParameter (m_pDevice, pLight, "intensity", ANARI_FLOAT32, &fIntensity);
+         if (Light.fRadius > 0.0f)
+         {
+            float fRadius = Light.fRadius;
+            anariSetParameter (m_pDevice, pLight, "falloff", ANARI_FLOAT32, &fRadius);
+         }
+         // Global: bypass froxel culling so a far-placed light still lights the scene.
+         bool bGlobal = Light.bGlobal;
+         anariSetParameter (m_pDevice, pLight, "global", ANARI_BOOL, &bGlobal);
          anariCommitParameters (m_pDevice, pLight);
          S.aLight.push_back (pLight);
       }
@@ -3592,27 +3747,46 @@ void RENDERER::ANARI::UpdateScene (const std::vector<SPHERE_DATA>& aSphere_Data,
       SCENE_STATE::SPHERE_ENTRY& Sphere_Entry = S.aSphere_Entry[i];
 
       // Both the textured sphere's transform and the non-textured sphere's baked
-      // geometry are a pure function of centre + radius. Skip the whole update
-      // when neither changed -- this is what stops the per-frame commitSphere /
-      // buffer teardown in Halogen.
+      // geometry are a pure function of centre + radius + orientation. Skip the
+      // whole update when none changed -- this is what stops the per-frame
+      // commitSphere / buffer teardown in Halogen. Orientation matters because a
+      // textured body rides its spin; a non-textured sphere keeps identity here,
+      // so the extra test is a no-op.
+      bool bOrientSame =
+          Sphere_Data.mOrient.f[0]  == Sphere_Entry.afCommOrient[0]  &&
+          Sphere_Data.mOrient.f[1]  == Sphere_Entry.afCommOrient[1]  &&
+          Sphere_Data.mOrient.f[2]  == Sphere_Entry.afCommOrient[2]  &&
+          Sphere_Data.mOrient.f[4]  == Sphere_Entry.afCommOrient[3]  &&
+          Sphere_Data.mOrient.f[5]  == Sphere_Entry.afCommOrient[4]  &&
+          Sphere_Data.mOrient.f[6]  == Sphere_Entry.afCommOrient[5]  &&
+          Sphere_Data.mOrient.f[8]  == Sphere_Entry.afCommOrient[6]  &&
+          Sphere_Data.mOrient.f[9]  == Sphere_Entry.afCommOrient[7]  &&
+          Sphere_Data.mOrient.f[10] == Sphere_Entry.afCommOrient[8];
+
       if (static_cast<float> (Sphere_Data.vPosition.dX) == Sphere_Entry.dCommX  &&
           static_cast<float> (Sphere_Data.vPosition.dY) == Sphere_Entry.dCommY  &&
           static_cast<float> (Sphere_Data.vPosition.dZ) == Sphere_Entry.dCommZ  &&
-          Sphere_Data.fRadius == Sphere_Entry.dCommR)
+          Sphere_Data.fRadius == Sphere_Entry.dCommR  &&
+          bOrientSame)
          continue;
 
       Sphere_Entry.dCommX = static_cast<float> (Sphere_Data.vPosition.dX);
       Sphere_Entry.dCommY = static_cast<float> (Sphere_Data.vPosition.dY);
       Sphere_Entry.dCommZ = static_cast<float> (Sphere_Data.vPosition.dZ);
       Sphere_Entry.dCommR = Sphere_Data.fRadius;
+      Sphere_Entry.afCommOrient[0] = Sphere_Data.mOrient.f[0];  Sphere_Entry.afCommOrient[1] = Sphere_Data.mOrient.f[1];  Sphere_Entry.afCommOrient[2] = Sphere_Data.mOrient.f[2];
+      Sphere_Entry.afCommOrient[3] = Sphere_Data.mOrient.f[4];  Sphere_Entry.afCommOrient[4] = Sphere_Data.mOrient.f[5];  Sphere_Entry.afCommOrient[5] = Sphere_Data.mOrient.f[6];
+      Sphere_Entry.afCommOrient[6] = Sphere_Data.mOrient.f[8];  Sphere_Entry.afCommOrient[7] = Sphere_Data.mOrient.f[9];  Sphere_Entry.afCommOrient[8] = Sphere_Data.mOrient.f[10];
 
       if (Sphere_Entry.bTextured)
       {
+         // Scale (radius) then rotate (body frame) -- matches BuildScene.
+         const float fR = Sphere_Data.fRadius;
          float afTransform[16] =
          {
-            Sphere_Data.fRadius, 0.0f,                0.0f,                0.0f,
-            0.0f,                Sphere_Data.fRadius, 0.0f,                0.0f,
-            0.0f,                0.0f,                Sphere_Data.fRadius, 0.0f,
+            fR * Sphere_Data.mOrient.f[0], fR * Sphere_Data.mOrient.f[1], fR * Sphere_Data.mOrient.f[2],  0.0f,
+            fR * Sphere_Data.mOrient.f[4], fR * Sphere_Data.mOrient.f[5], fR * Sphere_Data.mOrient.f[6],  0.0f,
+            fR * Sphere_Data.mOrient.f[8], fR * Sphere_Data.mOrient.f[9], fR * Sphere_Data.mOrient.f[10], 0.0f,
             static_cast<float> (Sphere_Data.vPosition.dX), static_cast<float> (Sphere_Data.vPosition.dY), static_cast<float> (Sphere_Data.vPosition.dZ), 1.0f,
          };
          anariSetParameter (m_pDevice, Sphere_Entry.pInstance, "transform", ANARI_FLOAT32_MAT4, afTransform);
@@ -3674,6 +3848,47 @@ void RENDERER::ANARI::UpdateScene (const std::vector<SPHERE_DATA>& aSphere_Data,
 
    }
 
+   // Star field: re-upload the batched arrays whenever the fingerprint moves.
+   // This covers BOTH cases without a rebuild: (1) the points shift or resize
+   // because the camera or the render scale moved (radii are re-derived from
+   // the live camera distance every frame), and (2) the point count changed
+   // because systems streamed in/out -- the sphere geometry simply takes a
+   // longer/shorter vertex array. Only the field appearing/disappearing goes
+   // down the rebuild path (SceneNeedsRebuild). Holding the on-screen size
+   // constant as the camera moves is the same reason curves re-upload their
+   // radius here.
+   if (S.pStarGeometry  &&  !m_aStarfield_Data.empty ())
+   {
+      const uint64_t nHash = Hash_Starfield (m_aStarfield_Data);
+      if (nHash != S.nStarHash)
+      {
+         S.nStarHash  = nHash;
+         S.nStarCount = m_aStarfield_Data.size ();
+
+         std::vector<float> aPosition;
+         aPosition.reserve (m_aStarfield_Data.size () * 3);
+
+         float fMaxRadius = 0.0f;
+
+         for (const STARFIELD_POINT& Star : m_aStarfield_Data)
+         {
+            aPosition.push_back (static_cast<float> (Star.vPosition.dX));
+            aPosition.push_back (static_cast<float> (Star.vPosition.dY));
+            aPosition.push_back (static_cast<float> (Star.vPosition.dZ));
+            if (Star.fRadius > fMaxRadius)
+               fMaxRadius = Star.fRadius;
+         }
+
+         ANARIArray1D pPositionArray = anariNewArray1D (m_pDevice, aPosition.data (), nullptr, nullptr, ANARI_FLOAT32_VEC3, m_aStarfield_Data.size ());
+
+         anariSetParameter (m_pDevice, S.pStarGeometry, "vertex.position", ANARI_ARRAY1D, &pPositionArray);
+         anariSetParameter (m_pDevice, S.pStarGeometry, "radius", ANARI_FLOAT32, &fMaxRadius);
+         anariCommitParameters (m_pDevice, S.pStarGeometry);
+
+         anariRelease (m_pDevice, pPositionArray);
+      }
+   }
+
    for (size_t i = 0; i < aBox_Data.size ()  &&  i < S.aBox_Entry.size (); i++)
    {
       SCENE_STATE::BOX_ENTRY& Box_Entry = S.aBox_Entry[i];
@@ -3720,6 +3935,7 @@ void RENDERER::ANARI::UpdateScene (const std::vector<SPHERE_DATA>& aSphere_Data,
 
    std::unordered_set<SCENE_STATE::MESH_BONE_KEY, SCENE_STATE::MESH_BONE_KEY_HASH> setBoneDirty;
    std::unordered_map<MESH_INSTANCE_KEY, const MESH_DATA*, MESH_INSTANCE_KEY_HASH> mapDraw;
+   bool bTransformDirty = false;
 
    Mesh_DrawMap (aMesh_Data, mapDraw);
 
@@ -3739,6 +3955,7 @@ void RENDERER::ANARI::UpdateScene (const std::vector<SPHERE_DATA>& aSphere_Data,
          std::memcpy (Mesh_Entry.m16Comm, pMesh_Data->mWorld.f, sizeof (Mesh_Entry.m16Comm));
          anariSetParameter (m_pDevice, Mesh_Entry.pInstance, "transform", ANARI_FLOAT32_MAT4, pMesh_Data->mWorld.f);
          anariCommitParameters (m_pDevice, Mesh_Entry.pInstance);
+         bTransformDirty = true;
       }
 
       if (Mesh_Entry.pBoneArray  &&  pMesh_Data->pfBoneMatrix  &&  Mesh_Entry.uCount_Bone > 0)
@@ -3780,6 +3997,9 @@ void RENDERER::ANARI::UpdateScene (const std::vector<SPHERE_DATA>& aSphere_Data,
       }
    }
 
+   // Per-frame skin refresh: re-seat bone.matrix on instances whose palette
+   // changed this frame (VRM skinning dirty-set pass), preserved alongside the
+   // positional-light patch below.
    for (SCENE_STATE::MESH_ENTRY& Mesh_Entry : S.aMesh_Entry)
    {
       if (!Mesh_Entry.pInstance  ||  !Mesh_Entry.pBoneArray)
@@ -3796,6 +4016,81 @@ void RENDERER::ANARI::UpdateScene (const std::vector<SPHERE_DATA>& aSphere_Data,
          anariSetParameter (m_pDevice, Mesh_Entry.pInstance, "bone.matrix", ANARI_ARRAY1D, &Mesh_Entry.pBoneArray);
          anariCommitParameters (m_pDevice, Mesh_Entry.pInstance);
       }
+   }
+
+   // Placed (point / spot) lights move every frame -- their render-space
+   // position and compensated intensity ride the per-scene render scale and
+   // any orbit they sit on -- yet BuildScene only runs on a light-COUNT change,
+   // freezing those values. Patch each positional light in place here (no
+   // rebuild) so it stays glued to the geometry it lights. S.aLight is laid out
+   // as [optional directional] ++ (point/spot in m_aLight order), so the
+   // positional block starts at base = |aLight| - |m_aLight| (m_aLight is
+   // point/spot only).
+   bool bLightDirty = false;
+   if (S.aLight.size () >= m_aLight.size ())
+   {
+      size_t nBase = S.aLight.size () - m_aLight.size ();
+
+      for (size_t i = 0; i < m_aLight.size (); i++)
+      {
+         const LIGHT_DATA& Light  = m_aLight[i];
+         ANARILight        pLight = S.aLight[nBase + i];
+
+         bool bSpot  = (Light.eType == LIGHT_DATA::kSPOT   ||  Light.eType == LIGHT_DATA::kSPOT__DEPRECATED);
+         bool bPoint = (Light.eType == LIGHT_DATA::kPOINT  ||  Light.eType == LIGHT_DATA::kPOINT__DEPRECATED);
+
+         if (!pLight  ||  (!bSpot  &&  !bPoint))
+            continue;
+
+         float afPosition[3] = { static_cast<float> (Light.vPosition.dX), static_cast<float> (Light.vPosition.dY), static_cast<float> (Light.vPosition.dZ) };
+         float fIntensity    = Light.fIntensity;
+         anariSetParameter (m_pDevice, pLight, "position", ANARI_FLOAT32_VEC3, afPosition);
+         anariSetParameter (m_pDevice, pLight, "intensity", ANARI_FLOAT32, &fIntensity);
+         anariSetParameter (m_pDevice, pLight, "color", ANARI_FLOAT32_VEC3, &Light.rgbColor);
+
+         if (Light.fRadius > 0.0f)
+         {
+            float fRadius = Light.fRadius;
+            anariSetParameter (m_pDevice, pLight, "falloff", ANARI_FLOAT32, &fRadius);
+         }
+
+         // Global: bypass froxel culling so a far-placed light still lights the scene.
+         bool bGlobal = Light.bGlobal;
+         anariSetParameter (m_pDevice, pLight, "global", ANARI_BOOL, &bGlobal);
+
+         if (bSpot)
+         {
+            float afDirection[3] = { static_cast<float> (Light.vDirection.dX), static_cast<float> (Light.vDirection.dY), static_cast<float> (Light.vDirection.dZ) };
+            float fOpeningAngle  = Light.fOpeningAngle;
+            float fFalloffAngle  = Light.fFalloffAngle;
+            anariSetParameter (m_pDevice, pLight, "direction", ANARI_FLOAT32_VEC3, afDirection);
+            anariSetParameter (m_pDevice, pLight, "openingAngle", ANARI_FLOAT32, &fOpeningAngle);
+            anariSetParameter (m_pDevice, pLight, "falloffAngle", ANARI_FLOAT32, &fFalloffAngle);
+         }
+
+         anariCommitParameters (m_pDevice, pLight);
+         bLightDirty = true;
+      }
+   }
+
+   // Force one World::finalize so the moved transforms actually reach Filament.
+   // helium's setParameter only bumps an object's parameter clock when the value
+   // differs, so re-setting the same instance-array handle would be a no-op;
+   // unset-then-set the identical handle to make the change register. The
+   // anariCommitParameters(m_pWorld) already issued each frame in EndFrame then
+   // runs exactly one finalize -- no geometry buffers are rebuilt.
+   if (bTransformDirty  &&  S.pWorldInstanceArray)
+   {
+      anariUnsetParameter (m_pDevice, m_pWorld, "instance");
+      anariSetParameter (m_pDevice, m_pWorld, "instance", ANARI_ARRAY1D, &S.pWorldInstanceArray);
+   }
+
+   // The light array is observed the same way -- re-seat the identical handle so
+   // the re-committed positional lights reach Filament on the same finalize.
+   if (bLightDirty  &&  S.pLightArray)
+   {
+      anariUnsetParameter (m_pDevice, m_pWorld, "light");
+      anariSetParameter (m_pDevice, m_pWorld, "light", ANARI_ARRAY1D, &S.pLightArray);
    }
 }
 
