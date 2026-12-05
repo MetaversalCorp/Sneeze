@@ -132,7 +132,8 @@ namespace SNEEZE
    public:
       struct CONFIG
       {
-         bool                          bBoundingBox;   // True = Show Bounding Boxes for Nodes, False = Hides them
+         bool                          bLines;   // True = Draw orientation guide lines (equator, meridians, tilt axes) around bodies, False = Hides them
+         bool                          bMovement;      // True = Show Movement in Logs, False = Doesn't Write them
       };
 
    public:

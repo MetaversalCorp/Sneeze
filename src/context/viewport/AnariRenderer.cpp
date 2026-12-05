@@ -3650,18 +3650,27 @@ void RENDERER::ANARI::UpdateScene (const std::vector<SPHERE_DATA>& aSphere_Data,
 
 
       std::vector<float> aPosition;
+      std::vector<float> aRadius;
       aPosition.reserve (Curve_Data.aPoints.size () * 3);
+      aRadius.reserve (Curve_Data.aPoints.size ());
       for (const CURVE_POINT& Point : Curve_Data.aPoints)
       {
          aPosition.push_back (static_cast<float> (Point.vPosition.dX));
          aPosition.push_back (static_cast<float> (Point.vPosition.dY));
          aPosition.push_back (static_cast<float> (Point.vPosition.dZ));
+         aRadius.push_back (Point.fRadius);
       }
 
+      // Radius must be re-uploaded with position: the compositor derives each
+      // point's tube radius from the live camera distance every frame, so a
+      // radius uploaded only at BuildScene freezes the on-screen thickness.
       ANARIArray1D pPositionArray = anariNewArray1D (m_pDevice, aPosition.data (), nullptr, nullptr, ANARI_FLOAT32_VEC3, Curve_Data.aPoints.size ());
+      ANARIArray1D pRadiusArray   = anariNewArray1D (m_pDevice, aRadius.data (),   nullptr, nullptr, ANARI_FLOAT32,      Curve_Data.aPoints.size ());
       anariSetParameter (m_pDevice, Curve_Entry.pGeometry, "vertex.position", ANARI_ARRAY1D, &pPositionArray);
+      anariSetParameter (m_pDevice, Curve_Entry.pGeometry, "vertex.radius", ANARI_ARRAY1D, &pRadiusArray);
       anariCommitParameters (m_pDevice, Curve_Entry.pGeometry);
       anariRelease (m_pDevice, pPositionArray);
+      anariRelease (m_pDevice, pRadiusArray);
 
    }
 

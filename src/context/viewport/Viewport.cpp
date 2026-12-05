@@ -388,6 +388,13 @@ public:
    std::mutex              m_mxCamera;
    CAMERA                  m_Camera;
    bool                    m_bCamera_Active = false;
+
+   // Host-owned scene-ambient override (set from the host thread, read by the
+   // compositor). m_fAmbient is only meaningful once m_bAmbient_Set is true;
+   // the default below is a placeholder, overwritten on the first host push.
+   std::mutex              m_mxAmbient;
+   float                   m_fAmbient     = 0.2f;
+   bool                    m_bAmbient_Set = false;
 };
 
 
@@ -485,6 +492,24 @@ void VIEWPORT::Camera_Deactivate ()
    std::lock_guard<std::mutex> guard (m_pImpl->m_mxCamera);
 
    m_pImpl->m_bCamera_Active = false;
+}
+
+void VIEWPORT::Ambient (float fIntensity)
+{
+   std::lock_guard<std::mutex> guard (m_pImpl->m_mxAmbient);
+
+   m_pImpl->m_fAmbient     = std::clamp (fIntensity, 0.0f, 1.0f);
+   m_pImpl->m_bAmbient_Set = true;
+}
+
+bool VIEWPORT::Ambient_Override (float& fIntensity) const
+{
+   std::lock_guard<std::mutex> guard (m_pImpl->m_mxAmbient);
+
+   if (m_pImpl->m_bAmbient_Set)
+      fIntensity = m_pImpl->m_fAmbient;
+
+   return m_pImpl->m_bAmbient_Set;
 }
 
 static void Quat_From_Forward (double dX, double dY, double dZ, double aRotation[4])

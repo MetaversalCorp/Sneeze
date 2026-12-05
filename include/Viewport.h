@@ -202,6 +202,15 @@ namespace SNEEZE
       // back to the stored pose before that basis exists.
       void   Camera_Live       (double aPosition[3], double aRotation[4]) const;
 
+      // Host-owned scene-ambient override (an application preference, e.g. the
+      // Settings "Ambient Light" slider). Set from the host thread; the compositor
+      // reads it every frame and, when set, replaces the scene ambient's intensity
+      // with this value (keeping the fabric-authored colour) before pushing to the
+      // renderer. Re-asserted each frame, so the compositor's per-frame lighting
+      // push cannot stomp it. fIntensity is clamped to [0, 1].
+      void   Ambient          (float fIntensity);
+      bool   Ambient_Override (float& fIntensity) const;
+
       // --- Renderer ---
 
       RENDERER* Renderer () const;

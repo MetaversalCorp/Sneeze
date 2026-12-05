@@ -167,11 +167,18 @@ single-body scene still gets a sane reach).
 **Per-scene render scale.** After traversal, `dRenderScale = TARGET_EXTENT /
 dMaxReach` (`TARGET_EXTENT = 5.0`; falls back to `1.0` below `MIN_REACH`). It is
 computed once per build and multiplied into every sphere centre, curve point,
-light position, and box matrix at the flatten seam. This is the interim
+light position, and mesh transform at the flatten seam. This is the interim
 fixed-precision solution: each scene picks one uniform factor so its whole extent
 fits the render volume and the default camera frames it. (A superior technique is
 patented and planned but not implemented; the global factor is the deliberate
 stopgap.)
+
+**Clip planes.** Set in world metres, then scaled to render units. Filament's
+depth is infinite-far reverse-Z whatever the far plane says, so near is a small
+fixed `REVERSE_Z_NEAR_M = 0.05` (close approaches work at every scale) and far
+only bounds culling and the shadow cascades: the camera's reach across the scene
+(eye distance from the origin plus `dMaxReach`) x 1.2, floored at
+`FAR_PLANE_MIN = 1000`.
 
 **Proximity-driven lazy loading (map-managed fabrics).** Deeper tiers of a
 map-managed scene stream in as the camera approaches, rather than all at once.
@@ -211,20 +218,34 @@ farther out; `MOON_SIZE_FACTOR = 1.0` (currently no extra shrink). This is an
 intentional, moon-only special case, valid while the data has at most a handful
 of moons; it is not physically faithful.
 
-**Orbit trails.** Curve (tube) geometry per orbit. `TRAIL_RADIUS_PLANET =
-0.0002`, `TRAIL_RADIUS_MOON = 0.00005` (moon/debris systems use the thinner
-radius). Both were cut to roughly a tenth of earlier values so trails don't
-overpower the scaled bodies.
+**Orbit trails.** Curve (tube) geometry per planet, moon, or debris system orbit;
+star systems carry none (a galaxy view streams in thousands of them, and a trail
+each exhausts Filament's handle pool). Each point's tube radius is a fraction of
+that point's distance from the eye -- `TRAIL_SCREEN_PLANET = 0.0010`,
+`TRAIL_SCREEN_MOON = 0.0005` (moon/debris systems use the thinner one) -- so a
+trail is a constant on-screen width along its whole length, tapering to its tail.
 
-**Boxes (terrestrial/physical).** Each terrestrial/physical node emits an
-oriented, grounded box (unit-cube mesh + per-box `MAT4` instance, mirroring the
-textured-sphere instancing). GLB files are **not** parsed in the compositor —
-physical nodes render as boxes for now; handing whole GLBs to Filament via
-Halogen is deferred. Physical nodes whose resource reference begins with
-`"action:"` (e.g. `action://collider`) are **skipped** — they are invisible
-helpers. Skipping them also keeps a giant collider (e.g. DFW's multi-km "Sector
-Floor Collider") from dominating `dMaxReach` and shrinking every real building to
-sub-pixel size (the "DFW is one flat sheet" bug).
+**Orientation guides.** When `ENGINE::CONFIG::bLines` is set (read once per
+frame), every celestial surface also emits curves showing its body frame: the
+three axes (X red, Y green, Z blue), the equator (yellow), the longitude 0 and
+180 half-meridians (cyan, magenta), and a white line toward the barycenter the
+body orbits: the origin of the frame its nearest orbiting ancestor moves in
+(Earth -> the solar-system root; the Moon -> Earth's planet system, whether the
+orbit sits on the Moon or on a moon system). Orbit fields on the surface itself
+are ignored. Traversal records one `GUIDE_BUILD` per surface
+(metres, unit axes, true radius); `Guides_Build` turns it into curves at the
+flatten seam, where `MagnifyRadius` fixes the drawn radius, so the rings sit just
+above the magnified sphere. Tube thickness is `GUIDE_SCREEN_FRAC` of each
+point's distance from the eye, a constant on-screen width.
+
+**Models.** A node whose glTF/GLB has loaded (`NODE::Gltf_Render_Model`) emits
+one `MESH_BUILD` per draw, whatever the node's class, composing each draw's
+model-internal transform under the node's world frame. The model's bounding
+sphere extends `dMaxReach`. A physical node with no loaded model draws nothing.
+Nodes whose resource reference begins with `"action:"` (e.g. `action://collider`)
+never carry geometry -- they are invisible helpers, and skipping them also keeps a
+giant collider (e.g. DFW's multi-km "Sector Floor Collider") from dominating
+`dMaxReach` and shrinking every real building to sub-pixel size.
 
 **Panels.** Each `MAP_OBJECT_PANEL` node rasterizes its RmlUi document to CPU
 pixels during traversal (`UI_PANEL::Render` on this thread; cheap when unchanged,
@@ -255,6 +276,8 @@ directional ("sun") are *not* light nodes — they are scene properties authored
 the primary fabric's `"Primary"` block, read straight off the `SCENE`
 (`SCENE::Ambient` / `SCENE::Directional`) and pushed with
 `RENDERER::SetSceneLighting`, so a local node can never alter global illumination.
+Before that push, a host-set ambient override (`VIEWPORT::Ambient_Override`)
+replaces the ambient's intensity, keeping its colour.
 
 *Intensity invariance.* A point light's `1/r²` falloff means distances matter, so
 scaling a light's frame must be compensated to keep illumination constant. Each

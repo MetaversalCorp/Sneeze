@@ -91,6 +91,13 @@ Directional)` supplies the **scene-global** ambient + directional ("sun"),
 authored in the primary fabric's `"Primary"` block (see `Scene.md` `SCENE_LIGHT`)
 — never placed objects, so a local light node cannot change global illumination.
 
+The host application can override the scene ambient's intensity with
+`VIEWPORT::Ambient(float fIntensity)` (clamped to [0, 1]), e.g. from a Settings
+"Ambient Light" slider. Once set, the compositor reads it each frame through
+`Ambient_Override` and replaces the ambient `fIntensity` before calling
+`SetSceneLighting`; the fabric-authored ambient colour is kept. The directional
+light is unaffected.
+
 In `BuildScene` the ANARI backend switches on each placed light's `eType`:
 
 - `kPOINT` → `"point"` (`position`, `color`, `intensity`)

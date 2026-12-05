@@ -177,19 +177,39 @@ static constexpr double MOON_SIZE_FACTOR    = 1.0;
 
 static constexpr int    TRAIL_SEGMENTS      = 128;
 static constexpr double TRAIL_FRACTION      = 0.75;
-static constexpr float  TRAIL_RADIUS_PLANET = 0.0002f;
-static constexpr float  TRAIL_RADIUS_MOON   = 0.00005f;
+
+// Orbit trails are a visual aid, not scene geometry, so their tube radius is a
+// fraction of each point's distance from the camera -- a constant on-screen
+// thickness at any scale.
+static constexpr double TRAIL_SCREEN_PLANET = 0.0010;    // tube radius as a fraction of camera distance
+static constexpr double TRAIL_SCREEN_MOON   = 0.0005;
 static constexpr float  ORBIT_TRAIL_DIM     = 0.4f;      // orbit-trail colour dim factor
 
+// Body orientation guides (Config.bLines). Built at the flatten seam, once the
+// render scale fixes each body's drawn (magnified) radius, and submitted as
+// curves. Tube thickness is a fraction of each point's distance from the eye (a
+// constant on-screen width); the rings sit GUIDE_SURFACE_LIFT x the drawn radius
+// and the axes reach GUIDE_AXIS_EXTEND x it.
+static constexpr double GUIDE_SCREEN_FRAC      = 0.0010;
+static constexpr double GUIDE_AXIS_EXTEND      = 1.5;
+static constexpr double GUIDE_SURFACE_LIFT     = 1.002;
+static constexpr int    GUIDE_SEGMENTS         = 128;
+static const RGB        GUIDE_RGB_X            = { 1.0f, 0.0f, 0.0f };   // body +X axis
+static const RGB        GUIDE_RGB_Y            = { 0.0f, 1.0f, 0.0f };   // body +Y axis
+static const RGB        GUIDE_RGB_Z            = { 0.0f, 0.0f, 1.0f };   // body +Z axis (spin axis)
+static const RGB        GUIDE_RGB_EQUATOR      = { 1.0f, 1.0f, 0.0f };   // equator ring (body XY plane) -- yellow
+static const RGB        GUIDE_RGB_MERIDIAN_0   = { 0.0f, 1.0f, 1.0f };   // longitude 0 meridian, pole->+X->pole -- cyan
+static const RGB        GUIDE_RGB_MERIDIAN_180 = { 1.0f, 0.0f, 1.0f };   // longitude 180 meridian, pole->-X->pole -- magenta
+static const RGB        GUIDE_RGB_BARYCENTER   = { 1.0f, 1.0f, 1.0f };   // line toward the barycenter the body orbits -- white
+
 // Default camera frustum. The base vertical FOV assumes a reference viewport
-// height and is rescaled to the actual height. Clip planes are floored in world
-// metres (then scaled to render units) so far/near stays within the depth
-// buffer's resolvable range.
+// height and is rescaled to the actual height. Clip planes are set in world
+// metres (then scaled to render units); depth is reverse-Z, so near is a small
+// fixed value and far only bounds culling and the shadow cascades.
 static constexpr double DEFAULT_FOVY_DEG    = 60.0;      // base vertical field of view, degrees
 static constexpr int    REFERENCE_HEIGHT_PX = 1080;      // viewport height the base FOV assumes
-static constexpr double FAR_PLANE_MIN       = 20000.0;   // far-plane floor, world metres (~20 km)
-static constexpr double NEAR_FAR_RATIO      = 1.0e6;     // near = far / ratio (depth-buffer budget)
-static constexpr double NEAR_PLANE_MIN      = 0.05;      // near-plane floor, world metres (~5 cm)
+static constexpr double FAR_PLANE_MIN       = 1000.0;    // far-plane floor, world metres (~1 km)
+static constexpr double REVERSE_Z_NEAR_M    = 0.05;      // near plane, world metres; larger = more reverse-Z precision, but clips closer approaches
 
 static void ColorFromU32 (uint32_t nColor, RGB& rgb)
 {
@@ -548,66 +568,6 @@ static constexpr double PROXIMITY_LOAD_ANGULAR_RATIO = 0.15;
 // to see, and the wide band leaves ample room for camera jitter.
 static constexpr double PROXIMITY_UNLOAD_ANGULAR_RATIO = 0.01;
 
-// Bounding-box overlay: draw each map node's bounding box as a solid instanced
-// box so node positions and extents are visible while navigating. Toggled at
-// runtime via the engine CONFIG flag bBoundingBox (read once per frame in
-// Execute_Render and threaded into TraverseNode), not a compile switch.
-//
-// Bounding boxes are emitted on the SOLID instanced BOX path (one shared unit-box
-// vertex buffer, one transform per node). The curve/tube path was tried first but
-// commitCurve() does a per-strand vertex-buffer upload (fillDefaultAttributes),
-// and 12 strands x hundreds of nodes overflows Filament's fixed command buffer
-// (CircularBuffer::allocate -> panic). The box path uploads geometry once.
-//
-// A box is drawn only when its bounding radius is at most this fraction of the
-// eye distance. Enclosing ancestor regions (whole map / whole body) and any box
-// the eye is inside or right beside subtend a huge angle and fill the screen with
-// solid faces; capping the on-screen size leaves only discrete cubes ahead.
-static constexpr double BOUND_BOX_MAX_RATIO = 0.25; // 0.5;
-
-// Restrict the debug boxes to a single (class, type) so the view isn't buried
-// under every descendant node. With this on, only continents draw -- the 7 big
-// opaque azure boxes -- and their loaded children (regions/features) are hidden.
-// Set BOUND_BOX_ONLY_TYPE to 0 to draw every node's box (colored by type).
-#define BOUND_BOX_ONLY_TYPE 0
-static constexpr uint32_t BOUND_BOX_FILTER_CLASS = 72;   // terrestrial
-static constexpr uint32_t BOUND_BOX_FILTER_TYPE  = 3;    // continent
-
-// Give each map-object (class, type) pair its own stable, distinct color so the
-// debug boxes read as different colors per node type. A golden-ratio hue hash
-// spreads adjacent keys far apart on the color wheel; HSV->RGB at full value.
-static RGB BoundBoxColorForType (uint32_t nClass, uint32_t nType)
-{
-   uint32_t nKey  = nClass * 131u + nType;
-   double   dHue  = std::fmod (static_cast<double> (nKey) * 0.61803398875, 1.0) * 6.0;
-   double   dSat  = 0.85;
-   double   dVal  = 1.0;
-   int      nSeg  = static_cast<int> (dHue);
-   double   dFrac = dHue - nSeg;
-   double   dP    = dVal * (1.0 - dSat);
-   double   dQ    = dVal * (1.0 - dSat * dFrac);
-   double   dT    = dVal * (1.0 - dSat * (1.0 - dFrac));
-   double   dR    = 0.0;
-   double   dG    = 0.0;
-   double   dB    = 0.0;
-
-   switch (nSeg % 6)
-   {
-      case 0:  dR = dVal; dG = dT;   dB = dP;   break;
-      case 1:  dR = dQ;   dG = dVal; dB = dP;   break;
-      case 2:  dR = dP;   dG = dVal; dB = dT;   break;
-      case 3:  dR = dP;   dG = dQ;   dB = dVal; break;
-      case 4:  dR = dT;   dG = dP;   dB = dVal; break;
-      default: dR = dVal; dG = dP;   dB = dQ;   break;
-   }
-
-   RGB rgb;
-   rgb.fR = static_cast<float> (dR);
-   rgb.fG = static_cast<float> (dG);
-   rgb.fB = static_cast<float> (dB);
-   return rgb;
-}
-
 static int64_t s_nGlobalFrameSeq = 0;
 
 // ---------------------------------------------------------------------------
@@ -705,13 +665,17 @@ void AGENT::COMPOSITOR::Execute_Destroy (JOB_COMPOSITOR* pJob_Compositor)
 // transform in SI metres (double); the render scale is applied later, at the
 // single flatten seam, so the SOM stays meters end to end. dRadius/fColor/bStar
 // hand celestial body appearance from a system/body node down to its surface.
+// vBary/bBary carry the barycenter the nearest orbiting ancestor moves about
+// (the origin of that ancestor's parent frame) down to its surfaces for the guides.
 struct WORLD_FRAME
 {
-   MAT4   mWorld  = { { 1.0, 0.0, 0.0, 0.0,  0.0, 1.0, 0.0, 0.0,  0.0, 0.0, 1.0, 0.0,  0.0, 0.0, 0.0, 1.0 } };
-   double dRadius = 0.0;
-   float  fColor  = 0.0f;
-   bool   bStar   = false;
-   bool   bMoon   = false;
+   MAT4                          mWorld  = { { 1.0, 0.0, 0.0, 0.0,  0.0, 1.0, 0.0, 0.0,  0.0, 0.0, 1.0, 0.0,  0.0, 0.0, 0.0, 1.0 } };
+   double                        dRadius = 0.0;
+   float                         fColor  = 0.0f;
+   bool                          bStar   = false;
+   bool                          bMoon   = false;
+   RMAP::MAP::MAP_OBJECT::VEC3   vBary   = { 0.0, 0.0, 0.0 };   // metres
+   bool                          bBary   = false;
 };
 
 // Everything is gathered during traversal in SI metres (double); the single
@@ -736,8 +700,20 @@ struct SPHERE_BUILD
 
 struct CURVE_BUILD
 {
-   std::vector<CURVE_POINT> aPoints;   // x/y/z metres; dRadius is render-space
+   std::vector<CURVE_POINT> aPoints;   // x/y/z and fRadius in metres
    RGB   rgbColor;
+};
+
+struct GUIDE_BUILD
+{
+   RMAP::MAP::MAP_OBJECT::VEC3   vCenter;              // metres
+   RMAP::MAP::MAP_OBJECT::VEC3   vAxisX;               // body axes, world, unit
+   RMAP::MAP::MAP_OBJECT::VEC3   vAxisY;
+   RMAP::MAP::MAP_OBJECT::VEC3   vAxisZ;
+   double                        dRadiusM;             // true body radius, metres
+   bool                          bMoon;
+   RMAP::MAP::MAP_OBJECT::VEC3   vBaryDir;             // toward the barycenter, world, unit
+   bool                          bBary;
 };
 
 struct LIGHT_BUILD
@@ -847,7 +823,73 @@ static double Node_ExtentMeasured (NODE* pNode, const MAT4& mWorld, const RMAP::
    return dExtent;
 }
 
-static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t tmNow, SNEEZE::ENGINE* pEngine, std::vector<SPHERE_BUILD>& aSphere, std::vector<CURVE_BUILD>& aCurve_Build, std::vector<LIGHT_BUILD>& aLight, std::vector<BOX_BUILD>& aBox, std::vector<PANEL_BUILD>& aPanel, std::vector<MESH_BUILD>& aMesh, double& dMaxReach, const RMAP::MAP::MAP_OBJECT::VEC3& vEyeMetre, double dAngularRatio, std::vector<std::pair<CONTAINER*, uint64_t>>& aExpand, std::vector<std::pair<CONTAINER*, uint64_t>>& aCollapse, bool bBoundingBox, bool bPoseReady, std::unordered_map<uint64_t, double>& mapExtent)
+// Build the orientation guides for one body: its three axes (X red, Y green, Z
+// blue), its equator (body XY plane, yellow), its two half-meridians in the body
+// XZ plane (longitude 0 through +X cyan, longitude 180 through -X magenta), and --
+// when bBary -- a white line toward the barycenter the body orbits. Runs at the
+// flatten seam: vEye and the emitted curves are in render units, and the rings
+// hug the same magnified radius the sphere emit draws. Axes run from the centre
+// out past the surface; their inner half is occluded by the body, like each
+// ring's far arc.
+static void Guides_Build (const GUIDE_BUILD& Guide_Build, double dRenderScale, const RMAP::MAP::MAP_OBJECT::VEC3& vEye, std::vector<CURVE_DATA>& aCurve_Data)
+{
+   RMAP::MAP::MAP_OBJECT::VEC3 vCenter = Guide_Build.vCenter * dRenderScale;
+   RMAP::MAP::MAP_OBJECT::VEC3 vX      = Guide_Build.vAxisX;
+   RMAP::MAP::MAP_OBJECT::VEC3 vY      = Guide_Build.vAxisY;
+   RMAP::MAP::MAP_OBJECT::VEC3 vZ      = Guide_Build.vAxisZ;
+   double                      dRadius = MagnifyRadius (Guide_Build.dRadiusM, dRenderScale, Guide_Build.bMoon) * GUIDE_SURFACE_LIFT;
+
+   auto fnPush = [&] (const std::vector<RMAP::MAP::MAP_OBJECT::VEC3>& aPt, const RGB& rgb)
+   {
+      CURVE_DATA Curve_Data;
+      Curve_Data.rgbColor = rgb;
+      Curve_Data.aPoints.reserve (aPt.size ());
+      for (const RMAP::MAP::MAP_OBJECT::VEC3& vPt : aPt)
+      {
+         RMAP::MAP::MAP_OBJECT::VEC3 vToEye = { vPt.dX - vEye.dX, vPt.dY - vEye.dY, vPt.dZ - vEye.dZ };
+         CURVE_POINT Curve_Point;
+         Curve_Point.vPosition = vPt;
+         Curve_Point.fRadius   = static_cast<float> (GUIDE_SCREEN_FRAC * vToEye.Length ());
+         Curve_Data.aPoints.push_back (Curve_Point);
+      }
+      aCurve_Data.push_back (std::move (Curve_Data));
+   };
+
+   double dAxisEnd = dRadius * GUIDE_AXIS_EXTEND;
+   fnPush ({ vCenter, { vCenter.dX + vX.dX * dAxisEnd, vCenter.dY + vX.dY * dAxisEnd, vCenter.dZ + vX.dZ * dAxisEnd } }, GUIDE_RGB_X);
+   fnPush ({ vCenter, { vCenter.dX + vY.dX * dAxisEnd, vCenter.dY + vY.dY * dAxisEnd, vCenter.dZ + vY.dZ * dAxisEnd } }, GUIDE_RGB_Y);
+   fnPush ({ vCenter, { vCenter.dX + vZ.dX * dAxisEnd, vCenter.dY + vZ.dY * dAxisEnd, vCenter.dZ + vZ.dZ * dAxisEnd } }, GUIDE_RGB_Z);
+
+   if (Guide_Build.bBary)
+   {
+      const RMAP::MAP::MAP_OBJECT::VEC3& vBaryDir = Guide_Build.vBaryDir;
+      fnPush ({ vCenter, { vCenter.dX + vBaryDir.dX * dAxisEnd, vCenter.dY + vBaryDir.dY * dAxisEnd, vCenter.dZ + vBaryDir.dZ * dAxisEnd } }, GUIDE_RGB_BARYCENTER);
+   }
+
+   // Rings as arcs over two basis vectors: center + R*(cos t * A + sin t * B).
+   auto fnArc = [&] (double dStart, double dEnd, int nSeg, const RMAP::MAP::MAP_OBJECT::VEC3& vA, const RMAP::MAP::MAP_OBJECT::VEC3& vB, const RGB& rgb)
+   {
+      std::vector<RMAP::MAP::MAP_OBJECT::VEC3> aPt;
+      aPt.reserve (nSeg + 1);
+      for (int i = 0; i <= nSeg; i++)
+      {
+         double dT   = dStart + (dEnd - dStart) * (static_cast<double> (i) / static_cast<double> (nSeg));
+         double dCos = std::cos (dT) * dRadius;
+         double dSin = std::sin (dT) * dRadius;
+         aPt.push_back ({ vCenter.dX + vA.dX * dCos + vB.dX * dSin, vCenter.dY + vA.dY * dCos + vB.dY * dSin, vCenter.dZ + vA.dZ * dCos + vB.dZ * dSin });
+      }
+      fnPush (aPt, rgb);
+   };
+
+   // Equator over the full turn in (X, Y); each half-meridian over a half turn in
+   // (X, Z): longitude 0 runs pole -> +X -> pole, longitude 180 pole -> -X -> pole.
+   double dHalfPi = TWO_PI * 0.25;
+   fnArc (0.0,       TWO_PI,                 GUIDE_SEGMENTS,     vX, vY, GUIDE_RGB_EQUATOR);
+   fnArc (-dHalfPi,  dHalfPi,                GUIDE_SEGMENTS / 2, vX, vZ, GUIDE_RGB_MERIDIAN_0);
+   fnArc ( dHalfPi,  dHalfPi + TWO_PI * 0.5, GUIDE_SEGMENTS / 2, vX, vZ, GUIDE_RGB_MERIDIAN_180);
+}
+
+static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t tmNow, SNEEZE::ENGINE* pEngine, std::vector<SPHERE_BUILD>& aSphere, std::vector<CURVE_BUILD>& aCurve_Build, std::vector<GUIDE_BUILD>& aGuide, std::vector<LIGHT_BUILD>& aLight, std::vector<BOX_BUILD>& aBox, std::vector<PANEL_BUILD>& aPanel, std::vector<MESH_BUILD>& aMesh, double& dMaxReach, const RMAP::MAP::MAP_OBJECT::VEC3& vEyeMetre, double dAngularRatio, std::vector<std::pair<CONTAINER*, uint64_t>>& aExpand, std::vector<std::pair<CONTAINER*, uint64_t>>& aCollapse, bool bLines, bool bPoseReady, std::unordered_map<uint64_t, double>& mapExtent)
 {
    RMAP::MAP::MAP_OBJECT* pObj = pNode->Map_Object ();
    WORLD_FRAME wfChild = frame;
@@ -984,79 +1026,6 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t tmNow, 
          }
       }
 
-      // Bounding-box overlay: emit this node's box as one solid instanced box on
-      // the shared unit-box path when the engine CONFIG flag bBoundingBox is set.
-      // Full extent comes from Bound.d3Max, and for celestial bodies from Radius().
-      // mWorld is a metres-space TRS: the unit box spans [-0.5,0.5] so the diagonal
-      // scale is the FULL extent (2 x half-extent); translation is the node world
-      // position. The flatten seam rescales the whole matrix by dRenderScale.
-      if (bBoundingBox)
-      {
-         double dHx = 0.5 * Pod.Bound.d3Max[0];
-         double dHy = 0.5 * Pod.Bound.d3Max[1];
-         double dHz = 0.5 * Pod.Bound.d3Max[2];
-
-         if (pObj->m_wClass == RMAP::MAP::MAP_OBJECT_CLASS_CELESTIAL)
-         {
-            double dRadius = static_cast<RMAP::MAP::MAP_OBJECT_CELESTIAL*> (pObj)->Radius ();
-            if (dRadius > dHx) dHx = dRadius;
-            if (dRadius > dHy) dHy = dRadius;
-            if (dRadius > dHz) dHz = dRadius;
-         }
-
-         // Cull boxes that would swamp the view. The enclosing ancestor regions
-         // (and any box the eye is inside or right beside) have a bounding radius
-         // that dwarfs the eye distance, so their solid faces fill the screen.
-         // Draw a box only when it reads as a discrete cube ahead: bounding radius
-         // no larger than BOUND_BOX_MAX_RATIO x the eye-to-centre distance.
-         double dCx        = vWorld.dX - vEyeMetre.dX;
-         double dCy        = vWorld.dY - vEyeMetre.dY;
-         double dCz        = vWorld.dZ - vEyeMetre.dZ;
-         double dEyeDist   = std::sqrt (dCx * dCx + dCy * dCy + dCz * dCz);
-         double dBoxRadius = std::sqrt (dHx * dHx + dHy * dHy + dHz * dHz);
-
-         bool bHasSize    = (dHx > 0.0  ||  dHy > 0.0  ||  dHz > 0.0);
-
-#if BOUND_BOX_ONLY_TYPE
-         // Continents-only mode: draw just the filtered (class, type). Skip the
-         // angular size cap (continents are meant to be large and opaque); only
-         // guard against a box the eye is inside, which would fill the screen.
-         bool bTypeMatch = (pObj->m_wClass == BOUND_BOX_FILTER_CLASS  &&  Pod.Type.bType == BOUND_BOX_FILTER_TYPE);
-         bool bEyeInside = (dEyeDist <= dBoxRadius);
-         bool bDrawBox   = (bHasSize  &&  bTypeMatch  &&  !bEyeInside);
-#else
-         // All-nodes mode: draw every node's box, capping on-screen size so
-         // enclosing ancestors don't swamp the view.
-         bool bDiscrete  = (dBoxRadius <= dEyeDist * BOUND_BOX_MAX_RATIO);
-         bool bDrawBox   = (bHasSize  &&  bDiscrete);
-#endif
-
-         if (bDrawBox)
-         {
-            BOX_BUILD Box_Build;
-            Box_Build.rgbColor = BoundBoxColorForType (pObj->m_wClass, Pod.Type.bType);   // color by (class, type)
-
-            // Build the box in the node's LOCAL space (unit cube [-0.5,0.5]
-            // scaled to the full bound extent, centered on the node origin), then
-            // ride the node's full world matrix -- the same wfChild.mWorld the
-            // meshes use. This carries the node's rotation and position, so each
-            // continent box orients tangent to the sphere instead of collapsing
-            // to an axis-aligned slab at the origin.
-            MAT4 mBoxLocal;
-            for (int i = 0; i < 16; ++i)
-               mBoxLocal.d[i] = 0.0;
-
-            mBoxLocal.d[0]  = 2.0 * dHx;                   // scale X (full extent)
-            mBoxLocal.d[5]  = 2.0 * dHy;                   // scale Y
-            mBoxLocal.d[10] = 2.0 * dHz;                   // scale Z
-            mBoxLocal.d[15] = 1.0;
-
-            Box_Build.mWorld = Mat4_Multiply (wfChild.mWorld, mBoxLocal);
-
-            aBox.push_back (Box_Build);
-         }
-      }
-
       // Every node's world position contributes to the scene's metre extent, so
       // the single render scale frames the whole thing. Lights are excluded:
       // they illuminate the scene but must not reframe it (a light placed out
@@ -1117,14 +1086,32 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t tmNow, 
          RMAP::MAP::MAP_OBJECT_CELESTIAL* pCelestial = static_cast<RMAP::MAP::MAP_OBJECT_CELESTIAL*> (pObj);
          uint8_t bType = Pod.Type.bType;
 
-         if (bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_STARSYSTEM
-         ||  bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_PLANETSYSTEM
+         // The barycenter a body orbits is the origin of the frame its nearest
+         // ORBITING ancestor moves in -- NOT its immediate parent, and not simply
+         // the nearest system (a moon may carry its own orbit directly under its
+         // planet's system). Earth's surface -> Earth System (orbits) -> the
+         // solar-system root; the Moon's surface -> the Moon or its moon system
+         // (orbits) -> Earth's planet system. A nearer orbiting node replaces an
+         // ancestor's value on the way down. A surface never counts: some data
+         // gives a surface orbit fields, which would aim the line at its own body.
+         if (pCelestial->HasOrbit ()  &&  bType != RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_SURFACE)
+         {
+            wfChild.vBary = { frame.mWorld.d[12], frame.mWorld.d[13], frame.mWorld.d[14] };
+            wfChild.bBary = true;
+         }
+
+         // Star systems carry no orbit trail: a galaxy view streams in thousands of
+         // star systems at once, and a trail per system exhausts Filament's handle
+         // pool. They are sub-pixel at galaxy scale anyway. Planet/moon/debris
+         // systems -- which only appear once you are close to one star system --
+         // keep trails.
+         if (bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_PLANETSYSTEM
          ||  bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_MOONSYSTEM
          ||  bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_DEBRISSYSTEM)
          {
             if (pCelestial->HasOrbit ())
             {
-               float dTrailRadius = (bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_MOONSYSTEM  || bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_DEBRISSYSTEM) ? TRAIL_RADIUS_MOON : TRAIL_RADIUS_PLANET;
+               double dTrailFrac = (bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_MOONSYSTEM  || bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_DEBRISSYSTEM) ? TRAIL_SCREEN_MOON : TRAIL_SCREEN_PLANET;
 
                CURVE_BUILD Curve_Build;
                ColorFromPropertyFloat (Pod.Properties.Celestial.fColor, Curve_Build.rgbColor);
@@ -1132,9 +1119,14 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t tmNow, 
 
                int nTrailPoints = static_cast<int> (TRAIL_SEGMENTS * TRAIL_FRACTION);
 
+               // Tube radius is a fraction of camera distance (constant screen
+               // thickness), so a trail reads the same whether it rings a moon or
+               // a star system.
+               RMAP::MAP::MAP_OBJECT::VEC3 vHeadEye = { vWorld.dX - vEyeMetre.dX, vWorld.dY - vEyeMetre.dY, vWorld.dZ - vEyeMetre.dZ };
+
                CURVE_POINT Curve_Point_Head;
                Curve_Point_Head.vPosition = vWorld;
-               Curve_Point_Head.fRadius   = dTrailRadius;
+               Curve_Point_Head.fRadius   = static_cast<float> (dTrailFrac * vHeadEye.Length ());
                Curve_Build.aPoints.push_back (Curve_Point_Head);
 
                RMAP::MAP::MAP_OBJECT_CELESTIAL::ORBIT_POSITION pos;
@@ -1158,9 +1150,15 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t tmNow, 
 
                      float dTaper = 1.0f - static_cast<float> (i) / static_cast<float> (nTrailPoints);
 
+                     // Tube radius is sized PER SEGMENT to that point's own camera
+                     // distance, so every point subtends the same tiny on-screen
+                     // angle (dTrailFrac) regardless of where it sits -- a constant
+                     // ~1px line the whole length of the trail, near arc or far.
+                     RMAP::MAP::MAP_OBJECT::VEC3 vTrailEye = { vTrail.dX - vEyeMetre.dX, vTrail.dY - vEyeMetre.dY, vTrail.dZ - vEyeMetre.dZ };
+
                      CURVE_POINT Curve_Point;
                      Curve_Point.vPosition = vTrail;
-                     Curve_Point.fRadius   = dTrailRadius * dTaper;
+                     Curve_Point.fRadius   = static_cast<float> (dTrailFrac * vTrailEye.Length ()) * dTaper;
                      Curve_Build.aPoints.push_back (Curve_Point);
                   }
                }
@@ -1211,6 +1209,35 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t tmNow, 
             pCelestial->GetTexture (sphere.pTex, sphere.dimTexture.nW, sphere.dimTexture.nH);
 
             aSphere.push_back (sphere);
+
+            // Orientation guides, on every surface, gated by Config.bLines. The
+            // curves are built at the flatten seam, where the drawn radius is
+            // known. A zero or non-finite radius would collapse the guides to a
+            // point, which Filament rejects as an empty bounding box.
+            if (bLines  &&  std::isfinite (wfChild.dRadius)  &&  wfChild.dRadius > 0.0)
+            {
+               GUIDE_BUILD Guide_Build;
+               Guide_Build.vCenter  = vWorld;
+               Guide_Build.vAxisX   = Vec3_Unit (Mat4_Column (wfChild.mWorld, 0), { 1.0, 0.0, 0.0 });
+               Guide_Build.vAxisY   = Vec3_Unit (Mat4_Column (wfChild.mWorld, 1), { 0.0, 1.0, 0.0 });
+               Guide_Build.vAxisZ   = Vec3_Unit (Mat4_Column (wfChild.mWorld, 2), { 0.0, 0.0, 1.0 });
+               Guide_Build.dRadiusM = wfChild.dRadius;
+               Guide_Build.bMoon    = wfChild.bMoon;
+               Guide_Build.vBaryDir = { 0.0, 0.0, 0.0 };
+               Guide_Build.bBary    = false;
+
+               if (wfChild.bBary)
+               {
+                  RMAP::MAP::MAP_OBJECT::VEC3 vToBary = { wfChild.vBary.dX - vWorld.dX, wfChild.vBary.dY - vWorld.dY, wfChild.vBary.dZ - vWorld.dZ };
+                  if (vToBary.Length () > 1e-6)
+                  {
+                     Guide_Build.vBaryDir = Vec3_Unit (vToBary, { 0.0, 0.0, 0.0 });
+                     Guide_Build.bBary    = true;
+                  }
+               }
+
+               aGuide.push_back (Guide_Build);
+            }
          }
       }
       else if (pObj->m_wClass == RMAP::MAP::MAP_OBJECT_CLASS_PANEL)
@@ -1337,7 +1364,7 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t tmNow, 
       {
          NODE* pChild = pNode->Child (i);
          if (pChild)
-            TraverseNode (pChild, wfChild, tmNow, pEngine, aSphere, aCurve_Build, aLight, aBox, aPanel, aMesh, dMaxReach, vEyeMetre, dAngularRatio, aExpand, aCollapse, bBoundingBox, bPoseReady, mapExtent);
+            TraverseNode (pChild, wfChild, tmNow, pEngine, aSphere, aCurve_Build, aGuide, aLight, aBox, aPanel, aMesh, dMaxReach, vEyeMetre, dAngularRatio, aExpand, aCollapse, bLines, bPoseReady, mapExtent);
       }
 
       // An attachment point spawns a child fabric; traverse it in this node's own
@@ -1345,7 +1372,7 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t tmNow, 
       FABRIC* pAttached = pNode->Fabric_Attachment ();
 
       if (pAttached  &&  pAttached->Node_Root ())
-         TraverseNode (pAttached->Node_Root (), wfChild, tmNow, pEngine, aSphere, aCurve_Build, aLight, aBox, aPanel, aMesh, dMaxReach, vEyeMetre, dAngularRatio, aExpand, aCollapse, bBoundingBox, bPoseReady, mapExtent);
+         TraverseNode (pAttached->Node_Root (), wfChild, tmNow, pEngine, aSphere, aCurve_Build, aGuide, aLight, aBox, aPanel, aMesh, dMaxReach, vEyeMetre, dAngularRatio, aExpand, aCollapse, bLines, bPoseReady, mapExtent);
    }
 }
 
@@ -1450,6 +1477,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
 
       std::vector<SPHERE_BUILD> aSphereBuild;
       std::vector<CURVE_BUILD>  aCurve_Build;
+      std::vector<GUIDE_BUILD>  aGuide_Build;
       std::vector<BOX_BUILD>    aBoxBuild;
       std::vector<LIGHT_BUILD>  aLightBuild;
       std::vector<PANEL_BUILD>  aPanelBuild;
@@ -1464,13 +1492,6 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       FABRIC* pFabric_Root = pScene ? pScene->Fabric_Root () : nullptr;
       NODE* pSomRoot = pFabric_Root ? pFabric_Root->Node_Root () : nullptr;
       SNEEZE::ENGINE* pEngine = pViewport->Engine ();
-
-      // Read the engine config once per frame (GetConfig locks) and thread the
-      // bounding-box overlay flag into the traversal, rather than locking per node.
-      SNEEZE::ENGINE::CONFIG Config = {};
-      if (pEngine)
-         pEngine->GetConfig (Config);
-      bool bBoundingBox = Config.bBoundingBox;
 
       // A standalone preview asks (once, after loading a model) that the orbit
       // camera be re-framed to fit. All geometry is normalised to within
@@ -1523,10 +1544,17 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       if (pContext_Live)
          pContext_Live->Live_Lock ();
 
+      // Read the engine config once per frame (GetConfig locks) and thread the
+      // orientation-guide flag into the traversal, rather than locking per node.
+      SNEEZE::ENGINE::CONFIG Config = {};
+      if (pEngine)
+         pEngine->GetConfig (Config);
+      bool bLines = Config.bLines;
+
       if (pSomRoot)
       {
          WORLD_FRAME rootFrame;
-         TraverseNode (pSomRoot, rootFrame, tmNow, pEngine, aSphereBuild, aCurve_Build, aLightBuild, aBoxBuild, aPanelBuild, aMeshBuild, dMaxReach, vEyeMetre, PROXIMITY_LOAD_ANGULAR_RATIO, aExpand, aCollapse, bBoundingBox, bPoseReady, pJob_Compositor->m_mapExtent);
+         TraverseNode (pSomRoot, rootFrame, tmNow, pEngine, aSphereBuild, aCurve_Build, aGuide_Build, aLightBuild, aBoxBuild, aPanelBuild, aMeshBuild, dMaxReach, vEyeMetre, PROXIMITY_LOAD_ANGULAR_RATIO, aExpand, aCollapse, bLines, bPoseReady, pJob_Compositor->m_mapExtent);
       }
 
       // Collapse/Expand drain after EndFrame. Collapsed meshes are omitted from
@@ -1567,14 +1595,16 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       }
 
       // Clip planes are chosen as rational WORLD distances, then converted to
-      // render units (x dRenderScale) so the viewing range no longer rides the
-      // scene scale: a sub-metre prop and a city block alike see from ~5 cm out
-      // to at least 20 km. The far plane widens to enclose a scene larger than
-      // that floor, and the near plane is floored so far/near stays within what
-      // the depth buffer can resolve -- an astronomical scene trades away near
-      // detail rather than going black.
-      double dFarWorld  = std::max (FAR_PLANE_MIN, 2.0 * dMaxReach);
-      double dNearWorld = std::max (NEAR_PLANE_MIN, dFarWorld / NEAR_FAR_RATIO);
+      // render units (x dRenderScale). Reverse-Z: render depth is infinite-far
+      // reverse-Z in Filament no matter what far is, so far only bounds culling +
+      // the shadow cascades -- set it to the camera's reach across the scene (eye
+      // distance from the origin plus the scene reach) so everything in view is
+      // culled/shadowed and the cascades don't stretch across empty space. Near
+      // is a small fixed floor for maximum reverse-Z precision, so close
+      // approaches work at every scale.
+      double dCameraReach = vEye.Length () / dRenderScale + dMaxReach;
+      double dFarWorld    = std::max (FAR_PLANE_MIN, dCameraReach * 1.2);
+      double dNearWorld   = REVERSE_Z_NEAR_M;
       Camera.fNear = static_cast<float> (dNearWorld * dRenderScale);
       Camera.fFar  = static_cast<float> (dFarWorld * dRenderScale);
 
@@ -1600,7 +1630,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       }
 
       std::vector<CURVE_DATA> aCurve_Data;
-      aCurve_Data.reserve (aCurve_Build.size ());
+      aCurve_Data.reserve (aCurve_Build.size () + aGuide_Build.size () * 7);
       for (const auto& cb : aCurve_Build)
       {
          CURVE_DATA Curve_Data;
@@ -1610,11 +1640,14 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
          {
             CURVE_POINT Curve_Point;
             Curve_Point.vPosition    = p.vPosition * dRenderScale;
-            Curve_Point.fRadius      = p.fRadius;
+            Curve_Point.fRadius      = static_cast<float> (p.fRadius * dRenderScale);
             Curve_Data.aPoints.push_back (Curve_Point);
          }
          aCurve_Data.push_back (std::move (Curve_Data));
       }
+
+      for (const auto& gb : aGuide_Build)
+         Guides_Build (gb, dRenderScale, vEye, aCurve_Data);
 
       std::vector<LIGHT_DATA> aLight;
       aLight.reserve (aLightBuild.size ());
@@ -1850,10 +1883,19 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       // Scene-global ambient + directional ("sun") are properties of the scene,
       // set by the primary fabric -- passed on their own channel, never as
       // placed LIGHT_DATA. Absent scene => both default off.
-      if (pScene)
-         pRenderer->SetSceneLighting (pScene->Ambient (), pScene->Directional ());
-      else
-         pRenderer->SetSceneLighting (SCENE_LIGHT {}, SCENE_LIGHT {});
+      //
+      // A host-owned ambient override (the Settings "Ambient Light" slider) is
+      // re-asserted every frame on the viewport; when set, it replaces the scene
+      // ambient's intensity (keeping the fabric-authored colour) so the per-frame
+      // lighting push reflects the user's preference instead of stomping it.
+      SCENE_LIGHT Ambient     = pScene ? pScene->Ambient ()     : SCENE_LIGHT {};
+      SCENE_LIGHT Directional = pScene ? pScene->Directional () : SCENE_LIGHT {};
+
+      float fAmbientOverride = 0.0f;
+      if (pViewport->Ambient_Override (fAmbientOverride))
+         Ambient.fIntensity = fAmbientOverride;
+
+      pRenderer->SetSceneLighting (Ambient, Directional);
 
       pViewport->Accumulate (VIEWPORT::kACCUMULATE_SCENE, tpSceneStart);
 
@@ -1867,7 +1909,6 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       pRenderer->LoadElapsed (dLoadElapsed);
 
       pRenderer->BeginFrame ();
-      pRenderer->BoundingBoxOverlay (bBoundingBox);
       pRenderer->SubmitSpheres (aSphere_Data);
       pRenderer->SubmitCurves (aCurve_Data);
       pRenderer->SubmitBoxes (aBox_Data);
