@@ -12,7 +12,7 @@ VIEWPORT (Viewport.cpp, pImpl)
 │   └── RENDERER::ANARI (AnariRenderer.h/cpp — Halogen/Filament backend)
 ├── VIEW (free-fly camera state, declared in include/Viewport.h)
 ├── INPUT (accumulated mouse/key state, declared in include/Viewport.h)
-├── UV_SPHERE (mesh generator, UVSphere.cpp)
+├── UV_SPHERE (unit sphere / box / ring generators, UVSphere.cpp)
 ├── GLTF_RENDER_MODEL + Gltf_Render_Model_Build / Acquire / Publish / Release (glTF→renderer bridge, GltfMesh.cpp)
 └── JOB_COMPOSITOR (pool-cycle job, managed by CONTROL)
 ```
@@ -41,7 +41,8 @@ Owned by CONTEXT. pImpl pattern.
   scene reach, the one-shot placement flag, learned node extents, the last
   `SCENE*` seen, a frame counter, and the trail cache (`TRAIL_CACHE` per orbit
   trail) and surface cache (`SURFACE_CACHE` per celestial surface: pixel-gate
-  latches and built guides). Both caches hold world metres. It lives here, not
+  latches and built guides), plus the ring cache (`RING_CACHE` per ring: its
+  unit annulus and mesh draw). The trail and surface caches hold world metres. It lives here, not
   on JOB_COMPOSITOR, because the job is destroyed and recreated on every
   `Deactivate`/`Activate` (a tab switch) and the viewport is not. The compositor resets it when the `SCENE*` changes (see
   Control.md).
@@ -227,6 +228,13 @@ glTF `wrapS`/`wrapT`, default REPEAT, plus mag filter and a Filament `KHR_textur
 identity (`pInstanceOwner` = the scene `NODE*`, `nDrawIx` = slot in that node's
 `GLTF_RENDER_MODEL::aMesh`). The caller owns the backing storage for the
 lifetime of the submission (same contract as `PANEL_DATA`).
+
+Planetary rings use the same path: the compositor's ring cache (`RING_CACHE`)
+owns a unit annulus from `GenerateUnitRing` (`UVSphere.cpp`: outer radius 1,
+inner radius `fInner`, +Z normals, u = 0 at the inner edge and 1 at the outer)
+and a `MESH_DATA` borrowing it, with the ring node as `pInstanceOwner` and
+`nDrawIx` 0. New geometry goes into fresh buffers, so the renderer's
+vertex-pointer key sees the change.
 
 The producer of that backing storage is the **glTF→renderer bridge**
 (`GltfMesh.cpp`): `Gltf_Render_Model_Build(DEP::GLTF_MODEL, matPlacement, out)`
@@ -537,4 +545,4 @@ local +X, the body's prime meridian.
 | `AnariRenderer.h` | RENDERER::ANARI declaration |
 | `AnariRenderer.cpp` | ANARI implementation (device, scene retention, native surface, shared mesh geometry/group, shared per-node-per-skin bone array + per-draw instance, sphere/box/curve/panel entries) |
 | `GltfMesh.cpp` | glTF->renderer bridge: `Gltf_Render_Model_Build` (hierarchy flatten, unlit-only UV V-flip, same-material primitive merge, transmission skip / BLEND fallback, bind-pose constraints, rest-transform cache, GPU-skin palettes, decoded maps without factor bake, AABB-corner bounds), `Gltf_Render_Model_Pose` (workspace TRS reset, clip sample, two constraint passes, packed palettes and rigid worlds), `Gltf_Vrma_Retarget` (VRMA humanoid clip onto a dest VRM), and the URL cache |
-| `UVSphere.cpp` | GenerateUVSphere implementation |
+| `UVSphere.cpp` | Unit mesh generators: GenerateUVSphere, GenerateUnitBox, GenerateUnitRing (planetary-ring annulus) |

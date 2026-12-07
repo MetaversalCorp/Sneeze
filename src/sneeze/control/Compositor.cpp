@@ -259,6 +259,12 @@ static constexpr double GUIDE_MIN_PX          = 10.0;
 static constexpr double PIXEL_GATE_HYSTERESIS = 0.75;
 static constexpr double GUIDE_ERROR_PX        = 0.5;
 
+// Planetary rings (MAP_OBJECT_CELESTIAL::Ring) are drawn as an annulus of
+// RING_SLICES slices, so the outer edge's chords sag at most 1 - cos (pi /
+// RING_SLICES), about 2e-5 of the outer radius. A ring under SPHERE_MIN_PX
+// across is not drawn.
+static constexpr int    RING_SLICES           = 512;
+
 // Body orientation guides (Config.bLines). Built at the flatten seam, once the
 // camera fixes each body's drawn size on screen, and submitted as
 // curves. Tube thickness is a fraction of each point's distance from the eye (a
@@ -1001,7 +1007,8 @@ struct TRAIL_BUILD
 {
    uint64_t                           qwKey;          // Node_Key of the system node
    RMAP::MAP::MAP_OBJECT_CELESTIAL*   pCelestial;     // the orbiting system; valid while the live lock is held
-   MAT4                               mParent;        // parent frame the orbit lives in, metres
+   MAT4                               mParent;        // parent frame the orbit lives in, counterweight included, metres
+   RMAP::MAP::MAP_OBJECT::QUAT        qOrbit;         // the orbit plane's orientation at tmNow, in the parent frame
    RMAP::MAP::MAP_OBJECT::VEC3        vHead;          // the system's world position, metres
    double                             dFactor;        // spread factor on the orbit points
    double                             dScreenFrac;    // tube radius as a fraction of camera distance
@@ -1070,6 +1077,21 @@ struct MESH_BUILD
    uint32_t         nDrawIx;
 };
 
+// One planetary ring gathered during traversal (see MAP_OBJECT_CELESTIAL::Ring).
+// mWorld is the ring node's world frame in metres, whose XY plane is its
+// body's equator; the texture is the ring's own radial strip, borrowed from
+// its object. Built into a mesh at the flatten seam.
+struct RING_BUILD
+{
+   uint64_t         qwKey;
+   MAT4             mWorld;           // metres
+   double           dInner;           // metres
+   double           dOuter;           // metres
+   const uint8_t*   pTex;
+   DIM2             dimTexture;
+   const void*      pInstanceOwner;   // NODE* of the ring
+};
+
 // A node's declared bound does not necessarily enclose its own subtree. The map's
 // "Earth" node declares a 1 m cube (Bound.d3Max = 1,1,1) while its eight continent
 // children sit 3,165 km out and are 8,018 km across. Gating on the declared bound
@@ -1130,10 +1152,32 @@ static int Node_CelestialType (NODE* pNode)
    return nType;
 }
 
+// The shift a system node applies to each of its children so that its origin is
+// its barycentre (see MAP_OBJECT_CELESTIAL::Counterweight), added to a child's
+// position after spread. Zero under anything that is not such a system.
+static RMAP::MAP::MAP_OBJECT::VEC3 Node_Counterweight (NODE* pNode, int64_t tmNow)
+{
+   RMAP::MAP::MAP_OBJECT::VEC3 vShift = { 0.0, 0.0, 0.0 };
+   RMAP::MAP::MAP_OBJECT*      pObj   = pNode ? pNode->Map_Object () : nullptr;
+
+   if (pObj  &&  pObj->m_wClass == RMAP::MAP::MAP_OBJECT_CLASS_CELESTIAL  &&  static_cast<RMAP::MAP::MAP_OBJECT_CELESTIAL*> (pObj)->IsCounterweight ())
+   {
+      static_cast<RMAP::MAP::MAP_OBJECT_CELESTIAL*> (pObj)->Counterweight (tmNow, static_cast<uint32_t> (pNode->Node_Count ()), [pNode] (uint32_t n) -> const RMAP::MAP::MAP_OBJECT*
+      {
+         NODE* pChild = pNode->Child (static_cast<int> (n));
+
+         return pChild ? pChild->Map_Object () : nullptr;
+      }, vShift);
+   }
+
+   return vShift;
+}
+
 // nType is pNode's own celestial type (its children's parent type), or -1.
 static double Node_ExtentMeasured (NODE* pNode, int nType, const MAT4& mWorld, const RMAP::MAP::MAP_OBJECT::VEC3& vWorld, double dExtentOwn, int64_t tmNow, double dSpread)
 {
-   double dExtent = dExtentOwn;
+   double                      dExtent = dExtentOwn;
+   RMAP::MAP::MAP_OBJECT::VEC3 vShift  = Node_Counterweight (pNode, tmNow);
 
    for (int i = 0; i < pNode->Node_Count (); i++)
    {
@@ -1153,7 +1197,7 @@ static double Node_ExtentMeasured (NODE* pNode, int nType, const MAT4& mWorld, c
          pChildObj->Rotation (tmNow, qRotation);
          pChildObj->Scale (vScale);
 
-         vPosition = vPosition * Spread_Factor (pChildObj, ChildPod.Type.bType, nType, dSpread);
+         vPosition = vPosition * Spread_Factor (pChildObj, ChildPod.Type.bType, nType, dSpread) + vShift;
 
          MAT4 mChild = Mat4_Multiply (mWorld, Mat4_FromTRS (vPosition, qRotation, vScale));
 
@@ -1182,12 +1226,14 @@ static double Node_ExtentMeasured (NODE* pNode, int nType, const MAT4& mWorld, c
    return dExtent;
 }
 
-// A node's own local transform (metres). MAP_OBJECT_CELESTIAL::Position already
-// folds any Keplerian orbit in (it defers to PositionAtTick), so this single
-// helper is the authoritative placement of a node relative to its parent: every
-// walk and every frame transform places a node with it. The spread slider pulls
-// orbits in (see Spread_Factor); everything else stays 1:1 (metres). The
-// parent's type is read from the node's own parent, not from the walk.
+// A node's own local transform (metres). The object computes its own position and
+// rotation at tmNow (MAP_OBJECT_CELESTIAL folds in the orbit, spin and precession),
+// so this single helper is the authoritative placement of a node relative to its
+// parent: every walk and every frame transform places a node with it. The spread
+// slider pulls orbits in (see Spread_Factor), then the parent system's
+// counterweight is added (see Node_Counterweight); everything else stays 1:1
+// (metres). The parent's type is read from the node's own parent, not from the
+// walk.
 static MAT4 Node_LocalTRS (NODE* pNode, int64_t tmNow, double dSpread)
 {
    MAT4 mLocal = Mat4_Identity ();
@@ -1207,7 +1253,7 @@ static MAT4 Node_LocalTRS (NODE* pNode, int64_t tmNow, double dSpread)
       pObj->Rotation (tmNow, qRotation);
       pObj->Scale (vScale);
 
-      vPosition = vPosition * Spread_Factor (pObj, Pod.Type.bType, Node_CelestialType (pNode->Parent ()), dSpread);
+      vPosition = vPosition * Spread_Factor (pObj, Pod.Type.bType, Node_CelestialType (pNode->Parent ()), dSpread) + Node_Counterweight (pNode->Parent (), tmNow);
 
       mLocal = Mat4_FromTRS (vPosition, qRotation, vScale);
    }
@@ -1426,7 +1472,7 @@ static TRAIL_POINT Trail_Point (const TRAIL_BUILD& Trail_Build, int64_t tmNow, d
    TRAIL_POINT Point;
    Point.dE        = dE;
    Point.dT        = dT;
-   Point.vPosition = Mat4_Point (Trail_Build.mParent, Trail_Build.pCelestial->OrbitTrailPoint (dE, tmNow) * Trail_Build.dFactor);
+   Point.vPosition = Mat4_Point (Trail_Build.mParent, Trail_Build.pCelestial->OrbitTrailPoint (dE, Trail_Build.qOrbit) * Trail_Build.dFactor);
 
    return Point;
 }
@@ -1603,7 +1649,7 @@ static NODE* Barycenter_Owner (NODE* pSurface)
    return pOwner;
 }
 
-static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t tmNow, double dSpread, SNEEZE::ENGINE* pEngine, std::vector<SPHERE_BUILD>& aSphere, std::vector<TRAIL_BUILD>& aTrail_Build, std::vector<GUIDE_BUILD>& aGuide, std::vector<LIGHT_BUILD>& aLight, std::vector<BOX_BUILD>& aBox, std::vector<PANEL_BUILD>& aPanel, std::vector<MESH_BUILD>& aMesh, std::vector<BOUND_BUILD>& aBound, double& dMaxReach, const RMAP::MAP::MAP_OBJECT::VEC3& vEyeMetre, double dAngularRatio, std::vector<std::pair<CONTAINER*, uint64_t>>& aExpand, std::vector<std::pair<CONTAINER*, uint64_t>>& aCollapse, bool bLines, bool bPoseReady, std::unordered_map<uint64_t, double>& mapExtent)
+static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t tmNow, double dSpread, SNEEZE::ENGINE* pEngine, std::vector<SPHERE_BUILD>& aSphere, std::vector<TRAIL_BUILD>& aTrail_Build, std::vector<GUIDE_BUILD>& aGuide, std::vector<LIGHT_BUILD>& aLight, std::vector<BOX_BUILD>& aBox, std::vector<PANEL_BUILD>& aPanel, std::vector<MESH_BUILD>& aMesh, std::vector<RING_BUILD>& aRing, std::vector<BOUND_BUILD>& aBound, double& dMaxReach, const RMAP::MAP::MAP_OBJECT::VEC3& vEyeMetre, double dAngularRatio, std::vector<std::pair<CONTAINER*, uint64_t>>& aExpand, std::vector<std::pair<CONTAINER*, uint64_t>>& aCollapse, bool bLines, bool bPoseReady, std::unordered_map<uint64_t, double>& mapExtent)
 {
    RMAP::MAP::MAP_OBJECT* pObj = pNode->Map_Object ();
    WORLD_FRAME wfChild = frame;
@@ -1788,8 +1834,12 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t tmNow, 
       // streamed in, or collapsing) still bounds what it holds: nothing inside
       // can be nearer the eye than its bounding sphere, so travel slows for it
       // before its bodies arrive (see View_Altitude). A surface is not one --
-      // it is its body's own drawn sphere (SPHERE_BUILD).
-      if (nType >= 0  &&  nType != RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_SURFACE  &&  wfChild.dSize > 0.0  &&  (bSkipChildren  ||  pNode->Node_Count () == 0))
+      // it is its body's own drawn sphere (SPHERE_BUILD) -- and neither is a
+      // ring, a flat annulus the eye may fly through, which holds nothing.
+      double dRing_Inner;
+      double dRing_Outer;
+      if (nType >= 0  &&  nType != RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_SURFACE  &&  wfChild.dSize > 0.0  &&  (bSkipChildren  ||  pNode->Node_Count () == 0)
+      &&  !static_cast<RMAP::MAP::MAP_OBJECT_CELESTIAL*> (pObj)->Ring (static_cast<uint8_t> (wfParent.nType), dRing_Inner, dRing_Outer))
          aBound.push_back ({ vWorld, wfChild.dSize });
 
       // Every node's world position contributes to the scene's metre reach, so
@@ -1862,15 +1912,17 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t tmNow, 
          ||  bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_DEBRISSYSTEM)
          {
             // The trail lives in the parent frame and is carried through the
-            // parent's full world transform, the same basis the node inherits.
-            // Only gathered here; Trails_Build decides whether it is drawn and
-            // whether it must be rebuilt.
+            // parent's full world transform, the same basis the node inherits,
+            // shifted by the parent's counterweight as the node is. Only
+            // gathered here; Trails_Build decides whether it is drawn and whether
+            // it must be rebuilt.
             if (pCelestial->HasOrbit ())
             {
                TRAIL_BUILD Trail_Build;
                Trail_Build.qwKey          = Node_Key (pNode, 0);
                Trail_Build.pCelestial     = pCelestial;
-               Trail_Build.mParent        = wfParent.mWorld;
+               Trail_Build.mParent        = Mat4_Multiply (wfParent.mWorld, Mat4_FromTRS (Node_Counterweight (pNode->Parent (), tmNow), { 0.0, 0.0, 0.0, 1.0 }, { 1.0, 1.0, 1.0 }));
+               Trail_Build.qOrbit         = pCelestial->OrbitOrientation (tmNow);
                Trail_Build.vHead          = vWorld;
                Trail_Build.dFactor        = dFactor;
                Trail_Build.dScreenFrac    = (bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_MOONSYSTEM  ||  bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_DEBRISSYSTEM) ? TRAIL_SCREEN_MOON : TRAIL_SCREEN_PLANET;
@@ -1907,6 +1959,19 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t tmNow, 
                Light_Build.bCompensate = false;
                Light_Build.bStar       = true;
                aLight.push_back (Light_Build);
+            }
+
+            // A ring is drawn from its own object: the band between its inner
+            // and outer radii, in its body's equatorial plane, textured by its
+            // own radial strip. Until the texture arrives it draws nothing.
+            RING_BUILD Ring_Build;
+            if (pCelestial->Ring (static_cast<uint8_t> (wfParent.nType), Ring_Build.dInner, Ring_Build.dOuter)
+            &&  pCelestial->GetTexture (Ring_Build.pTex, Ring_Build.dimTexture.nW, Ring_Build.dimTexture.nH))
+            {
+               Ring_Build.qwKey          = Node_Key (pNode, 0);
+               Ring_Build.mWorld         = wfChild.mWorld;
+               Ring_Build.pInstanceOwner = pNode;
+               aRing.push_back (Ring_Build);
             }
          }
          // A surface is drawn from its own object: its own bound is the radius
@@ -2115,7 +2180,7 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t tmNow, 
       {
          NODE* pChild = pNode->Child (i);
          if (pChild)
-            TraverseNode (pChild, wfChild, tmNow, dSpread, pEngine, aSphere, aTrail_Build, aGuide, aLight, aBox, aPanel, aMesh, aBound, dMaxReach, vEyeMetre, dAngularRatio, aExpand, aCollapse, bLines, bPoseReady, mapExtent);
+            TraverseNode (pChild, wfChild, tmNow, dSpread, pEngine, aSphere, aTrail_Build, aGuide, aLight, aBox, aPanel, aMesh, aRing, aBound, dMaxReach, vEyeMetre, dAngularRatio, aExpand, aCollapse, bLines, bPoseReady, mapExtent);
       }
 
       // An attachment point spawns a child fabric; traverse it in this node's own
@@ -2123,7 +2188,7 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t tmNow, 
       FABRIC* pAttached = pNode->Fabric_Attachment ();
 
       if (pAttached  &&  pAttached->Node_Root ())
-         TraverseNode (pAttached->Node_Root (), wfChild, tmNow, dSpread, pEngine, aSphere, aTrail_Build, aGuide, aLight, aBox, aPanel, aMesh, aBound, dMaxReach, vEyeMetre, dAngularRatio, aExpand, aCollapse, bLines, bPoseReady, mapExtent);
+         TraverseNode (pAttached->Node_Root (), wfChild, tmNow, dSpread, pEngine, aSphere, aTrail_Build, aGuide, aLight, aBox, aPanel, aMesh, aRing, aBound, dMaxReach, vEyeMetre, dAngularRatio, aExpand, aCollapse, bLines, bPoseReady, mapExtent);
    }
 }
 
@@ -2383,6 +2448,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       std::vector<LIGHT_BUILD>  aLightBuild;
       std::vector<PANEL_BUILD>  aPanelBuild;
       std::vector<MESH_BUILD>   aMeshBuild;
+      std::vector<RING_BUILD>   aRingBuild;
       std::vector<BOUND_BUILD>  aBoundBuild;
 
       // Proximity-driven lazy loading: nodes whose children should stream in, or
@@ -2459,7 +2525,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       if (pSomRoot)
       {
          WORLD_FRAME rootFrame;
-         TraverseNode (pSomRoot, rootFrame, tmNow, dSpread, pEngine, aSphereBuild, aTrail_Build, aGuide_Build, aLightBuild, aBoxBuild, aPanelBuild, aMeshBuild, aBoundBuild, dMaxReach, vEyeMetre, PROXIMITY_LOAD_ANGULAR_RATIO, aExpand, aCollapse, bLines, bPoseReady, rState.m_mapExtent);
+         TraverseNode (pSomRoot, rootFrame, tmNow, dSpread, pEngine, aSphereBuild, aTrail_Build, aGuide_Build, aLightBuild, aBoxBuild, aPanelBuild, aMeshBuild, aRingBuild, aBoundBuild, dMaxReach, vEyeMetre, PROXIMITY_LOAD_ANGULAR_RATIO, aExpand, aCollapse, bLines, bPoseReady, rState.m_mapExtent);
       }
 
       // Collapse/Expand drain after EndFrame. Collapsed meshes are omitted from
@@ -2798,7 +2864,58 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
             Surface_Cache.aGuide.clear ();
       }
 
-      // Forget the trails and surfaces whose nodes were not traversed this frame.
+      // A ring is drawn once its outer diameter passes SPHERE_MIN_PX, as a
+      // lit, double-sided, alpha-blended mesh: the unit annulus scaled to its
+      // outer radius in its node's frame. It joins the glTF draws and is made
+      // submit-relative with them.
+      for (const RING_BUILD& Ring_Build : aRingBuild)
+      {
+         VIEWPORT::COMPOSITOR_STATE::RING_CACHE& Ring_Cache = rState.m_mapRing[Ring_Build.qwKey];
+         Ring_Cache.nFrame = rState.m_nFrame;
+
+         RMAP::MAP::MAP_OBJECT::VEC3 vCenter = { Ring_Build.mWorld.d[12], Ring_Build.mWorld.d[13], Ring_Build.mWorld.d[14] };
+         double dScale = Mat4_Scale (Ring_Build.mWorld);
+
+         if (Sphere_Pixels (Ring_Build.dOuter * dScale, Vec3_Distance (vCenter, vEye), dPixelPerRad) >= SPHERE_MIN_PX)
+         {
+            // New geometry goes into fresh buffers, so the renderer, which keys
+            // geometry by its vertex pointers, never mistakes it for the old.
+            float fInner = static_cast<float> (Ring_Build.dInner / Ring_Build.dOuter);
+            if (Ring_Cache.Geometry.aIndices.empty ()  ||  Ring_Cache.fInner != fInner)
+            {
+               UV_SPHERE Geometry;
+               GenerateUnitRing (Geometry, fInner, RING_SLICES);
+               std::swap (Ring_Cache.Geometry, Geometry);
+               Ring_Cache.fInner = fInner;
+            }
+
+            MESH_DATA& Mesh_Data = Ring_Cache.Mesh_Data;
+            Mesh_Data.pfPosition      = Ring_Cache.Geometry.aPositions.data ();
+            Mesh_Data.pfNormal        = Ring_Cache.Geometry.aNormals.data ();
+            Mesh_Data.pfTexCoord      = Ring_Cache.Geometry.aTexCoords.data ();
+            Mesh_Data.puIndex         = Ring_Cache.Geometry.aIndices.data ();
+            Mesh_Data.uCount_Vertex   = static_cast<uint32_t> (Ring_Cache.Geometry.aPositions.size () / 3);
+            Mesh_Data.uCount_Index    = static_cast<uint32_t> (Ring_Cache.Geometry.aIndices.size ());
+            Mesh_Data.fMetallic       = 0.0f;
+            Mesh_Data.fRoughness      = 1.0f;
+            Mesh_Data.pbTexturePixels = Ring_Build.pTex;
+            Mesh_Data.dimTexture      = Ring_Build.dimTexture;
+            Mesh_Data.eTextureWrapS   = DEP::GLTF_TEXTURE::kCLAMP;
+            Mesh_Data.eTextureWrapT   = DEP::GLTF_TEXTURE::kCLAMP;
+            Mesh_Data.bDoubleSided    = true;
+            Mesh_Data.eAlpha          = DEP::GLTF_MATERIAL::kBLEND;
+
+            MESH_BUILD mb;
+            mb.mWorld          = Mat4_Multiply (Ring_Build.mWorld, Mat4_FromTRS ({ 0.0, 0.0, 0.0 }, { 0.0, 0.0, 0.0, 1.0 }, { Ring_Build.dOuter, Ring_Build.dOuter, Ring_Build.dOuter }));
+            mb.pSrc            = &Mesh_Data;
+            mb.pInstanceOwner  = Ring_Build.pInstanceOwner;
+            mb.nDrawIx         = 0;
+            aMeshBuild.push_back (mb);
+         }
+      }
+
+      // Forget the trails, surfaces and rings whose nodes were not traversed
+      // this frame.
       for (auto it = rState.m_mapTrail.begin (); it != rState.m_mapTrail.end ();)
       {
          if (it->second.nFrame != rState.m_nFrame)
@@ -2811,6 +2928,14 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       {
          if (it->second.nFrame != rState.m_nFrame)
             it = rState.m_mapSurface.erase (it);
+         else
+            ++it;
+      }
+
+      for (auto it = rState.m_mapRing.begin (); it != rState.m_mapRing.end ();)
+      {
+         if (it->second.nFrame != rState.m_nFrame)
+            it = rState.m_mapRing.erase (it);
          else
             ++it;
       }

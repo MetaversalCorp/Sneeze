@@ -74,9 +74,9 @@ it. That state lives on the viewport in `VIEWPORT::COMPOSITOR_STATE` (reached vi
 `VIEWPORT::CompositorState()`): the last frame's scene reach (`m_dReach`, for
 a preview re-frame), the learned node extents (metres, keyed by composed
 OBJECTIX), the one-shot camera-placement latch (`m_bFramed`), the last `SCENE*`
-seen, a frame counter, and the trail and surface caches (see "Orbit trails" and
-"Orientation guides" below; an entry is dropped the first frame its node is not
-traversed). A recreated job therefore leaves the camera where the user left it.
+seen, a frame counter, and the trail, surface and ring caches (see "Orbit
+trails", "Orientation guides" and "Rings" below; an entry is dropped the first
+frame its node is not traversed). A recreated job therefore leaves the camera where the user left it.
 When the viewport's `SCENE*` changes, all of it resets, so a heavy fabric's
 extents cannot leak into the next load. `Scene_Invalidate` (which fires every
 time a branch streams in) only rebuilds the renderer scene; it keeps the learned
@@ -190,6 +190,15 @@ child positions it measures, and the orbit-trail build to every trail point, so
 a trail always passes through its body. The position math itself stays in the map object; the
 compositor only scales the result.
 
+**Counterweight.** A system's orbital elements are primary-centric, so its
+origin is moved to its barycentre: `Node_Counterweight` asks the parent system's
+object for its shift (`MAP_OBJECT_CELESTIAL::Counterweight`, reaching the
+children through the node), and `Node_LocalTRS` adds it to every child's
+position after spread. `Node_ExtentMeasured` adds it to the positions it
+measures, and the orbit-trail build carries it in each trail's parent frame, so
+the Sun sits off its system's origin and Earth off its planet system's, by
+their true barycentric offsets.
+
 **Universal TRS.** Every node — from the synthetic `ROOT` down to the
 bottom-most `PHYSICAL` node, celestial bodies included, with no exceptions —
 composes a full Translation·Rotation·Scale transform and inherits its parent's
@@ -235,7 +244,7 @@ re-arms it; a `Scene_Invalidate` does not.
 above the nearest surface among the same candidates as the camera root, or
 above the bounding sphere of any celestial node whose children the walk did
 not visit (not yet streamed in, or collapsing; gathered as `BOUND_BUILD`, and
-skipped while the eye is inside one), never more than its height above the
+skipped while the eye is inside one; a ring is never one), never more than its height above the
 root's surface, into `VIEW::m_dAltitude`. That sets the next frame's key
 travel speed and wheel step (Viewport.md "VIEW"). Approaching any body slows
 the eye whatever it is anchored to, and before the body has loaded: a small
@@ -355,9 +364,10 @@ than `TRAIL_SPLIT_RATIO = 0.25` of its distance from the eye is halved (up to
 otherwise a segment passing close to the eye would carry its far ends' radius
 and draw as a wedge, and its chord would stray from the orbit.
 
-Traversal only gathers a `TRAIL_BUILD` per orbiting system (the parent frame,
-the system's position, its spread factor, its bound over its parent system's
-bound, and the parent's bound as drawn). `Trails_Build` at the flatten seam
+Traversal only gathers a `TRAIL_BUILD` per orbiting system (the parent frame
+with the parent's counterweight, the orbit plane at the frame's tick from
+`OrbitOrientation`, the system's position, its spread factor, its bound over
+its parent system's bound, and the parent's bound as drawn). `Trails_Build` at the flatten seam
 then decides, per trail:
 
 - **Strength** (`Trail_Fade`, 0 to 1). It depends only on the camera and on
@@ -397,6 +407,16 @@ is drawn at least `STAR_MIN_PX = 2` pixels across, so it shrinks with distance
 down to a small dot and holds there, with no switch. Only the drawn size changes; the light's
 reference distance and the camera anchor use the true radius. The compositor
 submits no star field (`SubmitStarfield` is unused).
+
+**Rings.** A debris body sitting directly on a planet or moon body is a ring
+(`MAP_OBJECT_CELESTIAL::Ring` gives its inner and outer radii). Once its own
+texture (a radial strip) has arrived, traversal gathers a `RING_BUILD` (the
+ring node's world frame, whose XY plane is the body's equator, the radii and the
+texture). At the flatten seam a ring at least `SPHERE_MIN_PX` across becomes a
+mesh: the ring cache holds a unit annulus (`GenerateUnitRing`, `RING_SLICES =
+512`, rebuilt only when the inner/outer ratio changes), scaled to the outer
+radius in the node's frame, lit, double-sided, alpha-blended, with the texture
+clamped. It joins the model draws (`MESH_BUILD`) and is submitted with them.
 
 **Orientation guides.** When `ENGINE::CONFIG::bLines` is set (read once per
 frame), every celestial surface also emits curves showing its body frame: the

@@ -36,6 +36,12 @@ void GenerateUVSphere (UV_SPHERE& sphere, float dRadius, int nStacks, int nSlice
 // oriented box (dimensions and pivot are baked into that transform).
 void GenerateUnitBox (UV_SPHERE& box);
 
+// Flat annulus in the XY plane, centred on the origin, outer radius 1 and inner
+// radius fInner, with +Z normals. u runs 0 at the inner edge to 1 at the outer
+// edge, so a radial texture strip maps across the band. Callers scale it to
+// the outer radius through the world transform.
+void GenerateUnitRing (UV_SPHERE& ring, float fInner, int nSlices);
+
 namespace SNEEZE
 {
    // qwKey is the sphere's identity across frames (the emitting node), so the
@@ -395,6 +401,18 @@ namespace SNEEZE
          double                            dEye                  = 0.0;      // camera distance to the centre, metres
       };
 
+      // One ring: its unit geometry (see GenerateUnitRing), rebuilt only when
+      // the inner/outer ratio changes, and the mesh it is submitted as. The
+      // ring's size and frame ride in the submitted transform, so nothing here
+      // depends on the camera or the frame.
+      struct RING_CACHE
+      {
+         uint64_t                          nFrame                = 0;        // last frame the ring's node was traversed
+         float                             fInner                = 0.0f;     // inner radius over outer radius
+         UV_SPHERE                         Geometry;
+         MESH_DATA                         Mesh_Data;
+      };
+
       double                               m_dReach              = 0.0;      // scene reach last frame, metres
       bool                                 m_bFramed             = false;    // camera placed once for this scene
 
@@ -416,6 +434,7 @@ namespace SNEEZE
       std::unordered_map<uint64_t, double>        m_mapExtent;
       std::unordered_map<uint64_t, TRAIL_CACHE>   m_mapTrail;
       std::unordered_map<uint64_t, SURFACE_CACHE> m_mapSurface;
+      std::unordered_map<uint64_t, RING_CACHE>    m_mapRing;
    };
 }
 

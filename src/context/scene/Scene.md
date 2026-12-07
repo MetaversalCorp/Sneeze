@@ -387,15 +387,42 @@ Every derived constructor takes an `OBJECT_HEAD` and forwards it to the base.
 
 ### MAP_OBJECT_CELESTIAL
 
-Contains orbital mechanics data via the `ORBIT_POSITION` struct (defined in
-`Map_Object.h`). File-local static functions `SolveKepler`, `QuatMultiply`, and
-`RotateByQuat` in `Map_Object.cpp` compute orbital positions from `m_Orbit` and
-`m_Transform`. The compositor calls `PositionAtTick()` for animation.
+A celestial object computes its own transform at a tick (`Position` / `Rotation`,
+ticks of 1/64 s of TT since J2000.0), following the exported data's contract.
+As a local transform (world = parent * local):
 
-The celestial type is stored in `m_Type.bType`, valued from the
-`MAP_OBJECT_TYPE_TYPE_CELESTIAL_*` enum (NONE, UNIVERSE, ... STARSYSTEM=9,
-STAR=10, PLANETSYSTEM=11, PLANET=12, MOON=13, DEBRIS=14, SURFACE=17, etc.). The
-compositor and `Rotation()` branch on this value.
+| Kind | Types | Position | Rotation |
+|---|---|---|---|
+| System | `PLANETSYSTEM`, `MOONSYSTEM`, `DEBRISSYSTEM`, `SATELLITESYSTEM` | its orbit at the tick, `O (t) * ellipse`; `Transform.Position` as a plain offset when `tmPeriod` is 0 | identity: the orbit's turning is not passed to the children |
+| Body | `STAR`, `PLANET`, `MOON`, `DEBRIS` | none (the body sits at its system's origin) | `P (w, t) * Q0`: `Transform.Rotation` turned about the rate vector `w` in `Transform.Position` |
+| Surface | `SURFACE` | none | the spin, `2 pi frac ((tmOrigin + t) / tmPeriod)` about +Z (negative period = retrograde) |
+| Anything else | up to `STARSYSTEM`, `SATELLITE`, `TRANSPORT` | `Transform.Position`, or an orbit in the `Transform.Rotation` plane when `dA` and `tmPeriod` are set | `Transform.Rotation` |
+
+`OrbitOrientation (t)` is the orbit plane `O (t) = F * Rz (node) * Rx (inc) *
+Rz (arg)`: F turns +Z onto the node axis (`fBrightness`, `fReflectivity`, or +Z
+when both are 0), the three angles start at the Z-X-Z split of `conj (F) * Q0`
+and advance by a system's element rates (`Transform.Position`, rad/tick).
+`PositionAtTick` solves Kepler's equation in whole ticks, so the phase stays
+exact at any date. `OrbitTrailPoint (E, qOrbit)` gives a trail point at
+eccentric anomaly E. `HasOrbit` is true for a non-body, non-surface with `dA`
+and `tmPeriod` set.
+
+`Counterweight (t, nChild, fnChild, vShift)` puts a system's origin at its
+barycentre (star systems and the four system types; `IsCounterweight`): orbital
+elements are primary-centric, so every child is shifted by `-sum (m_i r_i) / M`
+over the massive child systems (unspread positions), with M the system's own
+`fMass` or else its children's sum. The compositor reaches the children through
+`fnChild`; the result is cached per (tick, child count) under a mutex.
+
+`Ring (bType_Parent, dInner, dOuter)` is true for a `DEBRIS` body sitting
+directly on a `PLANET` or `MOON` body: a flat annulus in that body's equatorial
+plane from `Orbit.dB` (inner) to `Orbit.dA` (outer), in metres, textured by its
+own resource, a radial strip with u = 0 at the inner edge.
+
+The celestial type is `m_POD.Type.bType`, valued from
+`MAP_OBJECT_CELESTIAL::eTYPE` (STARSYSTEM 9, STAR 10, PLANETSYSTEM 11, PLANET 12,
+MOONSYSTEM 13, MOON 14, DEBRISSYSTEM 15, DEBRIS 16, SATELLITESYSTEM 17,
+SATELLITE 18, TRANSPORT 19, SURFACE 20).
 
 ### MAP_OBJECT_LIGHT
 

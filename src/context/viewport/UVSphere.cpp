@@ -141,3 +141,53 @@ void GenerateUnitBox (UV_SPHERE& box)
    }
 }
 
+void GenerateUnitRing (UV_SPHERE& ring, float fInner, int nSlices)
+{
+   ring.aPositions.clear ();
+   ring.aNormals.clear ();
+   ring.aTexCoords.clear ();
+   ring.aIndices.clear ();
+
+   // One inner and one outer vertex per slice edge. The seam repeats the first
+   // edge so u never wraps.
+   for (int nSlice = 0; nSlice <= nSlices; nSlice++)
+   {
+      float fTheta = static_cast<float> (TWO_PI * nSlice / nSlices);
+      float fCos   = std::cos (fTheta);
+      float fSin   = std::sin (fTheta);
+
+      ring.aPositions.push_back (fInner * fCos);
+      ring.aPositions.push_back (fInner * fSin);
+      ring.aPositions.push_back (0.0f);
+      ring.aPositions.push_back (fCos);
+      ring.aPositions.push_back (fSin);
+      ring.aPositions.push_back (0.0f);
+
+      for (int nEdge = 0; nEdge < 2; nEdge++)
+      {
+         ring.aNormals.push_back (0.0f);
+         ring.aNormals.push_back (0.0f);
+         ring.aNormals.push_back (1.0f);
+      }
+
+      ring.aTexCoords.push_back (0.0f);
+      ring.aTexCoords.push_back (0.5f);
+      ring.aTexCoords.push_back (1.0f);
+      ring.aTexCoords.push_back (0.5f);
+   }
+
+   // Counter-clockwise seen from +Z.
+   for (int nSlice = 0; nSlice < nSlices; nSlice++)
+   {
+      uint32_t nInner = static_cast<uint32_t> (nSlice * 2);
+
+      ring.aIndices.push_back (nInner);
+      ring.aIndices.push_back (nInner + 1);
+      ring.aIndices.push_back (nInner + 3);
+
+      ring.aIndices.push_back (nInner);
+      ring.aIndices.push_back (nInner + 3);
+      ring.aIndices.push_back (nInner + 2);
+   }
+}
+
