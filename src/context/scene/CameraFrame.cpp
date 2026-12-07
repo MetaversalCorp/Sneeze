@@ -18,8 +18,6 @@
 
 #include <nlohmann/json.hpp>
 
-#include <algorithm>
-#include <cmath>
 #include <cstdlib>
 #include <string>
 
@@ -55,16 +53,6 @@ namespace
       return sOut;
    }
 
-   bool IsFalseWord (const std::string& sLower)
-   {
-      return sLower == "false"  ||  sLower == "off"  ||  sLower == "no";
-   }
-
-   bool IsTrueWord (const std::string& sLower)
-   {
-      return sLower == "true"  ||  sLower == "on"  ||  sLower == "yes"  ||  sLower == "auto";
-   }
-
    // nCount numbers separated by commas. The last number consumes the rest of
    // the string, so a trailing comma or an extra field fails.
    bool ParseDoubles (const std::string& sIn, double* aOut, int nCount)
@@ -98,75 +86,6 @@ namespace
       }
 
       return bOk;
-   }
-
-   void ApplyBounds (CAMERA_FRAME& Frame, const nlohmann::json& jValue)
-   {
-      if (jValue.is_boolean ())
-         Frame.bBounds = jValue.get<bool> ();
-      else if (jValue.is_number ())
-         Frame.bBounds = (jValue.get<double> () != 0.0);
-      else if (jValue.is_string ())
-      {
-         std::string sLower = Lower (Trim (jValue.get<std::string> ()));
-
-         if (IsFalseWord (sLower)  ||  sLower == "0")
-            Frame.bBounds = false;
-         else if (IsTrueWord (sLower)  ||  sLower == "1")
-            Frame.bBounds = true;
-      }
-   }
-
-   void ApplyScale (CAMERA_FRAME& Frame, const nlohmann::json& jValue)
-   {
-      if (jValue.is_boolean ())
-      {
-         Frame.bScale    = jValue.get<bool> ();
-         Frame.bScaleSet = false;
-
-         if (!Frame.bScale)
-            Frame.dScale = 1.0;
-      }
-      else if (jValue.is_number ())
-      {
-         double dValue = jValue.get<double> ();
-
-         if (dValue > 0.0)
-         {
-            Frame.bScale    = false;
-            Frame.bScaleSet = true;
-            Frame.dScale    = dValue;
-         }
-         else
-         {
-            Frame.bScale    = false;
-            Frame.bScaleSet = false;
-            Frame.dScale    = 1.0;
-         }
-      }
-      else if (jValue.is_string ())
-      {
-         std::string sLower = Lower (Trim (jValue.get<std::string> ()));
-         double      aValue[1];
-
-         if (IsFalseWord (sLower)  ||  sLower == "0")
-         {
-            Frame.bScale    = false;
-            Frame.bScaleSet = false;
-            Frame.dScale    = 1.0;
-         }
-         else if (IsTrueWord (sLower))
-         {
-            Frame.bScale    = true;
-            Frame.bScaleSet = false;
-         }
-         else if (ParseDoubles (sLower, aValue, 1)  &&  aValue[0] > 0.0)
-         {
-            Frame.bScale    = false;
-            Frame.bScaleSet = true;
-            Frame.dScale    = aValue[0];
-         }
-      }
    }
 
    void ApplyVector (CAMERA_FRAME& Frame, const nlohmann::json& jValue, int nCount, bool bPosition)
@@ -210,11 +129,7 @@ namespace
    {
       std::string sName = Lower (Trim (sNameIn));
 
-      if (sName == "bounds"  ||  sName == "bbounds")
-         ApplyBounds (Frame, jValue);
-      else if (sName == "scale"  ||  sName == "dscale")
-         ApplyScale (Frame, jValue);
-      else if (sName == "position")
+      if (sName == "position")
          ApplyVector (Frame, jValue, 3, true);
       else if (sName == "rotation")
          ApplyVector (Frame, jValue, 4, false);
@@ -271,49 +186,6 @@ namespace
 
       return pFound;
    }
-
-   // Identity-forward is +X (Z-up). The orbit stores the eye as a distance and
-   // two angles around a target, so the absolute pose is converted back into
-   // that form. The direction inversion (look = -orbit offset) matches the
-   // orbit used by the compositor and is left as it was.
-   void Seed (VIEWPORT* pViewport, const VIEWPORT::CAMERA& CameraPose, double dRenderScale)
-   {
-      VIEWPORT::VIEW& View = pViewport->View ();
-
-      RMAP::MAP::MAP_OBJECT::VEC3 vEye = { CameraPose.aPosition[0] * dRenderScale, CameraPose.aPosition[1] * dRenderScale, CameraPose.aPosition[2] * dRenderScale };
-      RMAP::MAP::MAP_OBJECT::QUAT qPose = { CameraPose.aRotation[0], CameraPose.aRotation[1], CameraPose.aRotation[2], CameraPose.aRotation[3] };
-      RMAP::MAP::MAP_OBJECT::VEC3 vT;
-
-      vT.dX = 2.0 * (qPose.dY * 0.0 - qPose.dZ * 0.0);
-      vT.dY = 2.0 * (qPose.dZ * 1.0 - qPose.dX * 0.0);
-      vT.dZ = 2.0 * (qPose.dX * 0.0 - qPose.dY * 1.0);
-
-      RMAP::MAP::MAP_OBJECT::VEC3 vDir;
-
-      vDir.dX = 1.0 + qPose.dW * vT.dX + (qPose.dY * vT.dZ - qPose.dZ * vT.dY);
-      vDir.dY = 0.0 + qPose.dW * vT.dY + (qPose.dZ * vT.dX - qPose.dX * vT.dZ);
-      vDir.dZ = 0.0 + qPose.dW * vT.dZ + (qPose.dX * vT.dY - qPose.dY * vT.dX);
-
-      double dLen = vDir.Length ();
-
-      if (dLen > 1e-9)
-      {
-         vDir.dX /= dLen;
-         vDir.dY /= dLen;
-         vDir.dZ /= dLen;
-      }
-
-      double dDistance = vEye.Length ();
-
-      if (dDistance < 1e-6)
-         dDistance = 10.0;
-
-      View.m_vTarget   = vEye + vDir * dDistance;
-      View.m_dDistance = static_cast<float> (dDistance);
-      View.m_dPhi      = static_cast<float> (std::asin (std::max (-1.0, std::min (1.0, -vDir.dZ))));
-      View.m_dTheta    = static_cast<float> (std::atan2 (-vDir.dY, -vDir.dX));
-   }
-
 }
 
 void SNEEZE::CameraFrame_Read (CAMERA_FRAME& Frame, const std::string& sPayload, const std::string& sUrl)
@@ -370,45 +242,5 @@ void SNEEZE::CameraFrame_Bind (const CAMERA_FRAME& Frame, VIEWPORT* pViewport)
       }
 
       pViewport->Camera (Camera);
-   }
-}
-
-double SNEEZE::CameraFrame_Scale (const CAMERA_FRAME& Frame, double dMaxReach, double dTargetExtent, double dMinReach)
-{
-   double dScale = 1.0;
-
-   if (Frame.bScaleSet)
-      dScale = Frame.dScale;
-   else if (Frame.bScale  &&  dMaxReach > dMinReach)
-      dScale = dTargetExtent / dMaxReach;
-
-   return dScale;
-}
-
-void SNEEZE::CameraFrame_Pose (const CAMERA_FRAME& Frame, VIEWPORT* pViewport, double dRenderScale, double dMaxReach, double dMinReach, bool& bHeld)
-{
-   if (pViewport)
-   {
-      bool bReady = Frame.bScaleSet  ||  !Frame.bScale  ||  dMaxReach > dMinReach;
-
-      if (Frame.bBounds)
-      {
-         VIEWPORT::CAMERA CameraPose;
-
-         bHeld = false;
-
-         if (bReady  &&  pViewport->Camera_Active (CameraPose))
-            Seed (pViewport, CameraPose, dRenderScale);
-      }
-      else if (!bHeld)
-      {
-         VIEWPORT::CAMERA CameraPose;
-
-         if (bReady  &&  pViewport->Camera_Active (CameraPose))
-         {
-            Seed (pViewport, CameraPose, dRenderScale);
-            bHeld = true;
-         }
-      }
    }
 }

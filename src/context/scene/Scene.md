@@ -122,11 +122,22 @@ reads an optional `"Primary"` block from the MSF payload:
   `Rotation` rotates the identity forward (+X) to give the direction the light
   travels (absent a rotation it defaults to +X). These are scene properties, not
   nodes, so a local object cannot alter global illumination. When neither is
-  authored the scene defaults the ambient to full-intensity white.
+  authored the scene defaults the ambient to full-intensity white
+  (`SCENE_DEFAULT_AMBIENT = 1.0`, the top of the viewport's ambient scale); an
+  authored ambient without `fBrightness` gets the same default, and an authored
+  directional without one gets `SCENE_DEFAULT_BRIGHTNESS = 0.5`.
+- `Primary.Celestial.fSpread`, `Primary.Celestial.fTimeScale` (floats, default
+  1) and `Primary.Celestial.fTrailLength` (float, default 1/3) seed the tab's
+  celestial spread, time scale and orbit-trail length.
+
+After reading the block, `Primary_Apply` seeds the tab's viewport with the
+resolved ambient intensity, the spread, the time scale and the trail length, and restarts its
+simulation clock at the wall clock (`Viewport.md` "Presentation values"), so
+every load starts from the fabric's values whatever the sliders were left at.
 
 All keys are optional; a fabric with no `"Primary"` block keeps the default
-camera, the black backdrop, and the default white ambient. Non-primary (attached
-child) fabrics never touch presentation.
+camera, the black backdrop, the default white ambient, and a spread and time
+scale of 1. Non-primary (attached child) fabrics never touch presentation.
 
 ### Object Identity — OBJECTIX
 
@@ -445,8 +456,8 @@ every field. JSON `Properties` on a panel writes these keys (numbers, not string
 |-------|---------|
 | `nWidth`, `nHeight` | Raster size in CSS pixels. `0` on an axis follows the quad aspect. Both `0` uses a reference height of 512 and a width of `512 * aspect`. One axis set: the other follows aspect. Both set is exact, and the image stretches when that aspect differs from the quad. Each axis is capped at 4096, and `bDensity` is lowered until the raster (CSS size times density) also fits in 4096 on each axis. |
 | `bDensity` | `0` or `1` is 1x. `2`..`4` multiplies the raster and sets RmlUi's dp ratio. CSS `dp` keeps its layout and gains texels. CSS `px` is one texture pixel, so a `px` document does not get larger type from density; raise `nHeight` and the font size together, or author fonts in `dp`. |
-| `bScale` | `0` (default) is FOV size: height is `0.26 * TARGET_EXTENT` render units, width follows `Bound.Max.x / Bound.Max.y`. `Transform.Scale` is ignored. `1` is node size: metres are `Bound.Max.xy` times the accumulated world-matrix column lengths (this node's scale composed with its ancestors) times `dRenderScale`. `Bound` stays the intrinsic size; scale multiplies it. Scale defaults to 1, so `bScale: 1` makes the panel `Bound` metres. Both modes need `Bound.Max.x` and `Bound.Max.y` > 0. |
-| `bBillboard` | `0` (default) looks at the eye with world up `(0,0,1)`. `1` looks at the eye and rolls so panel up matches the camera's screen up (the view-plane up, not world up). A look direction parallel to that up hint falls back to world up. `2` turns billboarding off and honors the node's world rotation. Position is always the world translation times `dRenderScale`. |
+| `bScale` | `0` (default) is FOV size: height is `0.26` times this frame's scene reach in metres, width follows `Bound.Max.x / Bound.Max.y`. `Transform.Scale` is ignored. `1` is node size: metres are `Bound.Max.xy` times the accumulated world-matrix column lengths (this node's scale composed with its ancestors). `Bound` stays the intrinsic size; scale multiplies it. Scale defaults to 1, so `bScale: 1` makes the panel `Bound` metres. Both modes need `Bound.Max.x` and `Bound.Max.y` > 0. The quad is then placed submit-relative with the rest of the scene. |
+| `bBillboard` | `0` (default) looks at the eye with world up `(0,0,1)`. `1` looks at the eye and rolls so panel up matches the camera's screen up (the view-plane up, not world up). A look direction parallel to that up hint falls back to world up. `2` turns billboarding off and honors the node's world rotation. Position is the world translation in metres. |
 | `bFilter` | `0` (default) samples linearly across a mip chain, so a panel drawn smaller than its raster reads from a lower mip (steady glyphs while moving and at a distance). `1` is nearest, with no mips (texel-exact, blocky when enlarged, aliased when small). `2` samples linearly from the full-size level only (crisp at about one texel per screen pixel, swims when small); it uses Halogen's `mipmap` sampler extension, and other devices keep mipmaps. Other values are treated as `0`. A change on a live node rebuilds the panel's renderer entry. |
 
 The unit quad is `[-0.5, 0.5]` in XY with `+Z` as the normal, so the X column length is the full width. Panels do not contribute to `dMaxReach` (see `Control.md`).

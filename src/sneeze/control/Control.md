@@ -71,13 +71,17 @@ kSTATE_PRESENT -> kSTATE_DESTROY. `Cancel()` blocks until the compositor
 thread completes destruction on agent 0. The job holds no per-scene state,
 because a viewport `Deactivate`/`Activate` (a tab switch) destroys and recreates
 it. That state lives on the viewport in `VIEWPORT::COMPOSITOR_STATE` (reached via
-`VIEWPORT::CompositorState()`): the previous frame's render scale, the learned
-node extents (metres, keyed by composed OBJECTIX), the camera-held latch, and
-the last `SCENE*` seen. When the viewport's `SCENE*` changes, all of it resets,
-so a heavy fabric's extents cannot leak into the next load. `Scene_Invalidate`
-(which fires every time a branch streams in) only rebuilds the renderer scene and
-re-arms the camera-held latch; it keeps the learned extents, which the proximity
-hysteresis depends on.
+`VIEWPORT::CompositorState()`): the last frame's scene reach (`m_dReach`, for
+a preview re-frame), the learned node extents (metres, keyed by composed
+OBJECTIX), the one-shot camera-placement latch (`m_bFramed`), the last `SCENE*`
+seen, a frame counter, and the trail and surface caches (see "Orbit trails" and
+"Orientation guides" below; an entry is dropped the first frame its node is not
+traversed). A recreated job therefore leaves the camera where the user left it.
+When the viewport's `SCENE*` changes, all of it resets, so a heavy fabric's
+extents cannot leak into the next load. `Scene_Invalidate` (which fires every
+time a branch streams in) only rebuilds the renderer scene; it keeps the learned
+extents, which the proximity hysteresis depends on, the camera's root and the
+placement latch.
 
 ## Pool Configuration
 
@@ -148,18 +152,43 @@ JOB_COMPOSITOR and dispatches by state:
   runs `Diagnostics()`
 - **Execute_Destroy** (agent 0 only) — calls `Viewport::Renderer_Shutdown()`
 
-### Rendering pipeline / scaling (Compositor.cpp)
+### Rendering pipeline (Compositor.cpp)
 
 `Execute_Render` walks the scene graph (`TraverseNode`, recursive) to build
-metre-space draw lists, then flattens them to render space in a single seam.
+metre-space draw lists, then narrows them to the renderer's float structures in a
+single flatten seam. **Everything renders 1:1 in real world metres -- there is no
+render scale.** Every position is submitted relative to the eye, so near-camera
+coordinates stay small; positions are world coordinates, so at astronomical
+distances from the world origin the double-precision world position itself
+coarsens (about 2,000 km at 1e22 m).
 
-**Simulation clock.** Each frame starts by setting `VIEWPORT::m_tmNow` from the
-system wall clock, in the engine's tick (1/64 s since 1601-01-01 UTC). Every
-orbit, spin and trail in the frame is evaluated at that one time.
+**Simulation clock.** Each frame starts by setting `VIEWPORT::m_tmNow` from
+`VIEWPORT::Time()`, the tab's simulation clock in ticks of 1/64 s of TT since
+J2000.0, the timeline the celestial data is stated on. That clock restarts at the wall clock on every primary-fabric
+load and runs at the tab's time scale (`VIEWPORT::TimeScale`, simulated seconds
+per real second; 0 freezes it, negative runs it backward). Every orbit, spin and
+trail in the frame is evaluated at that one time.
 
-**Camera pose.** `CameraFrame_Pose` (the fabric pose -> orbit seed) runs only
-once `VIEWPORT::IsPrimaryResolved()` is true, so no pose is seeded before the
-primary fabric's presentation block and its camera overrides are all applied.
+**Celestial spread.** The tab's spread (`VIEWPORT::Spread`, in
+[`SPREAD_MIN`, `SPREAD_MAX`] = [0.1, 1.0]) pulls celestial systems toward their
+parents. `Spread_Factor` turns it into a multiplier on the position a celestial
+node's own `Position()` returns, chosen by the node's type and the celestial type
+of the system it sits directly under:
+
+| Node | Directly under | Factor |
+|---|---|---|
+| `STARSYSTEM` and every larger type | anything | spread squared |
+| `PLANETSYSTEM`, `MOONSYSTEM`, `DEBRISSYSTEM`, `SATELLITESYSTEM` | `STARSYSTEM` | spread |
+| `MOONSYSTEM` | `PLANETSYSTEM` | square root of the spread |
+| anything else (rings and satellites hugging a planet, every other class) | | 1 |
+
+So a comet or asteroid (a debris system under the star system) spreads with the
+planets, while a planet's rings and satellites do not. The factor is applied in
+`Node_LocalTRS`, which reads the parent's type off the parent node, so the walk
+and every other frame transform agree. `Node_ExtentMeasured` applies it to the
+child positions it measures, and the orbit-trail build to every trail point, so
+a trail always passes through its body. The position math itself stays in the map object; the
+compositor only scales the result.
 
 **Universal TRS.** Every node — from the synthetic `ROOT` down to the
 bottom-most `PHYSICAL` node, celestial bodies included, with no exceptions —
@@ -177,21 +206,61 @@ accumulated in metres, and `dMaxReach` tracks the scene's extent as a
 root-anchored bounding sphere radius (`|world_pos| + body_radius` per node, so a
 single-body scene still gets a sane reach).
 
-**Per-scene render scale.** After traversal, `dRenderScale = TARGET_EXTENT /
-dMaxReach` (`TARGET_EXTENT = 5.0`; falls back to `1.0` below `MIN_REACH`). It is
-computed once per build and multiplied into every sphere centre, curve point,
-light position, and mesh transform at the flatten seam. This is the interim
-fixed-precision solution: each scene picks one uniform factor so its whole extent
-fits the render volume and the default camera frames it. (A superior technique is
-patented and planned but not implemented; the global factor is the deliberate
-stopgap.)
+**Scene reach -> clip planes (no render scale).** After traversal, `dMaxReach`
+(the root-anchored bounding-sphere radius of what the walk drew this frame) is
+the scene reach. It grows and shrinks as children stream in and out, and the
+clip planes follow it. Filament's depth is infinite-far reverse-Z whatever the
+far plane says, so near is a small fixed `REVERSE_Z_NEAR_M = 0.05` and far only
+bounds culling and the shadow cascades: the camera's reach across the scene (eye
+distance from the world origin plus the reach) x 1.2, floored at
+`FAR_PLANE_MIN = 1000`, both real metres. Geometry is never scaled. The camera
+and every position are submitted relative to the submit origin
+(`Submit_Relative`: each position minus the origin, computed in double, then
+narrowed to float). `Submit_Origin` keeps the origin still while the eye moves,
+so geometry that did not move submits identical floats and the renderer
+re-uploads nothing; once the eye is more than `SUBMIT_ORIGIN_SNAP` (100) times its
+altitude (`VIEW::m_dAltitude`, floored at `SUBMIT_ORIGIN_MIN_M = 1` m) from the
+origin, the origin snaps to the eye. Float error near the camera therefore stays
+about 6e-6 of the altitude, far below a pixel on the nearest surface.
 
-**Clip planes.** Set in world metres, then scaled to render units. Filament's
-depth is infinite-far reverse-Z whatever the far plane says, so near is a small
-fixed `REVERSE_Z_NEAR_M = 0.05` (close approaches work at every scale) and far
-only bounds culling and the shadow cascades: the camera's reach across the scene
-(eye distance from the origin plus `dMaxReach`) x 1.2, floored at
-`FAR_PLANE_MIN = 1000`.
+**Camera placement.** Once `VIEWPORT::IsPrimaryResolved()` is true and the
+scene has real extent, the compositor places the camera once per scene: an
+authored pose (`Data.Camera` `Position`/`Rotation`, or the URL query; see
+`CameraFrame.h`) sets the eye and facing there, against the world origin with
+no root body, and the next frame re-roots it; with no pose it frames the whole
+scene. Roll is discarded. Afterwards the camera is the user's. A new `SCENE*`
+re-arms it; a `Scene_Invalidate` does not.
+
+**Travel speed.** After traversal, `View_Altitude` measures the eye's height
+above the nearest surface among the same candidates as the camera root, or
+above the bounding sphere of any celestial node whose children the walk did
+not visit (not yet streamed in, or collapsing; gathered as `BOUND_BUILD`, and
+skipped while the eye is inside one), never more than its height above the
+root's surface, into `VIEW::m_dAltitude`. That sets the next frame's key
+travel speed and wheel step (Viewport.md "VIEW"). Approaching any body slows
+the eye whatever it is anchored to, and before the body has loaded: a small
+body such as Mercury or Pluto streams in only when near, but its system's
+bounding sphere is there all along. A change of root leaves the speed alone.
+
+**Camera root.** The free-fly eye (see Viewport.md "VIEW") is held as an offset
+from its root body, the body it rides with. After each frame's traversal the
+root is moved to where it stands this frame, so the eye rides along while the
+body orbits, and `View_Root` chooses the body the camera should ride with next.
+Inside a body's bounding sphere (its atmosphere) that is the smallest body the
+eye is inside of, taken at once. Otherwise it is the star, planet or moon that
+looks largest from the eye (surface radius over centre distance). A challenger
+must look `ROOT_HANDOFF = 1.25` times larger than the current root to take
+over, so bodies of similar apparent size do not trade the eye back and forth.
+Inside a planet's system the planet keeps the eye until a moon outgrows it, so
+the camera is not handed from one orbiting moon to the next. The candidates are
+the frame's surface spheres (`SPHERE_BUILD::bRoot`, each naming its body in
+`pAnchor`), so only resident bodies can take the camera. A change of root
+re-expresses the offset against the new root, so the eye does not move. The
+compositor then feeds the view the root distance, atmosphere (bounding-sphere)
+radius, surface radius and terrestrial flag of the root, which govern the next
+frame's travel. The eye in world metres is the camera position every submitted
+position is made relative to; the facing comes straight from the view's look
+basis. The root key is a node address, so a new scene clears it.
 
 **Proximity-driven lazy loading (map-managed fabrics).** Deeper tiers of a
 map-managed scene stream in as the camera approaches, rather than all at once.
@@ -199,24 +268,29 @@ Detection is folded into the read-only `TraverseNode` walk. For each node it
 compares the node's size (its learned extent in metres) with its distance from
 the camera. A node is visible when the camera is inside it or its extent over
 distance exceeds the load ratio, and it unloads when the camera is outside it and
-the ratio drops under `PROXIMITY_UNLOAD_ANGULAR_RATIO = 0.01`. The gap between the
-two ratios is hysteresis. The load ratio is `PROXIMITY_LOAD_ANGULAR_RATIO = 0.15`,
-except for terrestrial tiles, which use `TERRESTRIAL_LOAD_ANGULAR_RATIO = 0.05` so
-county, town, and street tiers populate at a normal viewing distance. A **star**
-is always visible once resident and never unloads itself: its disk is its surface
-child, and its radius over any in-system distance sits far below the load ratio.
-Flying away still unloads it, because its parent system collapses. A visible
-map-managed node is recorded in `aExpand`; an unloading one with children is
-recorded in `aCollapse` and its subtree is skipped. Nodes the map service did not
-open (WASM-injected or static MSF) never stream in or out.
+the ratio drops under the unload ratio. The gap between the two ratios is
+hysteresis. The default ratios are `PROXIMITY_LOAD_ANGULAR_RATIO = 0.15` and
+`PROXIMITY_UNLOAD_ANGULAR_RATIO = 0.01`. Terrestrial tiles load at
+`TERRESTRIAL_LOAD_ANGULAR_RATIO = 0.05` so county, town, and street tiers
+populate at a normal viewing distance. A body (star, planet, moon, debris) uses
+`BODY_LOAD_ANGULAR_RATIO = 0.0009` / `BODY_UNLOAD_ANGULAR_RATIO = 0.0008`, and a
+planet, moon or debris system uses `BODY_SYSTEM_LOAD_ANGULAR_RATIO = 0.011` /
+`BODY_SYSTEM_UNLOAD_ANGULAR_RATIO = 0.01`, so a body appears and disappears at
+nearly the same distance. A **star** is always visible once resident and never
+unloads itself: its disk is its surface child, and its radius over any in-system
+distance sits far below the load ratio. Flying away still unloads it, because its
+parent system collapses. A visible map-managed node is recorded in `aExpand`; an
+unloading one with children is recorded in `aCollapse` and its subtree is
+skipped. Nodes the map service did not open (WASM-injected or static MSF) never
+stream in or out.
 
-The camera's metre position is `vEye` (render units) divided by the **previous**
-frame's render scale (this frame's scale isn't known until traversal finishes; the
-one-frame lag is harmless for a proximity gate, and the scale defaults to `1.0`
-before the first frame). Nothing is mutated during traversal. After
-`TraverseNode` returns, `Execute_Render` drains `aExpand` through
-`CONTAINER::Node_Expand(handle)` and `aCollapse` through
-`CONTAINER::Node_Collapse(handle)`. Map-managed containers forward to `MAPSVC`,
+The camera's metre position for the gate is the root's centre as of the
+**previous** frame plus the eye's offset from it (the root is moved to this
+frame's position only after traversal; the one-frame lag is harmless for a
+proximity gate). Nothing is mutated during traversal. After the frame is
+submitted, `Execute_Render` drains `aCollapse` through
+`CONTAINER::Node_Collapse(handle)` and then `aExpand` through
+`CONTAINER::Node_Expand(handle)`. Map-managed containers forward to `MAPSVC`,
 which streams one child level (`Node_Open`) when the node's RMAP model is ready
 or defers until it becomes ready; every other container no-ops. Collection is
 recomputed every frame and de-duplicated downstream (`bChildrenLoaded`), so no
@@ -226,12 +300,35 @@ safe against the current frame; a model that becomes ready later opens on the
 RMAP thread and shares the same pre-existing traversal/mutation hazard documented
 in `Scene.md` "Known Limitations" (no shared read-guard yet).
 
-**Body magnification.** Visual radii do not use the raw scaled metre radius (the
-Moon would be sub-pixel from afar). `MagnifyRadius` applies a power law:
-`BODY_MAG * (radius_render ^ BODY_EXP)`, currently `BODY_MAG = 1.25`,
-`BODY_EXP = 0.7`. `BODY_EXP < 1` compresses the huge range so small bodies grow
-faster than large ones (Earth vs. Jupiter stay visibly different without the Sun
-ballooning). `MIN_SPHERE_RADIUS = 0.0` (no clamp).
+**True scale.** Every body is drawn at its true radius and every orbit at its
+true size (the scaled metres), with no magnification or per-type boost. The
+viewport's spread slider (`Spread_Factor`) is the only thing that moves bodies
+off their true positions, and at its default of 1 it does nothing.
+
+**Surfaces draw from their own object.** A `SURFACE` is drawn as a sphere of its
+own radius (`Radius()`, its own bound), wrapped in its own texture, with its own
+colour as the untextured fallback. Its parent body contributes only what is the
+body's: its own bound, the top of its atmosphere (`SPHERE_BUILD::dBoundM`), and
+its type (a star's surface is emissive; a planet's or moon's is terrestrial and
+may carry the camera). Only the surface of a body (star, planet, moon, debris) is
+drawn as a sphere; a satellite or transport is not spherical and draws through
+its 3D model.
+
+**Pixel gates.** At the flatten seam each body is measured by its drawn
+diameter in pixels (`Sphere_Pixels`, using the pixels per radian at
+the centre of the view). A non-emissive body under `SPHERE_MIN_PX = 1` is not
+drawn; a star never is (see "Stars"). A body under `GUIDE_MIN_PX = 10` has no guides. Once
+shown, either hides only below `PIXEL_GATE_HYSTERESIS = 0.75` of its threshold
+(latched per surface in the surface cache), so a body on the line does not
+flicker. The star light's reference distance still considers every body, drawn
+or not, so the gate never changes the lighting.
+
+**Inside an atmosphere.** A celestial body's `Bound.d3Max` holds its semi-axes
+out to the top of its atmosphere; the largest (never less than its radius) is
+its bounding sphere (the body's `WORLD_FRAME::dSize`, read by its surface into
+`SPHERE_BUILD::dBoundM`). A camera inside any body's bounding sphere, in true
+metres, is inside that body's atmosphere, and no orbit trail or guide is drawn
+at all.
 
 **Textured bodies turn with their frame.** A celestial surface's sphere carries
 `mOrient`, the rotation part of its world frame (`Mat4_OrientOnly`: the three
@@ -239,28 +336,67 @@ columns normalized, identity if degenerate). The renderer applies it to the
 textured sphere, so the texture follows the body's spin and tilt and lines up
 with the orientation guides.
 
-**Moon kludge.** Moons need to clear their magnified planet and read as small,
-distinct bodies. `MOON_ORBIT_BOOST = 5.0` multiplies the local position of
-`MOONSYSTEM` nodes (and the points of their orbit trails) so the orbit sits
-farther out; `MOON_SIZE_FACTOR = 1.0` (currently no extra shrink). This is an
-intentional, moon-only special case, valid while the data has at most a handful
-of moons; it is not physically faithful.
-
 **Orbit trails.** Curve (tube) geometry per planet, moon, or debris system orbit;
 star systems carry none (a galaxy view streams in thousands of them, and a trail
-each exhausts Filament's handle pool). Each point's tube radius is a fraction of
+each exhausts Filament's handle pool). A trail runs back along the orbit from
+the body for the tab's trail length (`VIEWPORT::TrailLength`, a share of a full
+turn, with `TRAIL_SEGMENTS = 128` points per full turn before splitting); at 0
+no trail is drawn. Each point's tube radius is a fraction of
 that point's distance from the eye -- `TRAIL_SCREEN_PLANET = 0.0010`,
 `TRAIL_SCREEN_MOON = 0.0005` (moon/debris systems use the thinner one) -- so a
 trail is a constant on-screen width along its whole length, tapering to its tail.
+A trail's colour is the system's `fColor` times `ORBIT_TRAIL_DIM = 0.4` times an
+intensity per system type -- `TRAIL_OPACITY_PLANET = 0.45`,
+`TRAIL_OPACITY_MOON = 0.20`, `TRAIL_OPACITY_DEBRIS = 0.25` -- matching the
+SolarSystem app's unselected (faint) trails, drawn unlit so no light changes
+it. The renderer interpolates the radius between points, so a segment longer
+than `TRAIL_SPLIT_RATIO = 0.25` of its distance from the eye is halved (up to
+`TRAIL_SPLIT_DEPTH` times per segment, `TRAIL_POINT_MAX` points per trail);
+otherwise a segment passing close to the eye would carry its far ends' radius
+and draw as a wedge, and its chord would stray from the orbit.
 
-**Star field.** A star system with no children loaded yet (too distant to have
-opened into real stars, or still streaming them in) draws as one self-luminous
-impostor point instead. Traversal records a `STARFIELD_BUILD` (metres, colour);
-the flatten seam scales it to render space and sizes its radius to
-`STARFIELD_SCREEN_FRAC = 0.0025` of its distance from the eye, so the point keeps
-a constant on-screen size at any range. All points go to the renderer in one
-`SubmitStarfield` batch (one geometry, see `Viewport.md`). Once the system's
-stars have streamed in, they draw themselves and the impostor is dropped.
+Traversal only gathers a `TRAIL_BUILD` per orbiting system (the parent frame,
+the system's position, its spread factor, its bound over its parent system's
+bound, and the parent's bound as drawn). `Trails_Build` at the flatten seam
+then decides, per trail:
+
+- **Strength** (`Trail_Fade`, 0 to 1). It depends only on the camera and on
+  the bounds of the system and its parent, never on what has streamed in, so a
+  trail fades in and out at the same place whichever way the camera moves.
+  With `M` the parent system's bound (spread factor applied; its measured
+  extent if it has no bound) and
+  `Q` the system's bound over the parent's (both as authored), a trail starts
+  to appear at `M * (1 + lead)` from the parent's centre and brightens linearly
+  to full strength at `M`. `lead` is `1 + log10 (Q / TRAIL_RATIO_REF) /
+  TRAIL_RATIO_DECADES` (`TRAIL_RATIO_REF = 0.004`, about the Moon's `Q`;
+  `TRAIL_RATIO_DECADES = 5`), clamped to [`TRAIL_LEAD_MIN = 0.1`, 1]: the Moon
+  starts at 2 M, Ganymede at about 1.65 M, a 5 km rock in Jupiter's system at
+  1.1 M. The strength is quantized to `TRAIL_FADE_STEPS = 32` levels, since
+  each level is a new colour (the trail colour times the strength). A trail at
+  0 is neither built nor drawn.
+- **Drift** (`Trail_Error`, pixels). The trail as last built (the trail cache
+  holds its metre points and the state it was built against) is compared with
+  the live state: the parent's motion, the body's phase along its orbit and the
+  parent frame's turn bound how far any point moved, measured at the trail's
+  nearest distance from the camera (floored at `CURVE_NEAR_FLOOR = 0.02` of its
+  reach). A camera move changes every point's tube thickness, since each radius
+  was set from that point's camera distance at build time: the cache keeps the
+  camera position and the nearest trail point's distance from it, and the
+  camera's move since then, over that nearest distance, bounds the thickness
+  change (not floored, so closing on a trail always rebuilds it). A trail never
+  built, or built at another spread or length, is infinitely drifted.
+- **Rebuild.** Visible trails that drifted at least `TRAIL_PREBUILD_PX = 0.2`
+  are rebuilt most-drifted first, at most `TRAIL_BUILD_BUDGET = 16` per frame;
+  a frame with budget to spare thereby rebuilds trails ahead of need. Every
+  other visible trail is re-emitted from its cache, placed relative to the
+  camera. A still camera with time frozen rebuilds nothing.
+
+**Stars.** A star is drawn only once its surface has arrived; neither a star
+system nor a star body draws a placeholder. A star is never hidden: its sphere
+is drawn at least `STAR_MIN_PX = 2` pixels across, so it shrinks with distance
+down to a small dot and holds there, with no switch. Only the drawn size changes; the light's
+reference distance and the camera anchor use the true radius. The compositor
+submits no star field (`SubmitStarfield` is unused).
 
 **Orientation guides.** When `ENGINE::CONFIG::bLines` is set (read once per
 frame), every celestial surface also emits curves showing its body frame: the
@@ -271,9 +407,13 @@ body orbits: the origin of the frame its nearest orbiting ancestor moves in
 orbit sits on the Moon or on a moon system). Orbit fields on the surface itself
 are ignored. Traversal records one `GUIDE_BUILD` per surface
 (metres, unit axes, true radius); `Guides_Build` turns it into curves at the
-flatten seam, where `MagnifyRadius` fixes the drawn radius, so the rings sit just
-above the magnified sphere. Tube thickness is `GUIDE_SCREEN_FRAC` of each
-point's distance from the eye, a constant on-screen width.
+flatten seam, with the rings just above the sphere. Tube thickness is
+`GUIDE_SCREEN_FRAC` of each point's distance from the eye, a constant on-screen
+width. Guides follow the pixel gate and the atmosphere rule above. The surface
+cache keeps the guides as last built (world metres); they are rebuilt only once
+the centre's motion, the axes' turn, the radius change or the camera distance
+would move them by `GUIDE_ERROR_PX = 0.5` on screen (`Guide_Error`), and
+otherwise re-emitted from the cache, placed relative to the camera.
 
 **Models.** A node whose glTF/GLB has loaded (`NODE::Gltf_Render_Model`) emits
 one `MESH_BUILD` per draw, whatever the node's class, composing each draw's
@@ -282,7 +422,7 @@ sphere extends `dMaxReach`. A physical node with no loaded model draws nothing.
 Nodes whose resource reference begins with `"action:"` (e.g. `action://collider`)
 never carry geometry -- they are invisible helpers, and skipping them also keeps a
 giant collider (e.g. DFW's multi-km "Sector Floor Collider") from dominating
-`dMaxReach` and shrinking every real building to sub-pixel size.
+`dMaxReach`.
 
 **Panels.** Each `MAP_OBJECT_PANEL` node rasterizes its RmlUi document to CPU
 pixels during traversal (`UI_PANEL::Render` on this thread; cheap when unchanged,
@@ -294,51 +434,58 @@ unlit textured quad (see `Ui_Context.md`, `Scene.md`, `Viewport.md`). Panels are
 **chrome, not scene geometry**: they do **not** contribute to `dMaxReach`, so a
 panel never changes how the 3D content is framed. Raster size, scale, and
 billboard come from `PANEL_PROPERTIES` on the node (see `Scene.md`). The default
-is FOV size (`PANEL_FOV_HEIGHT * TARGET_EXTENT`, width from `Bound` aspect) and a
-world-up look-at, recomputed each frame. Node scale uses `Bound.xy` metres times
-the accumulated scale times `dRenderScale`. Billboard `1` rolls to the camera's
-screen up; `2` keeps the node's world rotation. The anchor is the node
-translation times `dRenderScale`.
+is FOV size: height is `PANEL_FOV_HEIGHT` (0.26) times this frame's scene reach,
+and the width follows the `Bound` aspect. Node scale uses `Bound.xy` metres times the
+accumulated world-matrix scale, at 1:1. Billboard `0` looks at the eye with
+world up; `1` rolls to the camera's screen up; `2` keeps the node's rotation.
+The anchor is the node translation in real metres, made submit-relative with
+the rest of the scene.
 
 **Lighting.** The compositor produces two kinds of light. **Placed lights**
 (point/spot): `TraverseNode` gathers a `LIGHT_BUILD` from every `STAR` celestial
 node (a point light at the star's world position) and every explicit
 `MAP_OBJECT_LIGHT` node (see `Scene.md`). A light node's colour comes from
 `Properties.Light.fColor`, its intensity from `Properties.Light.fBrightness`, and
-its subtype selects point or spot. A placed light's position is scaled by
-`dRenderScale` at the flatten seam. A spot additionally aims down the node's local
--Z (rotated by its world frame) with a cone from `fOpeningAngle`/`fFalloffAngle`.
+its subtype selects point or spot. A placed light's position is a real metre
+world position (1:1, no render scale). A spot additionally aims down the node's
+local -Z (rotated by its world frame) with a cone from `fOpeningAngle`/`fFalloffAngle`.
 These are pushed with `RENDERER::SetLights`. **Scene-global** ambient and
 directional ("sun") are *not* light nodes — they are scene properties authored in
 the primary fabric's `"Primary"` block, read straight off the `SCENE`
 (`SCENE::Ambient` / `SCENE::Directional`) and pushed with
 `RENDERER::SetSceneLighting`, so a local node can never alter global illumination.
-Before that push, a host-set ambient override (`VIEWPORT::Ambient_Override`)
-replaces the ambient's intensity, keeping its colour.
+Before that push, the ambient's intensity is replaced by the tab's
+(`VIEWPORT::Ambient`, 0 to 1) times `AMBIENT_RADIANCE_MAX = 0.5`, keeping the
+fabric-authored colour. The renderer ambient is Halogen's indirect-light
+intensity at unit exposure, where 1.0 alone lights a white surface to full
+display white; 0.5 is the brightest useful setting, so the tab's 1.0 maps to it.
 
-*Intensity invariance.* A point light's `1/r²` falloff means distances matter, so
-scaling a light's frame must be compensated to keep illumination constant. Each
-`LIGHT_BUILD` records `dWorldScale` (the average of its world frame's upper-3×3
-column norms). At the seam a point light's intensity is multiplied by
-`(dWorldScale · dRenderScale)²`, so a light authored at unit scale illuminates
-identically no matter how the fabric is embedded/scaled or how the whole scene is
-fitted to the render volume. The engine-generated **star** light is a special
-case (`bStar`, no compensation). At the flatten seam its intensity is set to
-`E0 * dRef^2`, where `E0 = fIntensity * STAR_GAIN` (`fIntensity = 0.09`,
-`STAR_GAIN = 10.0`) and `dRef` is the render-space distance from the star to the
-lit body nearest the camera (the render-space scene reach until a lit body
-exists), clamped to `[1, STAR_REF_MAX = 1e13]` metres times `dRenderScale`. The
-`dRef^2` cancels the `1/r^2` at that body, so the body you are looking at
-receives about `E0` whatever the scene's size. See `Viewport.md` "Lighting" for
-the ANARI side.
+*Intensity invariance.* A point light's `1/r^2` falloff means distances matter, so
+a light authored inside a scaled embed must be compensated to keep illumination
+constant. Each `LIGHT_BUILD` records `dWorldScale` (the average of its world
+frame's upper-3x3 column norms); at the seam a compensated point light's intensity
+is multiplied by `dWorldScale^2`, so a light authored at unit scale illuminates
+identically however the fabric is embedded/scaled. No render scale is involved.
+The engine-generated **star** light is a special case (`bStar`): everything
+renders 1:1, so its planets sit AU (~1e11 m) away and a fixed intensity would fall
+to nothing. At the flatten seam its intensity is set from the camera's distance
+`d` to the star, clamped to `[1, STAR_REF_MAX = 1e13]` metres: `I = E * d^2`,
+with `E = E0 * (STAR_REF_AU / d)^STAR_FALLOFF` and `E0 = fIntensity * STAR_GAIN`
+(`STAR_GAIN = 10.0`, `STAR_REF_AU` = 1 AU, `STAR_FALLOFF = 0.4`). The `d^2`
+cancels the `1/r^2` at the camera, so bodies near the camera, the only ones big
+enough to see, are lit at `E`: `E0` at Earth's distance, about half of that at
+Jupiter, two fifths at Saturn and under a quarter at Pluto. The true inverse square (a power of 2) would leave the
+outer planets black under Halogen's fixed exposure. The distance changes smoothly,
+so the light never jumps. The ceiling keeps a star seen from galaxy scale from
+overflowing float32. See `Viewport.md` "Lighting" for the ANARI side.
 
 *Global promotion and radius.* A star light is always `bGlobal` (it bypasses
 Filament's froxel culling and lights every fragment). Any other placed light is
-promoted to global when its distance from the camera, in world metres, exceeds
-`GLOBAL_LIGHT_PROMOTE_M = 10000`, beyond which the froxel grid is unreliable. A
-global light gets `fRadius = 0`, letting Halogen derive a scene-spanning radius
-from its intensity; a froxel-culled light gets 100 world metres (times
-`dRenderScale`), which keeps its shadow-map depth range tight.
+promoted to global when its distance from the camera exceeds
+`GLOBAL_LIGHT_PROMOTE_M = 10000` metres, beyond which the froxel grid is
+unreliable. A global light gets `fRadius = 0`, letting Halogen derive a
+scene-spanning radius from its intensity; a froxel-culled light gets 100 metres,
+which keeps its shadow-map depth range tight.
 
 **Backdrop.** After the draw lists are built, the compositor calls
 `SCENE::Background_Consume` and, only when the colour changed, pushes it to

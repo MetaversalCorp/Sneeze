@@ -36,21 +36,85 @@ namespace SNEEZE
 
    public:
 
-      // --- Camera orbit state ---
+      // --- Camera free-fly state ---
 
       class VIEW
       {
       public:
+         // Free-fly camera state, all relative to Root (the body the eye rides
+         // with -- inside a body's bounding sphere, the smallest body the eye is
+         // inside of; otherwise the star, planet or moon that looks largest from
+         // the eye):
+         //   m_vPosition  the eye offset from Root's centre, in WORLD axes
+         //                (metres). The compositor re-roots as the eye moves,
+         //                so the eye travels with its body while it orbits.
+         //   m_dTheta     yaw (azimuth about world +Z); m_dPhi pitch. Up is
+         //                world +Z (or the surface normal near a terrestrial
+         //                root), so the view has no roll and the horizon never
+         //                tips. The look direction derives from these; the eye
+         //                never derives from a pivot + distance.
          float m_dTheta    = 0.3f;
          float m_dPhi      = 0.4f;
-         float m_dDistance = 5.0f;
-         RMAP::MAP::MAP_OBJECT::VEC3  m_vTarget   = { 0.0, 0.0, 0.0 };
+         RMAP::MAP::MAP_OBJECT::VEC3  m_vPosition = { 0.0, 0.0, 0.0 };
+
+         // Root: the compositor's identity key for the root body's surface (0 =
+         // none; m_vPosition is then relative to m_vRoot as it last stood), and
+         // the root's centre in world metres as of the last frame. The eye in
+         // world metres is m_vRoot + m_vPosition.
+         uint64_t                     m_qwRoot = 0;
+         RMAP::MAP::MAP_OBJECT::VEC3  m_vRoot  = { 0.0, 0.0, 0.0 };
+
+         // The distance (metres) from the eye to Root's centre. The surface floor
+         // measures from it. -1 = not yet measured.
+         double m_dRootDistance = -1.0;
+
+         // Navigation speed governor: the eye's height (metres) above the
+         // nearest surface of any star, planet or moon the last frame walked, or
+         // above the bounding sphere of any celestial node whose contents have
+         // not streamed in, never more than its height above the root's surface.
+         // WASD travel and the wheel step scale with THIS, so approaching any
+         // body slows the eye whatever it is anchored to and before the body
+         // has loaded, and a change of root leaves the speed alone. -1 = not yet
+         // measured (fall back to the height above the root's surface).
+         double m_dAltitude = -1.0;
+
+         // The root body's ATMOSPHERE radius (metres) -- its bounding sphere.
+         // Gates the planetary up-alignment. 0 = no root body.
+         // Both radii are measured from the root's origin. A star, planet or
+         // moon's origin is its centre, but a terrestrial object's origin can
+         // sit below its surface (more than 100 km in some cases), so a future
+         // terrestrial root must not treat its origin as the centre.
+         double m_dRootRadius = 0.0;
+
+         // The root body's SURFACE radius (metres) -- its drawn sphere. The
+         // travel speed eases to a crawl here and the hard floor stops the eye
+         // here. 0 = no root body.
+         double m_dRootSurfaceRadius = 0.0;
+
+         // True when Root is a terrestrial body (PLANET or MOON). Gates the
+         // planetary up-alignment.
+         bool m_bRootTerrestrial = false;
+
+         // Final look basis in WORLD axes, recomputed every Update. Normally
+         // straight from yaw/pitch (up = world +Z); near a terrestrial root it is
+         // re-based onto the surface-normal frame. The compositor builds the camera
+         // from THESE (not from yaw/pitch) so the view and WASD share one frame.
+         RMAP::MAP::MAP_OBJECT::VEC3 m_vLookForward = { 0.0, 0.0, -1.0 };
+         RMAP::MAP::MAP_OBJECT::VEC3 m_vLookUp      = { 0.0, 0.0,  1.0 };
+
+         // TEMPORARY movement-speed diagnostics -- set each Update, read by the
+         // compositor to log live travel speed while tuning. Remove when settled.
+         double m_dDiag_SpeedMps     = 0.0;   // travel speed used this frame (m/s)
+         double m_dDiag_AltSurface   = 0.0;   // eye altitude above the SURFACE sphere (m)
+         double m_dDiag_AltPlanet    = 0.0;   // eye altitude above the ATMOSPHERE sphere (m)
+         double m_dDiag_RootDist     = 0.0;   // eye distance to the root's origin (m)
+         bool   m_bDiag_Moving       = false; // whether any movement input was active
 
          // dMoveScale is the host-supplied WASD travel multiplier (1.0 = default).
          // The application owns the user preference; the engine just applies it on
-         // top of the distance-relative KEY_PAN_FRACTION step.
+         // top of the altitude-relative travel speed.
          // dDeltaSeconds is the elapsed time since the last compositor camera update;
-         // movement is scaled to a 60 Hz reference so refresh rate does not change speed.
+         // key travel is a speed (metres per second), so refresh rate does not change it.
          void Update (int nDX, int nDY, float dScrollY, bool bMouseLeft, bool bMouseRight,
                       bool bKeyA, bool bKeyS, bool bKeyD, bool bKeyW,
                       bool bKeySpace, bool bKeyCtrl, float dMoveScale, float dDeltaSeconds);
@@ -59,8 +123,8 @@ namespace SNEEZE
       // --- Camera absolute world pose ---
       //
       // The long-term camera model: an absolute world position (metres) plus an
-      // orientation quaternion (x, y, z, w). The orbit VIEW above is a temporary
-      // interaction stop-gap; the compositor seeds it from this pose on change.
+      // orientation quaternion (x, y, z, w). The compositor seeds the free-fly
+      // VIEW above from this pose on change.
 
       struct CAMERA
       {
@@ -151,9 +215,9 @@ namespace SNEEZE
 #endif
       void  Input_MoveScale (float dScale);
 
-      // Queue a pointer ray. Origin and direction are world metres (the scene
-      // graph, before the per-frame render scale). The compositor intersects
-      // it with panel quads and, on a click, notifies that panel's fabric.
+      // Queue a pointer ray in world metres, the frame the scene tree is
+      // walked in. The compositor moves that ray onto the camera-relative
+      // panel quads and, on a click, notifies that panel's fabric.
       void  Input_Ray (double dOx, double dOy, double dOz, double dDx, double dDy, double dDz, int ePhase);
 
       // World-metre ray through a viewport pixel, from the camera basis the
@@ -170,7 +234,7 @@ namespace SNEEZE
                            double dTanHalf, double dAspect, int nWidth, int nHeight);
 
       // A press that landed on a panel holds the pointer until release, so
-      // the orbit camera does not also turn. Compositor thread only.
+      // the free-fly camera does not also turn. Compositor thread only.
       bool  Ray_Captured () const;
       void  Ray_Captured (bool bCaptured);
       uint64_t Ray_Panel () const;
@@ -193,10 +257,11 @@ namespace SNEEZE
 
       VIEW& View ();
 
-      // Persistent per-view compositor state: the scene-swap detector, the
-      // previous frame's render scale, the camera-held latch, and the learned
+      // Persistent per-view compositor state: the one-shot placement latch, the
+      // scene-swap detector, the last frame's scene reach, and the learned
       // per-node extents. Lives on the viewport (via Impl) so a detach/reattach
-      // -- which destroys and recreates the JOB_COMPOSITOR -- does not reset it.
+      // -- which destroys and recreates the JOB_COMPOSITOR -- does not reset it
+      // and re-place the camera on a tab switch.
       COMPOSITOR_STATE& CompositorState ();
 
       // Absolute world pose. Setting it (any thread) makes the pose "active": the
@@ -215,14 +280,46 @@ namespace SNEEZE
       // back to the stored pose before that basis exists.
       void   Camera_Live       (double aPosition[3], double aRotation[4]) const;
 
-      // Host-owned scene-ambient override (an application preference, e.g. the
-      // Settings "Ambient Light" slider). Set from the host thread; the compositor
-      // reads it every frame and, when set, replaces the scene ambient's intensity
-      // with this value (keeping the fabric-authored colour) before pushing to the
-      // renderer. Re-asserted each frame, so the compositor's per-frame lighting
-      // push cannot stomp it. fIntensity is clamped to [0, 1].
-      void   Ambient          (float fIntensity);
-      bool   Ambient_Override (float& fIntensity) const;
+      // --- Presentation (per tab) ---
+      //
+      // How this tab presents its scene. SCENE seeds every value from the
+      // primary fabric each time it loads (Primary.Ambient, Primary.Celestial);
+      // the host's Settings sliders read and write them afterwards. Set from any
+      // thread; the compositor reads them every frame.
+      //
+      //   Ambient    scene-ambient intensity in [AMBIENT_MIN, AMBIENT_MAX]. The
+      //              compositor maps AMBIENT_MAX to the brightest useful
+      //              renderer ambient and keeps the fabric-authored colour.
+      //   Spread     celestial distance multiplier in [SPREAD_MIN, SPREAD_MAX].
+      //              The compositor scales each celestial system's position in
+      //              its parent by a power of it that depends on the type.
+      //   TimeScale  simulated seconds per real second. 0 freezes the clock and
+      //              a negative value runs it backward. A change continues from
+      //              the current simulated time, so the scene never jumps.
+      //   TrailLength share of a full orbit each orbit trail covers, in
+      //              [TRAIL_LENGTH_MIN, TRAIL_LENGTH_MAX]; 0 draws no trails.
+
+      static constexpr float AMBIENT_MIN      = 0.0f;
+      static constexpr float AMBIENT_MAX      = 1.0f;
+      static constexpr float SPREAD_MIN       = 0.1f;
+      static constexpr float SPREAD_MAX       = 1.0f;
+      static constexpr float TRAIL_LENGTH_MIN = 0.0f;
+      static constexpr float TRAIL_LENGTH_MAX = 1.0f;
+
+      void    Ambient     (float fAmbient);
+      float   Ambient     () const;
+      void    Spread      (float fSpread);
+      float   Spread      () const;
+      void    TimeScale   (float fTimeScale);
+      float   TimeScale   () const;
+      void    TrailLength (float fTrailLength);
+      float   TrailLength () const;
+
+      // Simulation clock in ticks (1/64 s of TT since J2000.0). Time_Reset
+      // sets it to the wall clock; Time returns it, advanced since the last
+      // reset or rate change by the elapsed real time times TimeScale.
+      void    Time_Reset ();
+      int64_t Time       () const;
 
       // Primary-fabric gate. The compositor makes no attempt to place or frame
       // the camera until the primary fabric has been resolved -- i.e. its

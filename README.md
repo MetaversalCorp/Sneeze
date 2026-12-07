@@ -297,7 +297,7 @@ Full-scrub rebuild that one dep — every other dep stays cached. `-Rebuild` wip
 
 ### Halogen -- moving an existing clone onto the pinned tag
 
-Halogen is pinned in the manifest to an immutable release tag (`v1.1.22`). That pin only governs the **first** clone: if `deps/repos/Halogen` already exists on a different commit -- e.g. a full `main` checkout left over from an earlier setup -- a normal build reports it as a `MISMATCH` and halts (it never silently builds the wrong Halogen, and it never moves a clone on its own). `-Sync` / `--sync` reconciles it: fetch the pinned tag, check it out detached, and rebuild.
+Halogen is pinned in the manifest to an immutable release tag (`v1.1.27`). That pin only governs the **first** clone: if `deps/repos/Halogen` already exists on a different commit -- e.g. a full `main` checkout left over from an earlier setup -- a normal build reports it as a `MISMATCH` and halts (it never silently builds the wrong Halogen, and it never moves a clone on its own). `-Sync` / `--sync` reconciles it: fetch the pinned tag, check it out detached, and rebuild.
 
 ```bash
 # First build from the pinned tag (fresh clone) — one config
@@ -549,8 +549,8 @@ A **ref** is a git tag (immutable), a raw commit SHA (immutable), or a branch na
 | Dependency | Ref | Repository | Purpose |
 |------------|-----|------------|---------|
 | ANARI-SDK | `next_release` (branch) | [KhronosGroup/ANARI-SDK](https://github.com/KhronosGroup/ANARI-SDK) | Rendering abstraction API (core loader + backend headers; no bundled devices) |
-| Halogen | `v1.1.22` (tag) | [MetaversalCorp/Halogen](https://github.com/MetaversalCorp/Halogen) | ANARI device built on Filament |
-| Filament | `v1.71.0.mv.3` (tag) | [MetaversalCorp/filament](https://github.com/MetaversalCorp/filament) | PBR rendering engine (Metaversal fork of Google Filament) |
+| Halogen | `v1.1.27` (tag) | [MetaversalCorp/Halogen](https://github.com/MetaversalCorp/Halogen) | ANARI device built on Filament |
+| Filament | `v1.71.0.mv.7` (tag) | [MetaversalCorp/filament](https://github.com/MetaversalCorp/filament) | PBR rendering engine (Metaversal fork of Google Filament) |
 | Vox | `main` (branch) | [MetaversalCorp/Vox](https://github.com/MetaversalCorp/Vox) | GPU compute dispatch (Vulkan, DX12, Metal) |
 | SPIRV-Headers | `vulkan-sdk-1.4.341.0` (tag) | [KhronosGroup/SPIRV-Headers](https://github.com/KhronosGroup/SPIRV-Headers) | SPIR-V spec headers (dep of SPIRV-Tools) |
 | SPIRV-Tools | `vulkan-sdk-1.4.341.0` (tag) | [KhronosGroup/SPIRV-Tools](https://github.com/KhronosGroup/SPIRV-Tools) | SPIR-V assembler, validator, optimizer |
@@ -571,7 +571,7 @@ A **ref** is a git tag (immutable), a raw commit SHA (immutable), or a branch na
 | websocketpp | `0.8.2` (tag) | [zaphoyd/websocketpp](https://github.com/zaphoyd/websocketpp) | Header-only WebSocket client layered on asio (used directly by `NETWORK`'s SOCKET, and by socket.io / RMAP) |
 | socket.io-client-cpp | `3b7be7e…` (commit) | [socketio/socket.io-client-cpp](https://github.com/socketio/socket.io-client-cpp) | Socket.IO client (`sioclient_tls`, TLS via BoringSSL; consumed by RMAP) |
 | RMAP | `main` (branch) | [MetaversalCorp/RMAP](https://github.com/MetaversalCorp/RMAP) | Realtime model-access / networking library (`RMAP.lib`, target `RMAP::RMAP`; folds in SB, REST, SocketIO service modules; linked into `Sneeze.lib`). Consumes Sneeze's copies of nlohmann/json, asio, websocketpp, BoringSSL, curl, and socket.io-client-cpp (full sharing — no re-fetch/rebuild). |
-| Map | `main` (branch) | [MetaversalCorp/Map](https://github.com/MetaversalCorp/Map) | Metaversal C++ library built on RMAP (`Map.lib`, target `Map::Map`; mirrors RMAP's full-sharing dependency policy — reuses Sneeze's RMAP + shared deps rather than rebuilding its own). |
+| Map | `phase2-celestial` (branch, temporary until Phase 2 merges it to `main`) | [MetaversalCorp/Map](https://github.com/MetaversalCorp/Map) | Metaversal C++ library built on RMAP (`Map.lib`, target `Map::Map`; mirrors RMAP's full-sharing dependency policy — reuses Sneeze's RMAP + shared deps rather than rebuilding its own). |
 
 ---
 

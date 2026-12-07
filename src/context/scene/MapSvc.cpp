@@ -28,6 +28,32 @@ static const char* MapModelId (uint16_t wClass)
    return sID;
 }
 
+// TEMPORARY. The live map service ships the terrestrial tree a quarter-turn off
+// Sneeze's ECEF: its prime meridian sits on -Y (so 90E falls on +X) instead of on
+// +X. The data is already Z-up -- latitude composes correctly -- so only the
+// longitude reference is wrong. A single Rz(+90) about the pole, applied to the
+// terrestrial root (ObjectIx 1), turns the whole rigid tree onto the correct
+// meridian; every descendant is placed relative to this node, so one rotation
+// corrects them all. Celestial data is left alone.
+static void Terrestrial_Override (RMAP::MAP::MAP_OBJECT* pMap_Object)
+{
+   if (pMap_Object == nullptr  ||  pMap_Object->m_wClass != RMAP::MAP::MAP_OBJECT_CLASS_TERRESTRIAL  ||  pMap_Object->m_twObjectIx != 1ull)
+      return;
+
+   RMAP::MAP::MAP_OBJECT_POD& Pod = pMap_Object->m_POD;
+
+   Pod.Transform.d3Position[0] = 0.0;
+   Pod.Transform.d3Position[1] = 0.0;
+   Pod.Transform.d3Position[2] = 0.0;
+   Pod.Transform.d4Rotation[0] = 0.0;
+   Pod.Transform.d4Rotation[1] = 0.0;
+   Pod.Transform.d4Rotation[2] = 0.70710678118654752;   // Rz(+90) about the pole: Greenwich -Y -> +X
+   Pod.Transform.d4Rotation[3] = 0.70710678118654752;
+   Pod.Transform.d3Scale[0]    = 1.0;
+   Pod.Transform.d3Scale[1]    = 1.0;
+   Pod.Transform.d3Scale[2]    = 1.0;
+}
+
 /*******************************************************************************************************************************
 **                                                     CLASS (FABRIC)                                                         **
 *******************************************************************************************************************************/
@@ -271,6 +297,8 @@ void MAPSVC::onReadyState (RMAP::CORE::INOTICE* pNotice)
             uint64_t twResult = OBJECTIX_ERROR;
             RMAP::MAP::MAP_OBJECT* pMap_Object = dynamic_cast<RMAP::MAP::MAP_OBJECT*> (pNotice->pCreator);
 
+            Terrestrial_Override (pMap_Object);   // TEMPORARY -- see Terrestrial_Override
+
             twResult = m_pImpl->m_pContainer->Node_Root (m_pImpl->m_twFabricIx, pMap_Object);
 
             // First ready notification: register the root. Its subscription handle
@@ -300,6 +328,13 @@ void MAPSVC::onReadyState (RMAP::CORE::INOTICE* pNotice)
             // A subscription handle (opened by Expand) reached a ready state, so
             // its children are now fetched. Enumerate + Node_Open them. Mirrors the
             // root; load-only, and re-entrant-safe via Node_Open dedup.
+
+            // TEMPORARY -- re-assert the terrestrial override. The SOM node holds this
+            // live RMAP object by pointer, and the subscription has just repopulated
+            // its POD from the server, clobbering the seed applied in OpenChild.
+            // Re-apply here, after every server update. See Terrestrial_Override.
+            Terrestrial_Override (dynamic_cast<RMAP::MAP::MAP_OBJECT*> (pRMXObject));
+
             std::lock_guard<std::recursive_mutex> guard (m_mxRegistry);
 
             auto itHandle = m_mpHandleByRMX.find (pRMXObject);
@@ -351,6 +386,8 @@ uint64_t MAPSVC::OpenChild (RMAP::CORE::MODEL_OBJECT* pChild)
 
    if (pMap_Object != NULL)
    {
+      Terrestrial_Override (pMap_Object);   // TEMPORARY -- see Terrestrial_Override
+
       qwComposed = m_pImpl->m_pContainer->Node_Open (OBJECTIX_COMPOSE (pChild->wClass_Parent (), pChild->twParentIx ()), pMap_Object);
 
       // Node_Open returns ERROR for a child already present (Node_Create dedups by

@@ -18,11 +18,19 @@
 
 using namespace SNEEZE;
 
-// Default brightness for the primary fabric's scene-global lights: used for the
-// per-block fallback when an authored "Ambient"/"Directional" omits fBrightness,
-// and for the whole-scene fallback when a fabric authors no global light at all
-// (so a scene is never dark by accident).
+// Default brightness for an authored "Directional" that omits fBrightness.
 #define SCENE_DEFAULT_BRIGHTNESS 0.5f
+
+// Default ambient intensity, on the viewport's [AMBIENT_MIN, AMBIENT_MAX] scale:
+// used when an authored "Ambient" omits fBrightness, and for the whole-scene
+// fallback when a fabric authors no global light at all (so a scene is never
+// dark by accident).
+#define SCENE_DEFAULT_AMBIENT 1.0f
+
+// Defaults for the "Celestial" presentation values a fabric omits.
+#define SCENE_DEFAULT_SPREAD       1.0f
+#define SCENE_DEFAULT_TIMESCALE    1.0f
+#define SCENE_DEFAULT_TRAILLENGTH  (1.0f / 3.0f)
 
 // Default colour ("RRGGBB" hex) for a scene-global light whose "fColor" is
 // omitted -- neutral white, so an unlit-colour light does not tint the scene.
@@ -43,6 +51,10 @@ using namespace SNEEZE;
 #define PRIMARY_KEY_DIRECTIONAL_BRIGHTNESS           "fBrightness"
 #define PRIMARY_KEY_DIRECTIONAL_COLOR                "fColor"
 #define PRIMARY_KEY_DIRECTIONAL_ROTATION             "Rotation"
+#define PRIMARY_KEY_CELESTIAL                        "Celestial"
+#define PRIMARY_KEY_CELESTIAL_SPREAD                 "fSpread"
+#define PRIMARY_KEY_CELESTIAL_TIMESCALE              "fTimeScale"
+#define PRIMARY_KEY_CELESTIAL_TRAILLENGTH            "fTrailLength"
 
 // The "fabric couldn't load" error page: a single panel node injected via
 // Branch_Add when a PRIMARY fabric fails to fetch/parse/open. The node JSON
@@ -287,13 +299,16 @@ public:
 
    // Applies the primary fabric's "Primary" presentation block: the initial
    // camera pose (absolute world position metres + orientation quaternion), the
-   // background colour ("RRGGBB" hex), and the two scene-global lights (ambient
-   // and the directional "sun"). Every key is optional. Global lighting always
-   // resolves, even absent a "Primary" block: with ambient and directional now
-   // scene properties rather than nodes, a fabric commonly carries no lights and
+   // background colour ("RRGGBB" hex), the two scene-global lights (ambient
+   // and the directional "sun"), and the celestial presentation values (spread
+   // and time scale). Every key is optional. Global lighting always resolves,
+   // even absent a "Primary" block: with ambient and directional now scene
+   // properties rather than nodes, a fabric commonly carries no lights and
    // leans on this setup, so if neither is authored the scene is seeded with a
    // full white ambient and is never dark by accident. A fabric that authors
    // either (even to zero brightness) takes full ownership of its lighting.
+   // The tab's viewport is re-seeded with the ambient intensity, spread and
+   // time scale on every load, and its clock restarts at the wall clock.
    void Primary_Apply (MSF* pMsf, const std::string& sUrl)
    {
       const nlohmann::json& jPayload = pMsf->Payload ();
@@ -301,8 +316,11 @@ public:
       SCENE_LIGHT Scene_Light_Ambient;         // struct default: white, brightness 0
       SCENE_LIGHT Scene_Light_Directional;     // struct default: white, brightness 0, +X (identity forward)
 
-      bool bAmbient     = false;
-      bool bDirectional = false;
+      bool  bAmbient     = false;
+      bool  bDirectional = false;
+      float fSpread      = SCENE_DEFAULT_SPREAD;
+      float fTimeScale   = SCENE_DEFAULT_TIMESCALE;
+      float fTrailLength = SCENE_DEFAULT_TRAILLENGTH;
 
       if (jPayload.is_object ()  &&  jPayload.contains (PRIMARY_KEY_BLOCK)  &&  jPayload[PRIMARY_KEY_BLOCK].is_object ())
       {
@@ -340,7 +358,7 @@ public:
          {
             const nlohmann::json& jAmbient = jPrimary[PRIMARY_KEY_AMBIENT];
 
-            Scene_Light_Ambient.fIntensity = jAmbient.value (PRIMARY_KEY_AMBIENT_BRIGHTNESS, SCENE_DEFAULT_BRIGHTNESS);
+            Scene_Light_Ambient.fIntensity = jAmbient.value (PRIMARY_KEY_AMBIENT_BRIGHTNESS, SCENE_DEFAULT_AMBIENT);
             HexColor (jAmbient.value (PRIMARY_KEY_AMBIENT_COLOR, std::string (SCENE_DEFAULT_LIGHT_COLOR)), Scene_Light_Ambient.rgbColor);
 
             bAmbient = true;
@@ -368,13 +386,32 @@ public:
 
             bDirectional = true;
          }
+
+         if (jPrimary.contains (PRIMARY_KEY_CELESTIAL)  &&  jPrimary[PRIMARY_KEY_CELESTIAL].is_object ())
+         {
+            const nlohmann::json& jCelestial = jPrimary[PRIMARY_KEY_CELESTIAL];
+
+            fSpread      = jCelestial.value (PRIMARY_KEY_CELESTIAL_SPREAD,      SCENE_DEFAULT_SPREAD);
+            fTimeScale   = jCelestial.value (PRIMARY_KEY_CELESTIAL_TIMESCALE,   SCENE_DEFAULT_TIMESCALE);
+            fTrailLength = jCelestial.value (PRIMARY_KEY_CELESTIAL_TRAILLENGTH, SCENE_DEFAULT_TRAILLENGTH);
+         }
       }
 
       if (!bAmbient  &&  !bDirectional)
-         Scene_Light_Ambient.fIntensity = SCENE_DEFAULT_BRIGHTNESS;
+         Scene_Light_Ambient.fIntensity = SCENE_DEFAULT_AMBIENT;
 
       Ambient     (Scene_Light_Ambient);
       Directional (Scene_Light_Directional);
+
+      {
+         VIEWPORT* pViewport = m_pContext->Viewport ();
+
+         pViewport->Ambient     (Scene_Light_Ambient.fIntensity);
+         pViewport->Spread      (fSpread);
+         pViewport->TimeScale   (fTimeScale);
+         pViewport->TrailLength (fTrailLength);
+         pViewport->Time_Reset  ();
+      }
 
       // Data.Camera and the opening URL's query. A query key wins over the
       // same Data key. Position / Rotation overlay the Primary camera when
@@ -383,23 +420,9 @@ public:
 
       CameraFrame_Read (Frame, jPayload.dump (), sUrl);
 
-      {
-         std::lock_guard<std::recursive_mutex> Lock (m_mxScene);
-         m_CameraFrame = Frame;
-      }
-
-      if (!Frame.bBounds  ||  !Frame.bScale  ||  Frame.bScaleSet  ||  Frame.bPosition  ||  Frame.bRotation)
+      if (Frame.bPosition  ||  Frame.bRotation)
       {
          std::string sMsg = "Camera frame";
-
-         sMsg += Frame.bBounds ? " bounds=dynamic" : " bounds=held";
-
-         if (Frame.bScaleSet)
-            sMsg += " scale=" + std::to_string (Frame.dScale);
-         else if (Frame.bScale)
-            sMsg += " scale=dynamic";
-         else
-            sMsg += " scale=1";
 
          if (Frame.bPosition)
             sMsg += " position";
@@ -689,12 +712,6 @@ public:
       return m_Scene_Light_Directional;
    }
 
-   CAMERA_FRAME CameraFrame () const
-   {
-      std::lock_guard<std::recursive_mutex> Lock (m_mxScene);
-      return m_CameraFrame;
-   }
-
 // -----------------------------------------------------------------------
 // Standalone glTF/GLB preview
 //
@@ -704,7 +721,7 @@ public:
 // any node carrying a model. Preview models are uncached (empty URL key)
 // and deleted on Release. Meant for a context opened with an empty URL: the primary node has no resource reference, so it never spawns a
 // fabric and this model is the only thing in the scene. The compositor
-// auto-frames the scene's bounding sphere to TARGET_EXTENT, so the default
+// auto-frames the scene's real metre bounding sphere, so the default
 // orbit frames a single centred model. Seeds a soft ambient fill plus a
 // directional key light (a fabric-less scene authors none) so the PBR model
 // is not black, and a neutral dark backdrop.
@@ -762,8 +779,8 @@ public:
 
                // Re-frame the orbit camera to fit this model on the next pass.
                // The default orbit distance suits a sparse origin-centred scene
-               // (e.g. the solar system), but a solid model fills the whole
-               // TARGET_EXTENT sphere, so the camera must pull back to frame it.
+               // (e.g. the solar system), but a solid model fills its whole
+               // metre bounding sphere, so the camera must pull back to frame it.
                Frame_Request ();
 
                // Force the renderer to rebuild its scene on the next compositor
@@ -808,7 +825,6 @@ public:
 
    SCENE_LIGHT                           m_Scene_Light_Ambient;
    SCENE_LIGHT                           m_Scene_Light_Directional;
-   CAMERA_FRAME                          m_CameraFrame;
 };
 
 
@@ -862,7 +878,6 @@ void        SCENE::Ambient         (const SCENE_LIGHT& Light)                   
 void        SCENE::Directional     (const SCENE_LIGHT& Light)                            {        m_pImpl->Directional (Light); }
 SCENE_LIGHT SCENE::Ambient         () const                                              { return m_pImpl->Ambient (); }
 SCENE_LIGHT SCENE::Directional     () const                                              { return m_pImpl->Directional (); }
-CAMERA_FRAME SCENE::CameraFrame    () const                                              { return m_pImpl->CameraFrame (); }
 bool        SCENE::Gltf_Preview     (const uint8_t* pData, size_t nLen)                   { return m_pImpl->Gltf_Preview (pData, nLen); }
 void        SCENE::Fabric_Spawn    (NODE* pNode_Attach, const std::string& sUrl)         {        m_pImpl->Fabric_Spawn (pNode_Attach, sUrl); }
 FABRIC*     SCENE::Fabric_Close    (FABRIC* pFabric)                                     { return m_pImpl->Fabric_Close (pFabric); }

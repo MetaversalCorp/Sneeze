@@ -74,8 +74,10 @@ endif ()
 
 # Halogen links against the regular anari-sdk install -- matches SNEEZE_CONFIG
 # (Debug anari when building Debug, Release anari when building Release).
+# Do not pin anari_DIR to a versioned folder (anari-0.16.0, anari-0.17.0, ...):
+# anari-sdk tracks next_release, so that directory name moves. Pass ANARI_ROOT
+# plus CMAKE_PREFIX_PATH and let find_package(anari) locate lib/cmake/anari-*.
 set (_halogen_anari_root "${LIBS_DIR}/ANARI-SDK/install")
-set (_halogen_anari_dir "${_halogen_anari_root}/lib/cmake/anari-0.16.0")
 
 set (_repo "${SNEEZE_DEP_REPO}/${DEP_FOLDER_halogen}")
 if (EXISTS "${_repo}/.git")
@@ -116,7 +118,7 @@ ExternalProject_Add (halogen
       ${HALOGEN_FIND_ARGS}
       ${HALOGEN_MATC_ARGS}
       -DANARI_ROOT=${_halogen_anari_root}
-      -Danari_DIR=${_halogen_anari_dir}
+      -DCMAKE_PREFIX_PATH=${_halogen_anari_root}
       -DFILAMENT_ROOT=${LIBS_DIR}/filament/install
       -DFILAMENT_SDK_DIR=${LIBS_DIR}/filament/install
       ${CROSS_COMPILE_ARGS}

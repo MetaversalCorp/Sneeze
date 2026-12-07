@@ -41,11 +41,12 @@
 #include "Container.h"
 #include "Context.h"
 #include "Scene.h"
-#include "CameraFrame.h"
 #include "context/viewport/Viewport.h"
 #include "scene/RmcObject.h"
 #include "wasm/Chrono.h"
+#include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <functional>
 #include <thread>
@@ -158,37 +159,47 @@ void JOB_COMPOSITOR::Complete_Deliver ()
 // AGENT::COMPOSITOR
 // ===========================================================================
 
-static constexpr float  MIN_SPHERE_RADIUS   = 0.0f;
-
-// Bodies are far too small to see at honest scene scale, so a body's VISUAL
-// radius is a compressed magnification of its true radius (already in render
-// space): BODY_MAG * (radius_render ^ BODY_EXP). BODY_EXP < 1 squashes the huge
-// range of real radii; raise it toward 1.0 for more size variation between
-// bodies. These are the only "art" knobs -- positions stay 1:1 (scaled).
-static constexpr double BODY_MAG            = 1.25;
-static constexpr double BODY_EXP            = 0.7;
-
-// The one celestial kludge (moons only): a moon orbits farther out so it clears
-// its magnified planet, and renders smaller than the planet magnification.
-static constexpr double MOON_ORBIT_BOOST    = 5.0;
-static constexpr double MOON_SIZE_FACTOR    = 1.0;
-
-// An engine-generated star point light's intensity is anchored to a reference
-// distance -- the star-distance of the lit body nearest the camera (the scene
-// reach until one exists) -- so that body is lit at E0 = star fIntensity * this:
-// I = E0 * dRef^2. The dRef^2 cancels the 1/r^2 at the reference, so the focus
-// body's illuminance is E0 whatever the scene's size, and nearer bodies read
-// brighter. This is the single brightness dial for sun-lit bodies.
+// An engine-generated star point light is set from the camera's distance d to
+// the star: I = E * d^2, so a body at the camera's distance is lit at
+// E = E0 * (STAR_REF_AU / d)^STAR_FALLOFF, where E0 = star fIntensity * this.
+// Halogen fixes the exposure, so the true inverse square (a power of 2) would
+// leave the outer planets black; a power of 0.4 still darkens them (Jupiter about
+// half of Earth, Saturn two fifths, Pluto under a quarter). Bodies far from the
+// camera get the true 1/r^2 from there, but they are small. This is the single
+// brightness dial for sun-lit bodies.
 static constexpr double STAR_GAIN           = 10.0;
+static constexpr double STAR_REF_AU         = 1.495978707e11;   // metres; E = E0 at this camera distance
+static constexpr double STAR_FALLOFF        = 0.4;
 
-// A star only lights its own system, so its reference distance is capped at
-// solar-system scale. Without the cap, a star with no resident lit body falls
-// back to the whole-scene reach, which at galaxy scale overflows the float32
-// intensity and blows the frame to white.
+// A camera farther than this from a star is treated as at this distance, so a
+// star seen from galaxy scale does not overflow the float32 intensity and blow
+// the frame to white.
 static constexpr double STAR_REF_MAX        = 1.0e13;   // metres (~solar-system reach)
 
+// The renderer ambient (Halogen's indirect-light intensity at unit exposure)
+// that the viewport's AMBIENT_MAX maps to. At 1.0 the ambient alone lights a
+// white surface to full display white, which blows out under any sun; half of
+// that is the brightest useful setting.
+static constexpr float  AMBIENT_RADIANCE_MAX = 0.5f;
+
+// A body takes the camera from its root only once it looks this many times larger
+// (see View_Root).
+static constexpr double ROOT_HANDOFF        = 1.25;
+
+// Points along a full orbit's trail before splitting; a trail covering part of
+// the orbit (VIEWPORT::TrailLength) gets that share of them.
 static constexpr int    TRAIL_SEGMENTS      = 128;
-static constexpr double TRAIL_FRACTION      = 0.75;
+
+// A trail segment is split while it is longer than TRAIL_SPLIT_RATIO of its
+// distance from the camera. Each point's tube radius follows its own camera
+// distance and the tube is interpolated between points, so a long segment
+// passing close to the camera would carry the radius of its far ends and draw
+// as a wedge (and its chord would stray from the orbit). Splitting near the
+// camera keeps the radius true and the curve on the orbit. TRAIL_SPLIT_DEPTH
+// bounds the halvings of one segment, TRAIL_POINT_MAX the points of one trail.
+static constexpr double TRAIL_SPLIT_RATIO   = 0.25;
+static constexpr int    TRAIL_SPLIT_DEPTH   = 40;
+static constexpr size_t TRAIL_POINT_MAX     = 2048;
 
 // Orbit trails are a visual aid, not scene geometry, so their tube radius is a
 // fraction of each point's distance from the camera -- a constant on-screen
@@ -197,8 +208,59 @@ static constexpr double TRAIL_SCREEN_PLANET = 0.0010;    // tube radius as a fra
 static constexpr double TRAIL_SCREEN_MOON   = 0.0005;
 static constexpr float  ORBIT_TRAIL_DIM     = 0.4f;      // orbit-trail colour dim factor
 
+// Orbit-trail intensity per orbiting system type, the SolarSystem app's
+// unselected-trail opacities. Against black, opacity is a colour multiplier.
+static constexpr float  TRAIL_OPACITY_PLANET = 0.45f;
+static constexpr float  TRAIL_OPACITY_MOON   = 0.20f;
+static constexpr float  TRAIL_OPACITY_DEBRIS = 0.25f;
+
+// Trail visibility. M is the parent system's bound and Q the orbiting system's
+// bound over M -- both read from the two nodes, nothing else. A trail starts to
+// appear when the camera comes within M * (1 + lead) of the parent system's
+// centre and brightens linearly to full strength at M. Q spans six decades in
+// practice (the Moon in Earth's system 4e-3, Ganymede in Jupiter's 7e-5, a 5 km
+// rock in Jupiter's 1e-7), so the lead is logarithmic in Q: 1 at
+// TRAIL_RATIO_REF (the Moon's lead), falling by 1 / TRAIL_RATIO_DECADES per
+// decade below it, clamped to [TRAIL_LEAD_MIN, 1] so even the smallest trail
+// fades in rather than popping on at M. The fade is quantized to
+// TRAIL_FADE_STEPS levels, because each level is a new colour.
+static constexpr double TRAIL_RATIO_REF     = 0.004;
+static constexpr double TRAIL_RATIO_DECADES = 5.0;
+static constexpr double TRAIL_LEAD_MIN      = 0.1;
+static constexpr double TRAIL_FADE_STEPS    = 32.0;
+
+// Trail rebuilds. A drawn trail is re-emitted unchanged until its live shape
+// (body phase, parent motion, tube thickness against the camera) has drifted
+// from it on screen. Trails are rebuilt most-drifted first, at most
+// TRAIL_BUILD_BUDGET per frame; a frame with budget to spare rebuilds trails
+// that have drifted only TRAIL_PREBUILD_PX, ahead of need, so the work stays
+// spread out instead of arriving all at once.
+static constexpr double TRAIL_PREBUILD_PX     = 0.2;
+static constexpr int    TRAIL_BUILD_BUDGET    = 16;
+
+// A curve's shape drift is measured against its nearest distance from the
+// camera, floored at this fraction of its reach, so a camera sitting on an orbit
+// (or on a guide) does not demand an exact curve every frame. A trail's
+// thickness drift is not floored: its tube radii were set from the camera's
+// distance at build time, so a camera that closes on a trail must rebuild it or
+// the near part draws too fat. A curve never built
+// counts as CURVE_UNBUILT_PX of drift.
+static constexpr double CURVE_NEAR_FLOOR      = 0.02;
+static constexpr double CURVE_UNBUILT_PX      = 1.0e30;
+
+// Pixel gates on a body's drawn diameter. A non-emissive body under
+// SPHERE_MIN_PX is not drawn (a star never is, see STAR_MIN_PX); a body
+// under GUIDE_MIN_PX has no guides. Once
+// drawn, an item hides only below PIXEL_GATE_HYSTERESIS of its threshold, so a
+// body on the line does not flicker. Guides are rebuilt once their live shape
+// has drifted GUIDE_ERROR_PX on screen.
+static constexpr double SPHERE_MIN_PX         = 1.0;
+static constexpr double GUIDE_MIN_PX          = 10.0;
+static constexpr double PIXEL_GATE_HYSTERESIS = 0.75;
+static constexpr double GUIDE_ERROR_PX        = 0.5;
+
 // Body orientation guides (Config.bLines). Built at the flatten seam, once the
-// render scale fixes each body's drawn (magnified) radius, and submitted as
+// camera fixes each body's drawn size on screen, and submitted as
 // curves. Tube thickness is a fraction of each point's distance from the eye (a
 // constant on-screen width); the rings sit GUIDE_SURFACE_LIFT x the drawn radius
 // and the axes reach GUIDE_AXIS_EXTEND x it.
@@ -214,31 +276,34 @@ static const RGB        GUIDE_RGB_MERIDIAN_0   = { 0.0f, 1.0f, 1.0f };   // long
 static const RGB        GUIDE_RGB_MERIDIAN_180 = { 1.0f, 0.0f, 1.0f };   // longitude 180 meridian, pole->-X->pole -- magenta
 static const RGB        GUIDE_RGB_BARYCENTER   = { 1.0f, 1.0f, 1.0f };   // line toward the barycenter the body orbits -- white
 
-// A distant celestial frame (a star system seen from across a galaxy) is far
-// too small to render as true-scale geometry -- its own body is sub-pixel and
-// the proximity gate never opens it into real stars. It is instead drawn as a
-// self-luminous impostor point whose radius is a constant fraction of its
-// distance from the camera, so it holds a fixed on-screen size (~a couple of
-// pixels) at any range and never vanishes below a pixel. Tunable.
-static constexpr double STARFIELD_SCREEN_FRAC = 0.0025;  // impostor radius as a fraction of camera distance
+// A star is drawn only once its surface has arrived, and is never hidden: its
+// sphere is drawn at least STAR_MIN_PX across, so it shrinks with distance down
+// to a small dot and holds there. Tunable.
+static constexpr double STAR_MIN_PX           = 2.0;     // least drawn diameter, pixels
 
 // Default camera frustum. The base vertical FOV assumes a reference viewport
-// height and is rescaled to the actual height. Clip planes are set in world
-// metres (then scaled to render units); depth is reverse-Z, so near is a small
-// fixed value and far only bounds culling and the shadow cascades.
+// height and is rescaled to the actual height. Clip planes are in real world
+// metres (1:1, no render scale).
+//
+// Filament's render projection is ALWAYS infinite-far reverse-Z (verified in
+// filament FCamera::projection: the near-only projection form plus the
+// GL->inverted-DX flip in getProjectionMatrix), so the depth buffer resolves 1:1
+// metres from a near floor out to infinity, and the "far" we hand Halogen only
+// sizes frustum culling + shadow cascades. Geometry submits in true metres
+// relative to a submit origin near the eye, near is a small local floor, and far
+// is the true scene reach (culling + shadows).
 static constexpr double DEFAULT_FOVY_DEG    = 60.0;      // base vertical field of view, degrees
 static constexpr int    REFERENCE_HEIGHT_PX = 1080;      // viewport height the base FOV assumes
 static constexpr double FAR_PLANE_MIN       = 1000.0;    // far-plane floor, world metres (~1 km)
-static constexpr double REVERSE_Z_NEAR_M    = 0.05;      // near plane, world metres; larger = more reverse-Z precision, but clips closer approaches
+static constexpr double REVERSE_Z_NEAR_M    = 0.05;      // near plane (world metres); larger = more reverse-Z precision, but clips closer approaches
 
-// A positional light farther from the camera than this (world metres) is
-// promoted to a "global" light: it bypasses Filament's froxel (clustered) grid
-// -- which is numerically reliable only within ~tens of km of the camera at a
-// mm-scale near plane -- and is evaluated on every lit fragment instead. This
-// is what lets a star or a light nested inside a hugely-scaled fabric still
-// light the scene. Kept well inside the froxel-safe band so promotion happens
-// before froxel precision degrades. Near lights stay froxel-culled (cheap,
-// shadowed).
+// A positional light farther from the camera than this (metres) is promoted to a
+// "global" light: it bypasses Filament's froxel (clustered) grid -- which is
+// numerically reliable only within ~tens of km of the camera at a mm-scale near
+// plane -- and is evaluated on every lit fragment instead. This is what lets a
+// star (~1e11 m away) or a light nested inside a hugely-scaled fabric still light
+// the scene. Kept well inside the froxel-safe band so promotion happens before
+// froxel precision degrades. Near lights stay froxel-culled (cheap, shadowed).
 static constexpr double GLOBAL_LIGHT_PROMOTE_M = 10000.0;
 
 static void ColorFromU32 (uint32_t nColor, RGB& rgb)
@@ -280,6 +345,53 @@ static MAT4 Mat4_Multiply (const MAT4& a, const MAT4& b)
    }
 
    return c;
+}
+
+// Affine inverse of a column-major TRS matrix (last row 0,0,0,1). Singular
+// input yields identity so a degenerate parent scale cannot collapse the walk.
+static MAT4 Mat4_Inverse (const MAT4& m)
+{
+   MAT4 mInverse = Mat4_Identity ();
+
+   double dA00 = m.d[0];
+   double dA01 = m.d[4];
+   double dA02 = m.d[8];
+   double dA10 = m.d[1];
+   double dA11 = m.d[5];
+   double dA12 = m.d[9];
+   double dA20 = m.d[2];
+   double dA21 = m.d[6];
+   double dA22 = m.d[10];
+
+   double dDet =
+      dA00 * (dA11 * dA22 - dA12 * dA21) -
+      dA01 * (dA10 * dA22 - dA12 * dA20) +
+      dA02 * (dA10 * dA21 - dA11 * dA20);
+
+   if (dDet > 1e-30  ||  dDet < -1e-30)
+   {
+      double dInvDet = 1.0 / dDet;
+
+      mInverse.d[0]  = (dA11 * dA22 - dA12 * dA21) * dInvDet;
+      mInverse.d[1]  = (dA12 * dA20 - dA10 * dA22) * dInvDet;
+      mInverse.d[2]  = (dA10 * dA21 - dA11 * dA20) * dInvDet;
+      mInverse.d[4]  = (dA02 * dA21 - dA01 * dA22) * dInvDet;
+      mInverse.d[5]  = (dA00 * dA22 - dA02 * dA20) * dInvDet;
+      mInverse.d[6]  = (dA01 * dA20 - dA00 * dA21) * dInvDet;
+      mInverse.d[8]  = (dA01 * dA12 - dA02 * dA11) * dInvDet;
+      mInverse.d[9]  = (dA02 * dA10 - dA00 * dA12) * dInvDet;
+      mInverse.d[10] = (dA00 * dA11 - dA01 * dA10) * dInvDet;
+
+      double dTranslateX = m.d[12];
+      double dTranslateY = m.d[13];
+      double dTranslateZ = m.d[14];
+
+      mInverse.d[12] = -(mInverse.d[0] * dTranslateX + mInverse.d[4] * dTranslateY + mInverse.d[8]  * dTranslateZ);
+      mInverse.d[13] = -(mInverse.d[1] * dTranslateX + mInverse.d[5] * dTranslateY + mInverse.d[9]  * dTranslateZ);
+      mInverse.d[14] = -(mInverse.d[2] * dTranslateX + mInverse.d[6] * dTranslateY + mInverse.d[10] * dTranslateZ);
+   }
+
+   return mInverse;
 }
 
 static MAT4 Mat4_FromTRS (const RMAP::MAP::MAP_OBJECT::VEC3& vTranslate, const RMAP::MAP::MAP_OBJECT::QUAT& qRotate, const RMAP::MAP::MAP_OBJECT::VEC3& vScale)
@@ -366,6 +478,27 @@ static RMAP::MAP::MAP_OBJECT::VEC3 Vec3_Cross (const RMAP::MAP::MAP_OBJECT::VEC3
    return vCross;
 }
 
+static double Vec3_Distance (const RMAP::MAP::MAP_OBJECT::VEC3& a, const RMAP::MAP::MAP_OBJECT::VEC3& b)
+{
+   double dX = a.dX - b.dX;
+   double dY = a.dY - b.dY;
+   double dZ = a.dZ - b.dZ;
+   return std::sqrt (dX * dX + dY * dY + dZ * dZ);
+}
+
+// The frame's rotation: its upper 3x3 with the frame's scale divided out.
+static void Mat4_Basis (const MAT4& m, double adBasis[9])
+{
+   double dScale = Mat4_Scale (m);
+   double dInv   = (dScale > 1.0e-300) ? 1.0 / dScale : 0.0;
+
+   for (int j = 0; j < 3; j++)
+   {
+      for (int i = 0; i < 3; i++)
+         adBasis[j * 3 + i] = m.d[j * 4 + i] * dInv;
+   }
+}
+
 // Ray against the panel quad. The quad is anchor + s * vAxisX + t * vAxisY
 // with s and t in [-0.5, 0.5] (the axes are the full width and height, and
 // the anchor is the centre). Accepts either face. dK is the ray distance.
@@ -437,11 +570,7 @@ static RMAP::MAP::MAP_OBJECT::VEC3 Camera_ScreenUp (const RMAP::MAP::MAP_OBJECT:
    return Vec3_Cross (vRight, vForward);
 }
 
-// Scene is sized so its root-anchored bounding sphere maps to this many render
-// units, keeping coordinates float-friendly and framed by the default camera.
-// FOV-scaled panel height is a fraction of that framed view; the width follows
-// the quad's aspect. Node-scale panels ignore the fraction.
-static constexpr double TARGET_EXTENT    = 5.0;
+// FOV-mode panel height is this fraction of the scene reach, in metres.
 static constexpr double PANEL_FOV_HEIGHT = 0.26;
 
 // Layout pixels from the authored size. A zero axis follows dAspect so the
@@ -496,12 +625,12 @@ static void Panel_ResolveRaster (int nWidth, int nHeight, int nDensity, double d
    dDensity = static_cast<float> (nDen);
 }
 
-// Quad axes in render units. Column 0 is the panel's right (full width),
-// column 1 its up (full height), column 2 a unit normal. FOV size ignores
-// the node's scale. Node size is Bound.xy metres times the world-matrix
-// column lengths (accumulated scale) times dRenderScale. Billboard modes
+// Quad axes in metres. Column 0 is the panel's right (full width), column 1
+// its up (full height), column 2 a unit normal. Node size is Bound.xy metres
+// times the world-matrix column lengths (accumulated scale). dFovHeight is the
+// FOV-mode height in metres; FOV size ignores the node's scale. Billboard modes
 // replace the node's rotation; kOFF keeps it.
-static void Panel_Axes (uint8_t bScale, uint8_t bBillboard, const MAT4& mWorld, double dBoundW, double dBoundH, double dRenderScale, const RMAP::MAP::MAP_OBJECT::VEC3& vAnchor, const RMAP::MAP::MAP_OBJECT::VEC3& vEye, const RMAP::MAP::MAP_OBJECT::VEC3& vScreenUp, RMAP::MAP::MAP_OBJECT::VEC3& vAxisX, RMAP::MAP::MAP_OBJECT::VEC3& vAxisY, RMAP::MAP::MAP_OBJECT::VEC3& vAxisZ)
+static void Panel_Axes (uint8_t bScale, uint8_t bBillboard, const MAT4& mWorld, double dBoundW, double dBoundH, double dFovHeight, const RMAP::MAP::MAP_OBJECT::VEC3& vAnchor, const RMAP::MAP::MAP_OBJECT::VEC3& vEye, const RMAP::MAP::MAP_OBJECT::VEC3& vScreenUp, RMAP::MAP::MAP_OBJECT::VEC3& vAxisX, RMAP::MAP::MAP_OBJECT::VEC3& vAxisY, RMAP::MAP::MAP_OBJECT::VEC3& vAxisZ)
 {
    RMAP::MAP::MAP_OBJECT::VEC3 vCol0 = Mat4_Column (mWorld, 0);
    RMAP::MAP::MAP_OBJECT::VEC3 vCol1 = Mat4_Column (mWorld, 1);
@@ -512,13 +641,13 @@ static void Panel_Axes (uint8_t bScale, uint8_t bBillboard, const MAT4& mWorld, 
 
    if (bNode)
    {
-      dWidth  = dBoundW * vCol0.Length () * dRenderScale;
-      dHeight = dBoundH * vCol1.Length () * dRenderScale;
+      dWidth  = dBoundW * vCol0.Length ();
+      dHeight = dBoundH * vCol1.Length ();
    }
    else
    {
       double dAspect = (dBoundH > 0.0) ? (dBoundW / dBoundH) : 1.0;
-      dHeight = PANEL_FOV_HEIGHT * TARGET_EXTENT;
+      dHeight = dFovHeight;
       dWidth  = dHeight * dAspect;
    }
 
@@ -526,8 +655,8 @@ static void Panel_Axes (uint8_t bScale, uint8_t bBillboard, const MAT4& mWorld, 
    {
       if (bNode)
       {
-         vAxisX = vCol0 * (dBoundW * dRenderScale);
-         vAxisY = vCol1 * (dBoundH * dRenderScale);
+         vAxisX = vCol0 * dBoundW;
+         vAxisY = vCol1 * dBoundH;
       }
       else
       {
@@ -584,19 +713,76 @@ static void Panel_Axes (uint8_t bScale, uint8_t bBillboard, const MAT4& mWorld, 
    }
 }
 
-// A body's visible radius from its true radius (metres) and the scene scale.
-static float MagnifyRadius (double dRadiusM, double dScale, bool bMoon)
+// TEMPORARY -- format a number with thousands separators (e.g. 1,233,432.5) for
+// the MOVE diagnostic. MSVC's printf has no grouping flag, so group by hand.
+// Remove with the rest of the diag.
+static std::string CommaGroup (double dValue, int nDecimals)
 {
-   double dRender = BODY_MAG * std::pow (dRadiusM * dScale, BODY_EXP);
+   char szRaw[64];
+   std::snprintf (szRaw, sizeof (szRaw), "%.*f", nDecimals, dValue);
 
-   if (bMoon)
-      dRender *= MOON_SIZE_FACTOR;
-   if (dRender < MIN_SPHERE_RADIUS)
-      dRender = MIN_SPHERE_RADIUS;
+   std::string sRaw (szRaw);
+   bool        bNeg = (!sRaw.empty ()  &&  sRaw[0] == '-');
+   if (bNeg)
+      sRaw.erase (sRaw.begin ());
 
-   return static_cast<float> (dRender);
+   std::string::size_type nDot  = sRaw.find ('.');
+   std::string            sInt  = (nDot == std::string::npos) ? sRaw : sRaw.substr (0, nDot);
+   std::string            sFrac = (nDot == std::string::npos) ? ""   : sRaw.substr (nDot);
+
+   std::string sGrouped;
+   int         nCount = 0;
+   for (std::string::size_type i = sInt.size (); i > 0; --i)
+   {
+      sGrouped.insert (sGrouped.begin (), sInt[i - 1]);
+      if (++nCount % 3 == 0  &&  i > 1)
+         sGrouped.insert (sGrouped.begin (), ',');
+   }
+
+   std::string sResult = (bNeg ? "-" : "") + sGrouped + sFrac;
+   return sResult;
 }
 
+// Every submitted position is relative to a submit origin near the eye, so it
+// stays small near the camera even when the eye is astronomically far from the
+// world origin. This is essential -- the caller narrows to float32, and an
+// absolute submit at eye-magnitude ~1e11 m has a ~tens-of-km ulp that would
+// quantize nearby geometry onto one grid cell, collapsing coincident curve
+// points and crashing the tube builder in anariRenderFrame. The origin holds
+// still while the eye moves, so geometry that did not move submits the same
+// floats and the renderer re-uploads nothing; it snaps to the eye once the eye
+// has drifted SUBMIT_ORIGIN_SNAP times its altitude above the nearest surface.
+// float32 keeps about 6e-8 of a value, so the error at the eye is then about
+// 6e-6 of that altitude, far below a pixel on the nearest surface. pFrame names
+// the frame vEye is in (null for the world frame); a new frame always snaps.
+static constexpr double SUBMIT_ORIGIN_SNAP  = 100.0;
+static constexpr double SUBMIT_ORIGIN_MIN_M = 1.0;   // altitude floor, metres
+
+static RMAP::MAP::MAP_OBJECT::VEC3 Submit_Origin (VIEWPORT::COMPOSITOR_STATE& rState, const RMAP::MAP::MAP_OBJECT::VEC3& vEye, double dAltitude, const NODE* pFrame)
+{
+   double dSnap = SUBMIT_ORIGIN_SNAP * std::max (dAltitude, SUBMIT_ORIGIN_MIN_M);
+
+   if (!rState.m_bOrigin_Submit  ||  rState.m_pOrigin_Frame != pFrame  ||  !(Vec3_Distance (vEye, rState.m_vOrigin_Submit) <= dSnap))
+   {
+      rState.m_vOrigin_Submit = vEye;
+      rState.m_pOrigin_Frame  = pFrame;
+      rState.m_bOrigin_Submit = true;
+   }
+
+   return rState.m_vOrigin_Submit;
+}
+
+// Re-express a point relative to the submit origin, in double.
+static RMAP::MAP::MAP_OBJECT::VEC3 Submit_Relative (const RMAP::MAP::MAP_OBJECT::VEC3& vSubmit, const RMAP::MAP::MAP_OBJECT::VEC3& vPoint)
+{
+   RMAP::MAP::MAP_OBJECT::VEC3 vRel = { vPoint.dX - vSubmit.dX, vPoint.dY - vSubmit.dY, vPoint.dZ - vSubmit.dZ };
+
+   return vRel;
+}
+
+// A scene with real, non-zero content: the reach (largest node distance from the
+// world origin, in metres) exceeds this floor. Used to gate framing and clip
+// planes -- there is no render scale.
 static constexpr double MIN_REACH     = 1e-6;
 
 // Proximity-driven lazy loading (screen-space LOD): a map-managed node loads its
@@ -631,6 +817,34 @@ static constexpr double PROXIMITY_UNLOAD_ANGULAR_RATIO = 0.01;
 // town-scale tiles resident at comfortable zoom; drop toward 0.01 for maximum
 // detail. Kept >= PROXIMITY_UNLOAD_ANGULAR_RATIO so the hysteresis band is valid.
 static constexpr double TERRESTRIAL_LOAD_ANGULAR_RATIO = 0.05;
+
+// Drawable leaf bodies (star / planet / moon / debris) get their own appear /
+// persist thresholds on their true radius. The system thresholds above would
+// load a body's surface only once it is a large disc and drop it while still
+// plainly visible, so a body instead loads and unloads at (nearly) the SAME
+// distance, while it is still a dot of a pixel or two (Earth loads ~7 million
+// km out). The two ratios are kept very close on purpose: the thin gap is just
+// enough hysteresis to stop per-frame Expand/Collapse flicker at the boundary
+// (in absolute terms the band is still ~900 thousand km wide for Earth, far
+// wider than any camera jitter). Tune to taste: a larger load ratio appears
+// nearer/later; a smaller unload ratio persists slightly farther. Keep
+// LOAD >= UNLOAD.
+static constexpr double BODY_LOAD_ANGULAR_RATIO   = 0.0009;   // appear  (~0.10 deg disc, a small dot)
+static constexpr double BODY_UNLOAD_ANGULAR_RATIO = 0.0008;   // vanish  (~0.09 deg disc, just beyond appear)
+
+// Body-bearing SYSTEM nodes (planet / moon / debris systems) are the direct
+// parents of drawable bodies: a planet's body node only exists while its planet
+// system is expanded, and collapsing the system erases the body. With the default
+// system band (0.15 load / 0.01 unload) the parent expands ~15x nearer than it
+// collapses, so a planet pops in already huge but lingers out to a tiny dot --
+// a glaring load/unload asymmetry. These systems therefore get a NEAR-SYMMETRIC
+// band so the body appears and disappears at essentially the same distance. UNLOAD
+// matches the default (where a planet reads as a small dot); LOAD sits just above
+// it -- the thin gap is hysteresis only. (Their own-bound is the satellite-orbit
+// radius, not the body; the body's own BODY_* thresholds still gate when its
+// surface streams once the system is resident.)
+static constexpr double BODY_SYSTEM_LOAD_ANGULAR_RATIO   = 0.011;   // expand (parent reveals its body)
+static constexpr double BODY_SYSTEM_UNLOAD_ANGULAR_RATIO = 0.01;    // collapse (same distance, minus hysteresis)
 
 static int64_t s_nGlobalFrameSeq = 0;
 
@@ -726,67 +940,84 @@ void AGENT::COMPOSITOR::Execute_Destroy (JOB_COMPOSITOR* pJob_Compositor)
 }
 
 // Carried parent->child during traversal. mWorld is the accumulated world
-// transform in SI metres (double); the render scale is applied later, at the
-// single flatten seam, so the SOM stays meters end to end. dRadius/fColor/bStar
-// hand celestial body appearance from a system/body node down to its surface.
-// vBary/bBary carry the barycenter the nearest orbiting ancestor moves about
-// (the origin of that ancestor's parent frame) down to its surfaces for the guides.
+// transform in SI metres (double); it is narrowed to float at the single flatten
+// seam and rendered 1:1, so the SOM stays metres end to end.
+// nType/dExtent/dSize describe the frame's own node -- a child's parent -- for
+// the celestial spread, for trail visibility, and for a surface's body.
 struct WORLD_FRAME
 {
    MAT4                          mWorld  = { { 1.0, 0.0, 0.0, 0.0,  0.0, 1.0, 0.0, 0.0,  0.0, 0.0, 1.0, 0.0,  0.0, 0.0, 0.0, 1.0 } };
-   double                        dRadius = 0.0;
-   float                         fColor  = 0.0f;
-   bool                          bStar   = false;
-   bool                          bMoon   = false;
-   RMAP::MAP::MAP_OBJECT::VEC3   vBary   = { 0.0, 0.0, 0.0 };   // metres
-   bool                          bBary   = false;
+   int                           nType   = -1;                  // celestial type of the frame's node, or -1
+   double                        dExtent = 0.0;                 // the frame's node's learned extent, metres
+   double                        dSize   = 0.0;                 // the frame's node's bound (largest semi-axis), metres
 };
 
-// Everything is gathered during traversal in SI metres (double); the single
-// per-scene render scale is applied once, at the flatten seam, when these are
-// turned into the renderer's float structures. No AU, no per-emit scaling.
+// Everything is gathered during traversal in SI metres (double); at the flatten
+// seam these are narrowed to the renderer's float structures and rendered 1:1
+// (no render scale). No AU, no per-emit scaling.
 struct BOX_BUILD
 {
    MAT4  mWorld;                 // metres
    RGB   rgbColor;
 };
 
+// A drawable's identity across frames, for the renderer's keyed sync: the
+// emitting node's address times eight plus a slot (0..7), so one node can emit
+// several curves (a trail, or a surface's guides) under distinct keys. Node
+// addresses are distinct while the nodes live, so keys never collide.
+static uint64_t Node_Key (const NODE* pNode, uint64_t qwSlot)
+{
+   return static_cast<uint64_t> (reinterpret_cast<uintptr_t> (pNode)) * 8 + qwSlot;
+}
+
 struct SPHERE_BUILD
 {
+   uint64_t                      qwKey;                // Node_Key of the surface node
    RMAP::MAP::MAP_OBJECT::VEC3   vPosition;             // metres
-   double                        dRadiusM;             // true body radius, metres
-   bool                          bMoon;
+   double                        dRadiusM;             // the surface's own radius, metres
+   double                        dBoundM;              // its body's bounding-sphere radius (atmosphere included), metres
    bool                          bEmissive;
+   bool                          bRoot;                // body may carry the camera (see View_Root)
+   bool                          bTerrestrial;         // body is a planet or moon
+   NODE*                         pAnchor = nullptr;    // the body node the camera anchors to (see View_Root)
    RGB                           rgbColor;
    const uint8_t*                pTex = nullptr;
    DIM2                          dimTexture = { 0, 0 };
    MAT4                          mOrient = Mat4_Identity ();   // body orientation (rotation only); ties the texture to the body
 };
 
-struct CURVE_BUILD
+// The bounding sphere of a celestial node whose contents are not resident this
+// frame (see TraverseNode). Metres.
+struct BOUND_BUILD
 {
-   std::vector<CURVE_POINT> aPoints;   // x/y/z and fRadius in metres
-   RGB   rgbColor;
+   RMAP::MAP::MAP_OBJECT::VEC3   vPosition;
+   double                        dBoundM;
 };
 
-// One impostor point gathered during traversal for the batched star field.
-// vPosition is the body's world position in metres; the render scale and the
-// screen-constant radius are applied together at the flatten seam, where the
-// live camera is known.
-struct STARFIELD_BUILD
+// One orbit trail gathered during traversal. Only what decides whether the trail
+// is drawn and whether it must be rebuilt is gathered here; the points are
+// computed later, and only for the trails that need it (see Trails_Build).
+struct TRAIL_BUILD
 {
-   RMAP::MAP::MAP_OBJECT::VEC3   vPosition;   // metres
-   RGB                           rgbColor;
+   uint64_t                           qwKey;          // Node_Key of the system node
+   RMAP::MAP::MAP_OBJECT_CELESTIAL*   pCelestial;     // the orbiting system; valid while the live lock is held
+   MAT4                               mParent;        // parent frame the orbit lives in, metres
+   RMAP::MAP::MAP_OBJECT::VEC3        vHead;          // the system's world position, metres
+   double                             dFactor;        // spread factor on the orbit points
+   double                             dScreenFrac;    // tube radius as a fraction of camera distance
+   double                             dRatio;         // the system's bound over its parent system's bound (both as authored)
+   double                             dSize_Parent;   // the parent system's bound as drawn (spread factor applied), metres
+   RGB                                rgbColor;
 };
 
 struct GUIDE_BUILD
 {
+   uint64_t                      qwKey;                // Node_Key of the surface node, slot 0; each guide adds its own slot
    RMAP::MAP::MAP_OBJECT::VEC3   vCenter;              // metres
    RMAP::MAP::MAP_OBJECT::VEC3   vAxisX;               // body axes, world, unit
    RMAP::MAP::MAP_OBJECT::VEC3   vAxisY;
    RMAP::MAP::MAP_OBJECT::VEC3   vAxisZ;
    double                        dRadiusM;             // true body radius, metres
-   bool                          bMoon;
    RMAP::MAP::MAP_OBJECT::VEC3   vBaryDir;             // toward the barycenter, world, unit
    bool                          bBary;
 };
@@ -798,8 +1029,8 @@ struct LIGHT_BUILD
    RGB                           rgbColor      = { 1.0f, 1.0f, 0.95f };  // defaults match a warm star key light
    float                         fIntensity    = 4.0f;
    double                        dWorldScale   = 1.0;                    // accumulated linear scale at the light's node frame
-   bool                          bCompensate   = true;                   // apply (worldScale * renderScale)^2 invariance to a point/spot light
-   bool                          bStar         = false;                  // engine-generated star light: always global (see flatten)
+   bool                          bCompensate   = true;                   // apply worldScale^2 falloff invariance to a point/spot light
+   bool                          bStar         = false;                  // engine-generated star light: always global; intensity from the camera's distance (see flatten)
    int                           eType         = LIGHT_DATA::kPOINT;
    float                         fOpeningAngle = 0.0f;                   // spot cone opening, radians
    float                         fFalloffAngle = 0.0f;                   // spot cone penumbra, radians
@@ -850,7 +1081,57 @@ struct MESH_BUILD
 // reflects what the node actually draws. Only the immediate children are walked --
 // enough to recover Earth's true 11,183 km reach, and it keeps the cost proportional
 // to the fan-out of the node being tested rather than to the whole subtree.
-static double Node_ExtentMeasured (NODE* pNode, const MAT4& mWorld, const RMAP::MAP::MAP_OBJECT::VEC3& vWorld, double dExtentOwn, int64_t tmNow)
+// Celestial spread: the viewport's spread multiplier scales a celestial object's
+// computed position in its parent by a power of it, chosen by the object's type
+// and the system it sits directly under:
+//   - star systems and every type above them: the square
+//   - a planet, moon, debris or satellite system directly under a star system
+//     (so a comet's debris system too): the multiplier itself
+//   - a moon system directly under a planet system: its square root
+// Everything else keeps its true position -- notably the rings (debris systems)
+// and satellite systems that hug a planet. nParentType is the parent's
+// celestial type, or -1 when the parent is not celestial.
+static double Spread_Factor (const RMAP::MAP::MAP_OBJECT* pObj, uint8_t bType, int nParentType, double dSpread)
+{
+   double dFactor = 1.0;
+
+   if (pObj->m_wClass == RMAP::MAP::MAP_OBJECT_CLASS_CELESTIAL)
+   {
+      bool bSystem = (bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_PLANETSYSTEM
+                  ||  bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_MOONSYSTEM
+                  ||  bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_DEBRISSYSTEM
+                  ||  bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_SATELLITESYSTEM);
+
+      if (bType <= RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_STARSYSTEM)
+         dFactor = dSpread * dSpread;
+      else if (bSystem  &&  nParentType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_STARSYSTEM)
+         dFactor = dSpread;
+      else if (bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_MOONSYSTEM  &&  nParentType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_PLANETSYSTEM)
+         dFactor = std::sqrt (dSpread);
+   }
+
+   return dFactor;
+}
+
+// A node's celestial type, or -1 when it is absent or not celestial.
+static int Node_CelestialType (NODE* pNode)
+{
+   int nType = -1;
+
+   RMAP::MAP::MAP_OBJECT* pObj = pNode ? pNode->Map_Object () : nullptr;
+
+   if (pObj  &&  pObj->m_wClass == RMAP::MAP::MAP_OBJECT_CLASS_CELESTIAL)
+   {
+      RMAP::MAP::MAP_OBJECT_POD Pod;
+      pObj->GetPOD (Pod);
+      nType = Pod.Type.bType;
+   }
+
+   return nType;
+}
+
+// nType is pNode's own celestial type (its children's parent type), or -1.
+static double Node_ExtentMeasured (NODE* pNode, int nType, const MAT4& mWorld, const RMAP::MAP::MAP_OBJECT::VEC3& vWorld, double dExtentOwn, int64_t tmNow, double dSpread)
 {
    double dExtent = dExtentOwn;
 
@@ -871,6 +1152,8 @@ static double Node_ExtentMeasured (NODE* pNode, const MAT4& mWorld, const RMAP::
          pChildObj->Position (tmNow, vPosition);
          pChildObj->Rotation (tmNow, qRotation);
          pChildObj->Scale (vScale);
+
+         vPosition = vPosition * Spread_Factor (pChildObj, ChildPod.Type.bType, nType, dSpread);
 
          MAT4 mChild = Mat4_Multiply (mWorld, Mat4_FromTRS (vPosition, qRotation, vScale));
 
@@ -899,25 +1182,61 @@ static double Node_ExtentMeasured (NODE* pNode, const MAT4& mWorld, const RMAP::
    return dExtent;
 }
 
+// A node's own local transform (metres). MAP_OBJECT_CELESTIAL::Position already
+// folds any Keplerian orbit in (it defers to PositionAtTick), so this single
+// helper is the authoritative placement of a node relative to its parent: every
+// walk and every frame transform places a node with it. The spread slider pulls
+// orbits in (see Spread_Factor); everything else stays 1:1 (metres). The
+// parent's type is read from the node's own parent, not from the walk.
+static MAT4 Node_LocalTRS (NODE* pNode, int64_t tmNow, double dSpread)
+{
+   MAT4 mLocal = Mat4_Identity ();
+
+   RMAP::MAP::MAP_OBJECT* pObj = pNode ? pNode->Map_Object () : nullptr;
+
+   if (pObj)
+   {
+      RMAP::MAP::MAP_OBJECT_POD Pod;
+      pObj->GetPOD (Pod);
+
+      RMAP::MAP::MAP_OBJECT::VEC3 vPosition = { 0.0, 0.0, 0.0 };
+      RMAP::MAP::MAP_OBJECT::QUAT qRotation = { 0.0, 0.0, 0.0, 1.0 };
+      RMAP::MAP::MAP_OBJECT::VEC3 vScale    = { 1.0, 1.0, 1.0 };
+
+      pObj->Position (tmNow, vPosition);
+      pObj->Rotation (tmNow, qRotation);
+      pObj->Scale (vScale);
+
+      vPosition = vPosition * Spread_Factor (pObj, Pod.Type.bType, Node_CelestialType (pNode->Parent ()), dSpread);
+
+      mLocal = Mat4_FromTRS (vPosition, qRotation, vScale);
+   }
+
+   return mLocal;
+}
+
 // Build the orientation guides for one body: its three axes (X red, Y green, Z
 // blue), its equator (body XY plane, yellow), its two half-meridians in the body
 // XZ plane (longitude 0 through +X cyan, longitude 180 through -X magenta), and --
 // when bBary -- a white line toward the barycenter the body orbits. Runs at the
-// flatten seam: vEye and the emitted curves are in render units, and the rings
-// hug the same magnified radius the sphere emit draws. Axes run from the centre
-// out past the surface; their inner half is occluded by the body, like each
-// ring's far arc.
-static void Guides_Build (const GUIDE_BUILD& Guide_Build, double dRenderScale, const RMAP::MAP::MAP_OBJECT::VEC3& vEye, std::vector<CURVE_DATA>& aCurve_Data)
+// flatten seam: vEye and the emitted curves are world metres (the cache keeps
+// them there; the emit makes them submit-relative), and the rings hug the same
+// radius the sphere emit draws. Axes run from the centre out past the surface;
+// their inner half is occluded by the body, like each ring's far arc.
+static void Guides_Build (const GUIDE_BUILD& Guide_Build, const RMAP::MAP::MAP_OBJECT::VEC3& vEye, std::vector<CURVE_DATA>& aCurve_Data)
 {
-   RMAP::MAP::MAP_OBJECT::VEC3 vCenter = Guide_Build.vCenter * dRenderScale;
+   RMAP::MAP::MAP_OBJECT::VEC3 vCenter = Guide_Build.vCenter;
    RMAP::MAP::MAP_OBJECT::VEC3 vX      = Guide_Build.vAxisX;
    RMAP::MAP::MAP_OBJECT::VEC3 vY      = Guide_Build.vAxisY;
    RMAP::MAP::MAP_OBJECT::VEC3 vZ      = Guide_Build.vAxisZ;
-   double                      dRadius = MagnifyRadius (Guide_Build.dRadiusM, dRenderScale, Guide_Build.bMoon) * GUIDE_SURFACE_LIFT;
+   double                      dRadius = Guide_Build.dRadiusM * GUIDE_SURFACE_LIFT;
 
-   auto fnPush = [&] (const std::vector<RMAP::MAP::MAP_OBJECT::VEC3>& aPt, const RGB& rgb)
+   // Each guide has a fixed slot, so its key holds whether or not the
+   // barycenter line is drawn.
+   auto fnPush = [&] (const std::vector<RMAP::MAP::MAP_OBJECT::VEC3>& aPt, const RGB& rgb, uint64_t qwSlot)
    {
       CURVE_DATA Curve_Data;
+      Curve_Data.qwKey    = Guide_Build.qwKey + qwSlot;
       Curve_Data.rgbColor = rgb;
       Curve_Data.aPoints.reserve (aPt.size ());
       for (const RMAP::MAP::MAP_OBJECT::VEC3& vPt : aPt)
@@ -932,18 +1251,18 @@ static void Guides_Build (const GUIDE_BUILD& Guide_Build, double dRenderScale, c
    };
 
    double dAxisEnd = dRadius * GUIDE_AXIS_EXTEND;
-   fnPush ({ vCenter, { vCenter.dX + vX.dX * dAxisEnd, vCenter.dY + vX.dY * dAxisEnd, vCenter.dZ + vX.dZ * dAxisEnd } }, GUIDE_RGB_X);
-   fnPush ({ vCenter, { vCenter.dX + vY.dX * dAxisEnd, vCenter.dY + vY.dY * dAxisEnd, vCenter.dZ + vY.dZ * dAxisEnd } }, GUIDE_RGB_Y);
-   fnPush ({ vCenter, { vCenter.dX + vZ.dX * dAxisEnd, vCenter.dY + vZ.dY * dAxisEnd, vCenter.dZ + vZ.dZ * dAxisEnd } }, GUIDE_RGB_Z);
+   fnPush ({ vCenter, { vCenter.dX + vX.dX * dAxisEnd, vCenter.dY + vX.dY * dAxisEnd, vCenter.dZ + vX.dZ * dAxisEnd } }, GUIDE_RGB_X, 1);
+   fnPush ({ vCenter, { vCenter.dX + vY.dX * dAxisEnd, vCenter.dY + vY.dY * dAxisEnd, vCenter.dZ + vY.dZ * dAxisEnd } }, GUIDE_RGB_Y, 2);
+   fnPush ({ vCenter, { vCenter.dX + vZ.dX * dAxisEnd, vCenter.dY + vZ.dY * dAxisEnd, vCenter.dZ + vZ.dZ * dAxisEnd } }, GUIDE_RGB_Z, 3);
 
    if (Guide_Build.bBary)
    {
       const RMAP::MAP::MAP_OBJECT::VEC3& vBaryDir = Guide_Build.vBaryDir;
-      fnPush ({ vCenter, { vCenter.dX + vBaryDir.dX * dAxisEnd, vCenter.dY + vBaryDir.dY * dAxisEnd, vCenter.dZ + vBaryDir.dZ * dAxisEnd } }, GUIDE_RGB_BARYCENTER);
+      fnPush ({ vCenter, { vCenter.dX + vBaryDir.dX * dAxisEnd, vCenter.dY + vBaryDir.dY * dAxisEnd, vCenter.dZ + vBaryDir.dZ * dAxisEnd } }, GUIDE_RGB_BARYCENTER, 4);
    }
 
    // Rings as arcs over two basis vectors: center + R*(cos t * A + sin t * B).
-   auto fnArc = [&] (double dStart, double dEnd, int nSeg, const RMAP::MAP::MAP_OBJECT::VEC3& vA, const RMAP::MAP::MAP_OBJECT::VEC3& vB, const RGB& rgb)
+   auto fnArc = [&] (double dStart, double dEnd, int nSeg, const RMAP::MAP::MAP_OBJECT::VEC3& vA, const RMAP::MAP::MAP_OBJECT::VEC3& vB, const RGB& rgb, uint64_t qwSlot)
    {
       std::vector<RMAP::MAP::MAP_OBJECT::VEC3> aPt;
       aPt.reserve (nSeg + 1);
@@ -954,18 +1273,337 @@ static void Guides_Build (const GUIDE_BUILD& Guide_Build, double dRenderScale, c
          double dSin = std::sin (dT) * dRadius;
          aPt.push_back ({ vCenter.dX + vA.dX * dCos + vB.dX * dSin, vCenter.dY + vA.dY * dCos + vB.dY * dSin, vCenter.dZ + vA.dZ * dCos + vB.dZ * dSin });
       }
-      fnPush (aPt, rgb);
+      fnPush (aPt, rgb, qwSlot);
    };
 
    // Equator over the full turn in (X, Y); each half-meridian over a half turn in
    // (X, Z): longitude 0 runs pole -> +X -> pole, longitude 180 pole -> -X -> pole.
    double dHalfPi = TWO_PI * 0.25;
-   fnArc (0.0,       TWO_PI,                 GUIDE_SEGMENTS,     vX, vY, GUIDE_RGB_EQUATOR);
-   fnArc (-dHalfPi,  dHalfPi,                GUIDE_SEGMENTS / 2, vX, vZ, GUIDE_RGB_MERIDIAN_0);
-   fnArc ( dHalfPi,  dHalfPi + TWO_PI * 0.5, GUIDE_SEGMENTS / 2, vX, vZ, GUIDE_RGB_MERIDIAN_180);
+   fnArc (0.0,       TWO_PI,                 GUIDE_SEGMENTS,     vX, vY, GUIDE_RGB_EQUATOR,      5);
+   fnArc (-dHalfPi,  dHalfPi,                GUIDE_SEGMENTS / 2, vX, vZ, GUIDE_RGB_MERIDIAN_0,   6);
+   fnArc ( dHalfPi,  dHalfPi + TWO_PI * 0.5, GUIDE_SEGMENTS / 2, vX, vZ, GUIDE_RGB_MERIDIAN_180, 7);
 }
 
-static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t tmNow, SNEEZE::ENGINE* pEngine, std::vector<SPHERE_BUILD>& aSphere, std::vector<CURVE_BUILD>& aCurve_Build, std::vector<STARFIELD_BUILD>& aStarfield, std::vector<GUIDE_BUILD>& aGuide, std::vector<LIGHT_BUILD>& aLight, std::vector<BOX_BUILD>& aBox, std::vector<PANEL_BUILD>& aPanel, std::vector<MESH_BUILD>& aMesh, double& dMaxReach, const RMAP::MAP::MAP_OBJECT::VEC3& vEyeMetre, double dAngularRatio, std::vector<std::pair<CONTAINER*, uint64_t>>& aExpand, std::vector<std::pair<CONTAINER*, uint64_t>>& aCollapse, bool bLines, bool bPoseReady, std::unordered_map<uint64_t, double>& mapExtent)
+// A body's drawn diameter in pixels; from inside, the body spans a half turn.
+static double Sphere_Pixels (double dRadius, double dEye, double dPixelPerRad)
+{
+   double dAngle = TWO_PI * 0.5;
+
+   if (dEye > dRadius)
+      dAngle = 2.0 * std::asin (dRadius / dEye);
+
+   return dAngle * dPixelPerRad;
+}
+
+// The X, Y, Z and barycenter directions a body's guides are drawn along.
+static void Guide_Axes (const GUIDE_BUILD& Guide_Build, double adAxis[12])
+{
+   const RMAP::MAP::MAP_OBJECT::VEC3* avAxis[4] = { &Guide_Build.vAxisX, &Guide_Build.vAxisY, &Guide_Build.vAxisZ, &Guide_Build.vBaryDir };
+
+   for (int i = 0; i < 4; i++)
+   {
+      bool bAxis = (i < 3  ||  Guide_Build.bBary);
+      adAxis[i * 3 + 0] = bAxis ? avAxis[i]->dX : 0.0;
+      adAxis[i * 3 + 1] = bAxis ? avAxis[i]->dY : 0.0;
+      adAxis[i * 3 + 2] = bAxis ? avAxis[i]->dZ : 0.0;
+   }
+}
+
+// How far, in pixels, a body's drawn guides are from the guides a rebuild would
+// draw now. The centre's motion, the axes' turn and the radius change bound how
+// far any guide point moved; a camera move changes the tube thickness. Metres.
+static double Guide_Error (const VIEWPORT::COMPOSITOR_STATE::SURFACE_CACHE& Surface_Cache, const RMAP::MAP::MAP_OBJECT::VEC3& vCenter, const double adAxis[12], double dRadius, double dEye, double dPixelPerRad)
+{
+   double dError = CURVE_UNBUILT_PX;
+
+   if (!Surface_Cache.aGuide.empty ()  &&  Surface_Cache.dEye > 0.0  &&  dEye > 0.0)
+   {
+      double dTurn = 0.0;
+      for (int i = 0; i < 12; i++)
+         dTurn = std::max (dTurn, std::fabs (adAxis[i] - Surface_Cache.adAxis[i]));
+
+      double dReach   = dRadius * GUIDE_AXIS_EXTEND;
+      double dMove    = Vec3_Distance (vCenter, Surface_Cache.vCenter) + dTurn * dReach + std::fabs (dRadius - Surface_Cache.dRadius) * GUIDE_AXIS_EXTEND;
+      double dNear    = std::max (dEye - dReach, dReach * CURVE_NEAR_FLOOR);
+      double dRatio   = std::max (dEye / Surface_Cache.dEye, Surface_Cache.dEye / dEye);
+      double dShapePx = dMove / dNear * dPixelPerRad;
+      double dThickPx = 2.0 * GUIDE_SCREEN_FRAC * dPixelPerRad * (dRatio - 1.0);
+
+      dError = std::max (dShapePx, dThickPx);
+   }
+
+   return dError;
+}
+
+// A trail's strength, 0 (not drawn) to 1, from the camera's distance to the
+// parent system's centre (see TRAIL_FADE_*). Metres.
+static double Trail_Fade (const TRAIL_BUILD& Trail_Build, const RMAP::MAP::MAP_OBJECT::VEC3& vEye)
+{
+   RMAP::MAP::MAP_OBJECT::VEC3 vOrigin = { Trail_Build.mParent.d[12], Trail_Build.mParent.d[13], Trail_Build.mParent.d[14] };
+
+   double dLead  = TRAIL_LEAD_MIN;
+   double dFade  = 0.0;
+   double dEye   = Vec3_Distance (vEye, vOrigin);
+   double dFull  = Trail_Build.dSize_Parent;
+
+   if (Trail_Build.dRatio > 0.0)
+      dLead = std::min (std::max (1.0 + std::log10 (Trail_Build.dRatio / TRAIL_RATIO_REF) / TRAIL_RATIO_DECADES, TRAIL_LEAD_MIN), 1.0);
+
+   double dStart = dFull * (1.0 + dLead);
+
+   if (dEye <= dFull)
+      dFade = 1.0;
+   else if (dEye < dStart)
+      dFade = (dStart - dEye) / (dStart - dFull);
+
+   return std::round (dFade * TRAIL_FADE_STEPS) / TRAIL_FADE_STEPS;
+}
+
+// How far, in pixels, a drawn trail is from the trail a rebuild would draw now.
+// The parent's motion, the body's phase along its orbit and the parent frame's
+// turn bound how far any trail point moved; a camera move changes every point's
+// tube thickness. Each point's thickness was set from its distance to the eye at
+// build time, and no point's distance can have changed by more than the eye has
+// moved since, so the worst point is the one that was nearest: the eye's move
+// over that nearest distance bounds the thickness change. A trail never built,
+// or built at another spread or length, has CURVE_UNBUILT_PX of drift. Metres.
+static double Trail_Error (const TRAIL_BUILD& Trail_Build, const VIEWPORT::COMPOSITOR_STATE::TRAIL_CACHE& Trail_Cache, const RMAP::MAP::MAP_OBJECT::VEC3& vEye, double dPixelPerRad, double dTrailLength)
+{
+   double dError = CURVE_UNBUILT_PX;
+
+   if (Trail_Cache.bBuilt  &&  Trail_Cache.dFactor == Trail_Build.dFactor  &&  Trail_Cache.dTrailLength == dTrailLength)
+   {
+      RMAP::MAP::MAP_OBJECT::VEC3 vOrigin = { Trail_Build.mParent.d[12], Trail_Build.mParent.d[13], Trail_Build.mParent.d[14] };
+      RMAP::MAP::MAP_OBJECT::VEC3 vHead   = { Trail_Build.vHead.dX - vOrigin.dX, Trail_Build.vHead.dY - vOrigin.dY, Trail_Build.vHead.dZ - vOrigin.dZ };
+
+      double adBasis[9];
+      Mat4_Basis (Trail_Build.mParent, adBasis);
+
+      double dTurn = 0.0;
+      for (int i = 0; i < 9; i++)
+         dTurn = std::max (dTurn, std::fabs (adBasis[i] - Trail_Cache.adBasis[i]));
+
+      double dShift   = Vec3_Distance (vEye, Trail_Cache.vEye);
+      double dNearWas = std::max (Trail_Cache.dEyeNear, 1.0e-6);
+      double dNear    = std::max (dNearWas - dShift, 1.0e-6);
+
+      double dMove    = Vec3_Distance (vOrigin, Trail_Cache.vOrigin) + Vec3_Distance (vHead, Trail_Cache.vHead) + dTurn * Trail_Cache.dReach;
+      double dRatio   = std::max ((dNearWas + dShift) / dNearWas, dNearWas / dNear);
+      double dShapePx = dMove / std::max (dNear, Trail_Cache.dReach * CURVE_NEAR_FLOOR) * dPixelPerRad;
+      double dThickPx = 2.0 * Trail_Build.dScreenFrac * dPixelPerRad * (dRatio - 1.0);
+
+      dError = std::max (dShapePx, dThickPx);
+   }
+
+   return dError;
+}
+
+// The distance from vPoint to the segment vA-vB. Metres.
+static double Segment_Distance (const RMAP::MAP::MAP_OBJECT::VEC3& vPoint, const RMAP::MAP::MAP_OBJECT::VEC3& vA, const RMAP::MAP::MAP_OBJECT::VEC3& vB)
+{
+   double dABx = vB.dX - vA.dX, dABy = vB.dY - vA.dY, dABz = vB.dZ - vA.dZ;
+   double dAPx = vPoint.dX - vA.dX, dAPy = vPoint.dY - vA.dY, dAPz = vPoint.dZ - vA.dZ;
+   double dLen2 = dABx * dABx + dABy * dABy + dABz * dABz;
+   double dT    = (dLen2 > 0.0) ? std::min (std::max ((dAPx * dABx + dAPy * dABy + dAPz * dABz) / dLen2, 0.0), 1.0) : 0.0;
+
+   RMAP::MAP::MAP_OBJECT::VEC3 vNear = { vA.dX + dABx * dT, vA.dY + dABy * dT, vA.dZ + dABz * dT };
+
+   return Vec3_Distance (vPoint, vNear);
+}
+
+// One point on a trail being built: where the orbit is at eccentric anomaly dE,
+// carried through the parent's world transform. dT runs 0 at the head to 1 at
+// the tail. Metres.
+struct TRAIL_POINT
+{
+   double                        dE;
+   double                        dT;
+   RMAP::MAP::MAP_OBJECT::VEC3   vPosition;
+};
+
+static TRAIL_POINT Trail_Point (const TRAIL_BUILD& Trail_Build, int64_t tmNow, double dE, double dT)
+{
+   TRAIL_POINT Point;
+   Point.dE        = dE;
+   Point.dT        = dT;
+   Point.vPosition = Mat4_Point (Trail_Build.mParent, Trail_Build.pCelestial->OrbitTrailPoint (dE, tmNow) * Trail_Build.dFactor);
+
+   return Point;
+}
+
+// Emits the segment from Point_A (already emitted) to Point_B, halving it while
+// it is long against its camera distance (see TRAIL_SPLIT_RATIO). Each emitted
+// point's tube radius is dScreenFrac of its own camera distance, tapered toward
+// the tail.
+static void Trail_Segment (const TRAIL_BUILD& Trail_Build, int64_t tmNow, const RMAP::MAP::MAP_OBJECT::VEC3& vEye, const TRAIL_POINT& Point_A, const TRAIL_POINT& Point_B, int nDepth, VIEWPORT::COMPOSITOR_STATE::TRAIL_CACHE& Trail_Cache, double& dEyeNear)
+{
+   double dLength = Vec3_Distance (Point_A.vPosition, Point_B.vPosition);
+   double dEye    = Segment_Distance (vEye, Point_A.vPosition, Point_B.vPosition);
+
+   if (nDepth < TRAIL_SPLIT_DEPTH  &&  Trail_Cache.aPoints.size () < TRAIL_POINT_MAX  &&  dLength > TRAIL_SPLIT_RATIO * dEye)
+   {
+      TRAIL_POINT Point_Mid = Trail_Point (Trail_Build, tmNow, 0.5 * (Point_A.dE + Point_B.dE), 0.5 * (Point_A.dT + Point_B.dT));
+
+      Trail_Segment (Trail_Build, tmNow, vEye, Point_A,   Point_Mid, nDepth + 1, Trail_Cache, dEyeNear);
+      Trail_Segment (Trail_Build, tmNow, vEye, Point_Mid, Point_B,   nDepth + 1, Trail_Cache, dEyeNear);
+   }
+   else
+   {
+      double dEyePoint = Vec3_Distance (Point_B.vPosition, vEye);
+
+      CURVE_POINT Curve_Point;
+      Curve_Point.vPosition = Point_B.vPosition;
+      Curve_Point.fRadius   = static_cast<float> (Trail_Build.dScreenFrac * dEyePoint * (1.0 - Point_B.dT));
+      Trail_Cache.aPoints.push_back (Curve_Point);
+
+      dEyeNear = std::min (dEyeNear, dEyePoint);
+   }
+}
+
+// Builds a trail's points: the head on the body, then dTrailLength of the
+// orbit (a share of a full turn) behind it, carried through the parent's world transform. Each point's
+// tube radius is dScreenFrac of its own camera distance -- a constant on-screen
+// thickness the whole length of the trail -- tapering toward the tail. Segments
+// near the camera are split (see TRAIL_SPLIT_RATIO). Metres.
+static void Trail_Compute (const TRAIL_BUILD& Trail_Build, int64_t tmNow, double dTrailLength, const RMAP::MAP::MAP_OBJECT::VEC3& vEye, VIEWPORT::COMPOSITOR_STATE::TRAIL_CACHE& Trail_Cache)
+{
+   RMAP::MAP::MAP_OBJECT::VEC3 vOrigin = { Trail_Build.mParent.d[12], Trail_Build.mParent.d[13], Trail_Build.mParent.d[14] };
+
+   int    nTrailPoints = std::max (1, static_cast<int> (std::lround (TRAIL_SEGMENTS * dTrailLength)));
+   double dReach       = Vec3_Distance (Trail_Build.vHead, vOrigin);
+
+   Trail_Cache.aPoints.clear ();
+   Trail_Cache.aPoints.reserve (nTrailPoints + 1);
+
+   double dEyeNear = Vec3_Distance (Trail_Build.vHead, vEye);
+
+   CURVE_POINT Curve_Point_Head;
+   Curve_Point_Head.vPosition = Trail_Build.vHead;
+   Curve_Point_Head.fRadius   = static_cast<float> (Trail_Build.dScreenFrac * dEyeNear);
+   Trail_Cache.aPoints.push_back (Curve_Point_Head);
+
+   RMAP::MAP::MAP_OBJECT_CELESTIAL::ORBIT_POSITION pos;
+
+   if (Trail_Build.pCelestial->PositionAtTick (tmNow, pos))
+   {
+      TRAIL_POINT Point_Prev = { pos.dE, 0.0, Trail_Build.vHead };
+
+      for (int i = 1; i <= nTrailPoints; i++)
+      {
+         TRAIL_POINT Point_Next = Trail_Point (Trail_Build, tmNow, pos.dE - dTrailLength * TWO_PI * static_cast<double> (i) / static_cast<double> (nTrailPoints), static_cast<double> (i) / static_cast<double> (nTrailPoints));
+
+         Trail_Segment (Trail_Build, tmNow, vEye, Point_Prev, Point_Next, 0, Trail_Cache, dEyeNear);
+
+         dReach     = std::max (dReach, Vec3_Distance (Point_Next.vPosition, vOrigin));
+         Point_Prev = Point_Next;
+      }
+   }
+
+   Trail_Cache.vOrigin      = vOrigin;
+   Trail_Cache.vHead        = { Trail_Build.vHead.dX - vOrigin.dX, Trail_Build.vHead.dY - vOrigin.dY, Trail_Build.vHead.dZ - vOrigin.dZ };
+   Trail_Cache.dReach       = dReach;
+   Trail_Cache.vEye         = vEye;
+   Trail_Cache.dEyeNear     = dEyeNear;
+   Trail_Cache.dFactor      = Trail_Build.dFactor;
+   Trail_Cache.dTrailLength = dTrailLength;
+   Trail_Cache.bBuilt       = true;
+   Mat4_Basis (Trail_Build.mParent, Trail_Cache.adBasis);
+}
+
+// Decides each gathered trail's strength, rebuilds the most-drifted visible
+// trails within the frame's budget (see TRAIL_BUILD_BUDGET), and emits every
+// visible built trail relative to the camera, its colour scaled by its
+// strength. A trail not rebuilt is re-emitted from its cache unchanged. Inside a
+// body's atmosphere, or at a trail length of 0, no trail is drawn. vEye and the
+// cache are world metres.
+static void Trails_Build (const std::vector<TRAIL_BUILD>& aTrail_Build, VIEWPORT::COMPOSITOR_STATE& rState, int64_t tmNow, const RMAP::MAP::MAP_OBJECT::VEC3& vEye, const RMAP::MAP::MAP_OBJECT::VEC3& vSubmit, double dPixelPerRad, double dTrailLength, bool bAtmosphere, std::vector<CURVE_DATA>& aCurve_Data)
+{
+   struct TRAIL_STALE
+   {
+      size_t   nIx;
+      double   dError;
+   };
+
+   std::vector<VIEWPORT::COMPOSITOR_STATE::TRAIL_CACHE*> apTrail_Cache (aTrail_Build.size (), nullptr);
+   std::vector<double>                                   adFade (aTrail_Build.size (), 0.0);
+   std::vector<TRAIL_STALE>                              aStale;
+
+   for (size_t i = 0; i < aTrail_Build.size (); i++)
+   {
+      VIEWPORT::COMPOSITOR_STATE::TRAIL_CACHE& Trail_Cache = rState.m_mapTrail[aTrail_Build[i].qwKey];
+      Trail_Cache.nFrame = rState.m_nFrame;
+      apTrail_Cache[i]   = &Trail_Cache;
+
+      if (!bAtmosphere  &&  dTrailLength > 0.0)
+         adFade[i] = Trail_Fade (aTrail_Build[i], vEye);
+
+      if (adFade[i] > 0.0)
+      {
+         double dError = Trail_Error (aTrail_Build[i], Trail_Cache, vEye, dPixelPerRad, dTrailLength);
+         if (dError >= TRAIL_PREBUILD_PX)
+            aStale.push_back ({ i, dError });
+      }
+   }
+
+   size_t nBuild = std::min (aStale.size (), static_cast<size_t> (TRAIL_BUILD_BUDGET));
+   std::partial_sort (aStale.begin (), aStale.begin () + nBuild, aStale.end (), [] (const TRAIL_STALE& a, const TRAIL_STALE& b) { return a.dError > b.dError; });
+
+   for (size_t i = 0; i < nBuild; i++)
+      Trail_Compute (aTrail_Build[aStale[i].nIx], tmNow, dTrailLength, vEye, *apTrail_Cache[aStale[i].nIx]);
+
+   for (size_t i = 0; i < aTrail_Build.size (); i++)
+   {
+      const VIEWPORT::COMPOSITOR_STATE::TRAIL_CACHE& Trail_Cache = *apTrail_Cache[i];
+
+      if (adFade[i] > 0.0  &&  Trail_Cache.bBuilt)
+      {
+         CURVE_DATA Curve_Data;
+         Curve_Data.qwKey    = aTrail_Build[i].qwKey;
+         Curve_Data.rgbColor = aTrail_Build[i].rgbColor * static_cast<float> (adFade[i]);
+         Curve_Data.aPoints.reserve (Trail_Cache.aPoints.size ());
+         for (const CURVE_POINT& Point : Trail_Cache.aPoints)
+         {
+            CURVE_POINT Curve_Point;
+            Curve_Point.vPosition = Submit_Relative (vSubmit, Point.vPosition);
+            Curve_Point.fRadius   = Point.fRadius;
+            Curve_Data.aPoints.push_back (Curve_Point);
+         }
+         aCurve_Data.push_back (std::move (Curve_Data));
+      }
+   }
+}
+
+// The barycenter a surface orbits is the origin of the frame its nearest
+// ORBITING ancestor moves in -- NOT its immediate parent (for Earth that is
+// essentially the Earth centre), and not simply the nearest system (a moon may
+// carry its own orbit directly under its planet's system). Climb to the first
+// ancestor with an orbit and return THAT node's parent: Earth's surface -> Earth
+// System (orbits) -> the solar-system root; the Moon's surface -> the Moon or its
+// moon system (orbits) -> Earth's planet system. Returns null when no orbiting
+// ancestor has a parent.
+static NODE* Barycenter_Owner (NODE* pSurface)
+{
+   NODE* pOwner = nullptr;
+   NODE* pWalk  = pSurface ? pSurface->Parent () : nullptr;
+   bool  bFound = false;
+
+   while (pWalk  &&  !bFound)
+   {
+      RMAP::MAP::MAP_OBJECT* pObj = pWalk->Map_Object ();
+
+      if (pObj  &&  pObj->m_wClass == RMAP::MAP::MAP_OBJECT_CLASS_CELESTIAL  &&  static_cast<RMAP::MAP::MAP_OBJECT_CELESTIAL*> (pObj)->HasOrbit ())
+      {
+         pOwner = pWalk->Parent ();
+         bFound = true;
+      }
+
+      pWalk = pWalk->Parent ();
+   }
+
+   return pOwner;
+}
+
+static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t tmNow, double dSpread, SNEEZE::ENGINE* pEngine, std::vector<SPHERE_BUILD>& aSphere, std::vector<TRAIL_BUILD>& aTrail_Build, std::vector<GUIDE_BUILD>& aGuide, std::vector<LIGHT_BUILD>& aLight, std::vector<BOX_BUILD>& aBox, std::vector<PANEL_BUILD>& aPanel, std::vector<MESH_BUILD>& aMesh, std::vector<BOUND_BUILD>& aBound, double& dMaxReach, const RMAP::MAP::MAP_OBJECT::VEC3& vEyeMetre, double dAngularRatio, std::vector<std::pair<CONTAINER*, uint64_t>>& aExpand, std::vector<std::pair<CONTAINER*, uint64_t>>& aCollapse, bool bLines, bool bPoseReady, std::unordered_map<uint64_t, double>& mapExtent)
 {
    RMAP::MAP::MAP_OBJECT* pObj = pNode->Map_Object ();
    WORLD_FRAME wfChild = frame;
@@ -977,27 +1615,23 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t tmNow, 
 
       pObj->GetPOD (Pod);
 
+      int nType = (pObj->m_wClass == RMAP::MAP::MAP_OBJECT_CLASS_CELESTIAL) ? Pod.Type.bType : -1;
+
       // Universal TRS: every node, root to leaf, composes its local
       // translation/rotation/scale onto its parent's world transform. No class
       // is exempt -- celestial, terrestrial and physical all inherit identically.
-      RMAP::MAP::MAP_OBJECT::VEC3 vPosition;
-      RMAP::MAP::MAP_OBJECT::QUAT qRotation;
-      RMAP::MAP::MAP_OBJECT::VEC3 vScale;
+      MAT4 mLocal = Node_LocalTRS (pNode, tmNow, dSpread);
 
-      pObj->Position (tmNow, vPosition);
-      pObj->Rotation (tmNow, qRotation);
-      pObj->Scale (vScale);
-
-      // The one celestial kludge: a moon system's orbit is pushed outward so the
-      // moon clears its magnified planet. Everything else stays 1:1 (metres).
-      bool bMoonSystem = (pObj->m_wClass == RMAP::MAP::MAP_OBJECT_CLASS_CELESTIAL && Pod.Type.bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_MOONSYSTEM);
-      if (bMoonSystem)
-      {
-         vPosition = vPosition * MOON_ORBIT_BOOST;
-      }
-
-      MAT4 mLocal = Mat4_FromTRS (vPosition, qRotation, vScale);
       wfChild.mWorld = Mat4_Multiply (frame.mWorld, mLocal);
+      wfChild.nType  = nType;
+      wfChild.dSize  = (nType >= 0) ? std::max (std::max (Pod.Bound.d3Max[0], Pod.Bound.d3Max[1]), Pod.Bound.d3Max[2]) : 0.0;
+
+      // The frame of the node's parent: the frame the node was reached in.
+      WORLD_FRAME wfParent = frame;
+
+      // The spread factor this node's orbit carries, for its trail (see
+      // Node_LocalTRS, which applies it to the node itself).
+      double dFactor = Spread_Factor (pObj, Pod.Type.bType, wfParent.nType, dSpread);
 
       RMAP::MAP::MAP_OBJECT::VEC3 vWorld = { wfChild.mWorld.d[12], wfChild.mWorld.d[13], wfChild.mWorld.d[14] };
 
@@ -1036,12 +1670,11 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t tmNow, 
          // the largest value ever seen for it. The measurement only works while the
          // children are resident, so without the memo collapsing a node would throw
          // its true size away: the next frame would measure the 1 m declared bound
-         // again, the render scale (derived from this same extent) would snap by
-         // seven orders of magnitude, the eye-in-metres computed from that scale
-         // would land inside the 1 m sphere, and the node would re-expand -- one
-         // frame on, one frame off, indefinitely. A node's real size does not
-         // change, so once learned it is kept.
-         double dExtentGate = Node_ExtentMeasured (pNode, wfChild.mWorld, vWorld, dExtent, tmNow);
+         // again, the proximity gate (angular size = extent / distance) would jump
+         // by orders of magnitude and re-expand the node -- one frame on, one frame
+         // off, indefinitely. A node's real size does not change, so once learned it
+         // is kept.
+         double dExtentGate = Node_ExtentMeasured (pNode, nType, wfChild.mWorld, vWorld, dExtent, tmNow, dSpread);
 
          {
             uint64_t qwExtentKey = OBJECTIX_COMPOSE (pObj->m_wClass, pNode->ObjectIx ());
@@ -1053,10 +1686,12 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t tmNow, 
             dExtentGate = dLearned;
          }
 
-         // Every node's measured size anchors the scene's metre extent, so the one
-         // render scale frames the whole thing regardless of what is expanded right
-         // now. Lights are excluded for the same reason as below: they illuminate
-         // the scene but must not reframe it.
+         wfChild.dExtent = dExtentGate;
+
+         // Every node's measured size anchors the scene's metre reach, so the clip
+         // planes enclose the whole thing regardless of what is expanded right now.
+         // Lights are excluded for the same reason as below: they illuminate the
+         // scene but must not reframe it.
          if (dExtentGate > 0.0  &&  pObj->m_wClass != RMAP::MAP::MAP_OBJECT_CLASS_LIGHT)
          {
             double dNodeReach = vWorld.Length () + dExtentGate;
@@ -1077,11 +1712,31 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t tmNow, 
          bool bIsStar = (pObj->m_wClass == RMAP::MAP::MAP_OBJECT_CLASS_CELESTIAL
                      &&  Pod.Type.bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_STAR);
 
-         // dAngularRatio is PROXIMITY_LOAD_ANGULAR_RATIO threaded in from the
-         // caller; terrestrial tiles use their own, lower ratio.
-         double dLoadRatio = dAngularRatio;
+         // Drawable leaf bodies (star / planet / moon / debris) and the systems
+         // that hold them use the dedicated BODY_* thresholds; every other node
+         // keeps the standard proximity thresholds. dAngularRatio is
+         // PROXIMITY_LOAD_ANGULAR_RATIO threaded in from the caller.
+         double dLoadRatio   = dAngularRatio;
+         double dUnloadRatio = PROXIMITY_UNLOAD_ANGULAR_RATIO;
 
-         if (pObj->m_wClass == RMAP::MAP::MAP_OBJECT_CLASS_TERRESTRIAL)
+         if (pObj->m_wClass == RMAP::MAP::MAP_OBJECT_CLASS_CELESTIAL
+         && (Pod.Type.bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_STAR
+         ||  Pod.Type.bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_PLANET
+         ||  Pod.Type.bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_MOON
+         ||  Pod.Type.bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_DEBRIS))
+         {
+            dLoadRatio   = BODY_LOAD_ANGULAR_RATIO;
+            dUnloadRatio = BODY_UNLOAD_ANGULAR_RATIO;
+         }
+         else if (pObj->m_wClass == RMAP::MAP::MAP_OBJECT_CLASS_CELESTIAL
+              && (Pod.Type.bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_PLANETSYSTEM
+              ||  Pod.Type.bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_MOONSYSTEM
+              ||  Pod.Type.bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_DEBRISSYSTEM))
+         {
+            dLoadRatio   = BODY_SYSTEM_LOAD_ANGULAR_RATIO;
+            dUnloadRatio = BODY_SYSTEM_UNLOAD_ANGULAR_RATIO;
+         }
+         else if (pObj->m_wClass == RMAP::MAP::MAP_OBJECT_CLASS_TERRESTRIAL)
          {
             // Surface quadtree tiles expand from much farther than system nodes
             // so county / town / street tiers populate at normal zoom instead of
@@ -1096,7 +1751,7 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t tmNow, 
          bool bVisible = bIsStar
                       || ((dExtentGate > 0.0)  &&  (dDist <= dExtentGate  ||  (dExtentGate / dDist) > dLoadRatio));
          bool bUnload  = !bIsStar
-                      && (dExtentGate > 0.0)  &&  (dDist > dExtentGate)  &&  ((dExtentGate / dDist) < PROXIMITY_UNLOAD_ANGULAR_RATIO);
+                      && (dExtentGate > 0.0)  &&  (dDist > dExtentGate)  &&  ((dExtentGate / dDist) < dUnloadRatio);
 
          if (bVisible  ||  bUnload)
          {
@@ -1129,8 +1784,16 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t tmNow, 
          }
       }
 
-      // Every node's world position contributes to the scene's metre extent, so
-      // the single render scale frames the whole thing. Lights are excluded:
+      // A celestial node whose children are not walked this frame (not yet
+      // streamed in, or collapsing) still bounds what it holds: nothing inside
+      // can be nearer the eye than its bounding sphere, so travel slows for it
+      // before its bodies arrive (see View_Altitude). A surface is not one --
+      // it is its body's own drawn sphere (SPHERE_BUILD).
+      if (nType >= 0  &&  nType != RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_SURFACE  &&  wfChild.dSize > 0.0  &&  (bSkipChildren  ||  pNode->Node_Count () == 0))
+         aBound.push_back ({ vWorld, wfChild.dSize });
+
+      // Every node's world position contributes to the scene's metre reach, so
+      // the clip planes enclose the whole thing. Lights are excluded:
       // they illuminate the scene but must not reframe it (a light placed out
       // beyond the geometry would otherwise shrink everything else).
       if (pObj->m_wClass != RMAP::MAP::MAP_OBJECT_CLASS_LIGHT)
@@ -1177,7 +1840,7 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t tmNow, 
 
          // The model's bounding sphere (center carried through the node frame,
          // radius scaled by the frame's average axis scale) extends the scene
-         // reach so the single render scale frames it like everything else.
+         // reach so the clip planes enclose it like everything else.
          RMAP::MAP::MAP_OBJECT::VEC3 vCenter = Mat4_Point (wfChild.mWorld, pModel->vCenter);
          double dScale = Mat4_Scale (wfChild.mWorld);
          double dMeshReach = vCenter.Length () + pModel->dRadius * dScale;
@@ -1189,20 +1852,6 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t tmNow, 
          RMAP::MAP::MAP_OBJECT_CELESTIAL* pCelestial = static_cast<RMAP::MAP::MAP_OBJECT_CELESTIAL*> (pObj);
          uint8_t bType = Pod.Type.bType;
 
-         // The barycenter a body orbits is the origin of the frame its nearest
-         // ORBITING ancestor moves in -- NOT its immediate parent, and not simply
-         // the nearest system (a moon may carry its own orbit directly under its
-         // planet's system). Earth's surface -> Earth System (orbits) -> the
-         // solar-system root; the Moon's surface -> the Moon or its moon system
-         // (orbits) -> Earth's planet system. A nearer orbiting node replaces an
-         // ancestor's value on the way down. A surface never counts: some data
-         // gives a surface orbit fields, which would aim the line at its own body.
-         if (pCelestial->HasOrbit ()  &&  bType != RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_SURFACE)
-         {
-            wfChild.vBary = { frame.mWorld.d[12], frame.mWorld.d[13], frame.mWorld.d[14] };
-            wfChild.bBary = true;
-         }
-
          // Star systems carry no orbit trail: a galaxy view streams in thousands of
          // star systems at once, and a trail per system exhausts Filament's handle
          // pool. They are sub-pixel at galaxy scale anyway. Planet/moon/debris
@@ -1212,83 +1861,25 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t tmNow, 
          ||  bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_MOONSYSTEM
          ||  bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_DEBRISSYSTEM)
          {
+            // The trail lives in the parent frame and is carried through the
+            // parent's full world transform, the same basis the node inherits.
+            // Only gathered here; Trails_Build decides whether it is drawn and
+            // whether it must be rebuilt.
             if (pCelestial->HasOrbit ())
             {
-               double dTrailFrac = (bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_MOONSYSTEM  || bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_DEBRISSYSTEM) ? TRAIL_SCREEN_MOON : TRAIL_SCREEN_PLANET;
-
-               CURVE_BUILD Curve_Build;
-               ColorFromPropertyFloat (Pod.Properties.Celestial.fColor, Curve_Build.rgbColor);
-               Curve_Build.rgbColor = Curve_Build.rgbColor * ORBIT_TRAIL_DIM;
-
-               int nTrailPoints = static_cast<int> (TRAIL_SEGMENTS * TRAIL_FRACTION);
-
-               // Tube radius is a fraction of camera distance (constant screen
-               // thickness), so a trail reads the same whether it rings a moon or
-               // a star system.
-               RMAP::MAP::MAP_OBJECT::VEC3 vHeadEye = { vWorld.dX - vEyeMetre.dX, vWorld.dY - vEyeMetre.dY, vWorld.dZ - vEyeMetre.dZ };
-
-               CURVE_POINT Curve_Point_Head;
-               Curve_Point_Head.vPosition = vWorld;
-               Curve_Point_Head.fRadius   = static_cast<float> (dTrailFrac * vHeadEye.Length ());
-               Curve_Build.aPoints.push_back (Curve_Point_Head);
-
-               RMAP::MAP::MAP_OBJECT_CELESTIAL::ORBIT_POSITION pos;
-
-               if (pCelestial->PositionAtTick (tmNow, pos))
-               {
-                  double dE_planet = pos.dE;
-                  for (int i = 1; i <= nTrailPoints; i++)
-                  {
-                     double dE = dE_planet - (static_cast<double> (i) / TRAIL_SEGMENTS) * TWO_PI;
-                     RMAP::MAP::MAP_OBJECT::VEC3 vPt = pCelestial->OrbitTrailPoint (dE, tmNow);
-
-                     if (bMoonSystem)
-                     {
-                        vPt = vPt * MOON_ORBIT_BOOST;
-                     }
-
-                     // The trail lives in the parent frame; carry it through the
-                     // parent's full world transform, same basis the node inherits.
-                     RMAP::MAP::MAP_OBJECT::VEC3 vTrail = Mat4_Point (frame.mWorld, vPt);
-
-                     float dTaper = 1.0f - static_cast<float> (i) / static_cast<float> (nTrailPoints);
-
-                     // Tube radius is sized PER SEGMENT to that point's own camera
-                     // distance, so every point subtends the same tiny on-screen
-                     // angle (dTrailFrac) regardless of where it sits -- a constant
-                     // ~1px line the whole length of the trail, near arc or far.
-                     RMAP::MAP::MAP_OBJECT::VEC3 vTrailEye = { vTrail.dX - vEyeMetre.dX, vTrail.dY - vEyeMetre.dY, vTrail.dZ - vEyeMetre.dZ };
-
-                     CURVE_POINT Curve_Point;
-                     Curve_Point.vPosition = vTrail;
-                     Curve_Point.fRadius   = static_cast<float> (dTrailFrac * vTrailEye.Length ()) * dTaper;
-                     Curve_Build.aPoints.push_back (Curve_Point);
-                  }
-               }
-
-               aCurve_Build.push_back (std::move (Curve_Build));
-            }
-         }
-         else if (bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_STARSYSTEM)
-         {
-            // A star system too distant to open into real stars (the whole galaxy
-            // at entry range) draws as ONE self-luminous impostor point in the
-            // batched star field -- constant on-screen size, so it never falls
-            // below a pixel the way its true-scale body would.
-            //
-            // Draw the impostor whenever the system has no loaded children yet.
-            // This spans the several frames between the proximity load gate opening
-            // and Node_Expand actually streaming the child STARs in (deferred to
-            // after EndFrame), so the system never blinks to nothing during the
-            // hand-off. Once real children exist, the recursion draws them and the
-            // impostor is dropped, so the point is never drawn on top of the star
-            // it represents.
-            if (pNode->Node_Count () == 0)
-            {
-               STARFIELD_BUILD Star;
-               Star.vPosition = vWorld;
-               ColorFromPropertyFloat (Pod.Properties.Celestial.fColor, Star.rgbColor);
-               aStarfield.push_back (Star);
+               TRAIL_BUILD Trail_Build;
+               Trail_Build.qwKey          = Node_Key (pNode, 0);
+               Trail_Build.pCelestial     = pCelestial;
+               Trail_Build.mParent        = wfParent.mWorld;
+               Trail_Build.vHead          = vWorld;
+               Trail_Build.dFactor        = dFactor;
+               Trail_Build.dScreenFrac    = (bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_MOONSYSTEM  ||  bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_DEBRISSYSTEM) ? TRAIL_SCREEN_MOON : TRAIL_SCREEN_PLANET;
+               Trail_Build.dRatio         = (wfParent.dSize > 0.0) ? wfChild.dSize / wfParent.dSize : 0.0;
+               Trail_Build.dSize_Parent   = (wfParent.dSize > 0.0) ? wfParent.dSize * dFactor * Mat4_Scale (wfParent.mWorld) : wfParent.dExtent;
+               ColorFromPropertyFloat (Pod.Properties.Celestial.fColor, Trail_Build.rgbColor);
+               float fOpacity = (bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_MOONSYSTEM) ? TRAIL_OPACITY_MOON : (bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_DEBRISSYSTEM) ? TRAIL_OPACITY_DEBRIS : TRAIL_OPACITY_PLANET;
+               Trail_Build.rgbColor = Trail_Build.rgbColor * (ORBIT_TRAIL_DIM * fOpacity);
+               aTrail_Build.push_back (Trail_Build);
             }
          }
          else if (bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_STAR
@@ -1296,25 +1887,21 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t tmNow, 
               ||  bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_MOON
               ||  bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_DEBRIS)
          {
-            wfChild.dRadius = pCelestial->Radius ();
-            wfChild.fColor  = Pod.Properties.Celestial.fColor;
-            wfChild.bStar   = (bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_STAR);
-            wfChild.bMoon   = (bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_MOON);
+            double dRadius = pCelestial->Radius ();
 
             // A body's own radius extends the scene's reach, so a single body
-            // centred at the origin still yields a sane scale (no divide-by-zero
-            // fallback to 1.0 that would render it at near-true metres).
-            double dBodyReach = vWorld.Length () + wfChild.dRadius;
+            // centred at the origin still yields a sane reach.
+            double dBodyReach = vWorld.Length () + dRadius;
             if (dBodyReach > dMaxReach) dMaxReach = dBodyReach;
 
-            if (wfChild.bStar)
+            if (bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_STAR)
             {
                LIGHT_BUILD Light_Build;
                Light_Build.vPosition = vWorld;
                // A star's point light uses 1/r^2 falloff, so a fixed intensity
                // would light its planets by the scene's arbitrary size. Its real
-               // intensity is set at the flatten seam (bStar) from the distance to
-               // the lit body nearest the camera; fIntensity here is the reference
+               // intensity is set at the flatten seam (bStar) from the camera's
+               // distance to the star; fIntensity here is the reference
                // illumination knob, scaled by STAR_GAIN.
                Light_Build.fIntensity  = 0.09f;
                Light_Build.bCompensate = false;
@@ -1322,43 +1909,81 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t tmNow, 
                aLight.push_back (Light_Build);
             }
          }
-         else if (bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_SURFACE)
+         // A surface is drawn from its own object: its own bound is the radius
+         // its texture wraps, its own colour is the untextured fallback. Its
+         // parent body contributes only what is the body's: its own bound, the
+         // top of its atmosphere, and its type -- a star's surface glows, a
+         // planet's or moon's is terrestrial. Only a body's surface is drawn as a
+         // sphere: a satellite or transport is not spherical, and draws through
+         // its 3D model instead. Filament rejects a radius-0 mesh, so a surface
+         // without a finite, positive radius draws nothing.
+         else if (bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_SURFACE
+              &&  (wfParent.nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_STAR
+               ||  wfParent.nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_PLANET
+               ||  wfParent.nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_MOON
+               ||  wfParent.nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_DEBRIS)
+              &&  std::isfinite (pCelestial->Radius ())  &&  pCelestial->Radius () > 0.0)
          {
+            bool   bStar        = (wfParent.nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_STAR);
+            bool   bTerrestrial = (wfParent.nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_PLANET
+                               ||  wfParent.nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_MOON);
+            double dRadius      = pCelestial->Radius ();
+
             SPHERE_BUILD sphere;
-            sphere.vPosition = vWorld;
-            sphere.dRadiusM  = wfChild.dRadius;
-            sphere.bMoon     = wfChild.bMoon;
-            sphere.bEmissive = wfChild.bStar;
-            sphere.mOrient   = Mat4_OrientOnly (wfChild.mWorld);
-            ColorFromPropertyFloat (wfChild.fColor, sphere.rgbColor);
+            sphere.qwKey        = Node_Key (pNode, 0);
+            sphere.vPosition    = vWorld;
+            sphere.dRadiusM     = dRadius;
+            sphere.dBoundM      = std::max (wfParent.dSize, dRadius);
+            sphere.bEmissive    = bStar;
+            sphere.bRoot        = (bStar  ||  bTerrestrial);
+            sphere.bTerrestrial = bTerrestrial;
+            sphere.pAnchor      = pNode->Parent ();
+            sphere.mOrient      = Mat4_OrientOnly (wfChild.mWorld);
+            ColorFromPropertyFloat (Pod.Properties.Celestial.fColor, sphere.rgbColor);
 
             pCelestial->GetTexture (sphere.pTex, sphere.dimTexture.nW, sphere.dimTexture.nH);
 
             aSphere.push_back (sphere);
 
             // Orientation guides, on every surface, gated by Config.bLines. The
-            // curves are built at the flatten seam, where the drawn radius is
-            // known. A zero or non-finite radius would collapse the guides to a
-            // point, which Filament rejects as an empty bounding box.
-            if (bLines  &&  std::isfinite (wfChild.dRadius)  &&  wfChild.dRadius > 0.0)
+            // curves are built at the flatten seam, where the body's size on
+            // screen is known.
+            if (bLines)
             {
                GUIDE_BUILD Guide_Build;
+               Guide_Build.qwKey    = Node_Key (pNode, 0);
                Guide_Build.vCenter  = vWorld;
                Guide_Build.vAxisX   = Vec3_Unit (Mat4_Column (wfChild.mWorld, 0), { 1.0, 0.0, 0.0 });
                Guide_Build.vAxisY   = Vec3_Unit (Mat4_Column (wfChild.mWorld, 1), { 0.0, 1.0, 0.0 });
                Guide_Build.vAxisZ   = Vec3_Unit (Mat4_Column (wfChild.mWorld, 2), { 0.0, 0.0, 1.0 });
-               Guide_Build.dRadiusM = wfChild.dRadius;
-               Guide_Build.bMoon    = wfChild.bMoon;
+               Guide_Build.dRadiusM = dRadius;
                Guide_Build.vBaryDir = { 0.0, 0.0, 0.0 };
                Guide_Build.bBary    = false;
 
-               if (wfChild.bBary)
+               // White line toward the barycenter the body orbits -- the origin of
+               // the frame its nearest orbiting ancestor moves in (Earth -> the
+               // solar-system root; the Moon -> Earth's planet system). Climb the
+               // body chain from the body's frame up to that owner, backing each
+               // local TRS out, and point from the surface to it.
+               NODE* pOwner = Barycenter_Owner (pNode);
+               if (pOwner)
                {
-                  RMAP::MAP::MAP_OBJECT::VEC3 vToBary = { wfChild.vBary.dX - vWorld.dX, wfChild.vBary.dY - vWorld.dY, wfChild.vBary.dZ - vWorld.dZ };
-                  if (vToBary.Length () > 1e-6)
+                  MAT4  mOwner = wfParent.mWorld;
+                  NODE* pWalk  = pNode->Parent ();
+                  while (pWalk  &&  pWalk != pOwner)
                   {
-                     Guide_Build.vBaryDir = Vec3_Unit (vToBary, { 0.0, 0.0, 0.0 });
-                     Guide_Build.bBary    = true;
+                     mOwner = Mat4_Multiply (mOwner, Mat4_Inverse (Node_LocalTRS (pWalk, tmNow, dSpread)));
+                     pWalk  = pWalk->Parent ();
+                  }
+
+                  if (pWalk == pOwner)
+                  {
+                     RMAP::MAP::MAP_OBJECT::VEC3 vToBary = { mOwner.d[12] - vWorld.dX, mOwner.d[13] - vWorld.dY, mOwner.d[14] - vWorld.dZ };
+                     if (vToBary.Length () > 1e-6)
+                     {
+                        Guide_Build.vBaryDir = Vec3_Unit (vToBary, { 0.0, 0.0, 0.0 });
+                        Guide_Build.bBary    = true;
+                     }
                   }
                }
 
@@ -1455,9 +2080,9 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t tmNow, 
 
          // Accumulated linear scale of this light's world frame (average of the
          // upper-3x3 column norms). A point light authored at unit scale is
-         // intensity-compensated by (worldScale * renderScale)^2 at the flatten
-         // seam so its illumination is invariant to both the embed scale and the
-         // per-scene render scale -- author once at unit scale, drop in anywhere.
+         // intensity-compensated by worldScale^2 at the flatten seam so its
+         // illumination is invariant to the embed scale -- author once at unit
+         // scale, drop it in anywhere (everything renders 1:1, no render scale).
          Light_Build.dWorldScale = Mat4_Scale (wfChild.mWorld);
 
          // Light nodes are placed lights only -- point or spot. Ambient and
@@ -1490,7 +2115,7 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t tmNow, 
       {
          NODE* pChild = pNode->Child (i);
          if (pChild)
-            TraverseNode (pChild, wfChild, tmNow, pEngine, aSphere, aCurve_Build, aStarfield, aGuide, aLight, aBox, aPanel, aMesh, dMaxReach, vEyeMetre, dAngularRatio, aExpand, aCollapse, bLines, bPoseReady, mapExtent);
+            TraverseNode (pChild, wfChild, tmNow, dSpread, pEngine, aSphere, aTrail_Build, aGuide, aLight, aBox, aPanel, aMesh, aBound, dMaxReach, vEyeMetre, dAngularRatio, aExpand, aCollapse, bLines, bPoseReady, mapExtent);
       }
 
       // An attachment point spawns a child fabric; traverse it in this node's own
@@ -1498,8 +2123,91 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t tmNow, 
       FABRIC* pAttached = pNode->Fabric_Attachment ();
 
       if (pAttached  &&  pAttached->Node_Root ())
-         TraverseNode (pAttached->Node_Root (), wfChild, tmNow, pEngine, aSphere, aCurve_Build, aStarfield, aGuide, aLight, aBox, aPanel, aMesh, dMaxReach, vEyeMetre, dAngularRatio, aExpand, aCollapse, bLines, bPoseReady, mapExtent);
+         TraverseNode (pAttached->Node_Root (), wfChild, tmNow, dSpread, pEngine, aSphere, aTrail_Build, aGuide, aLight, aBox, aPanel, aMesh, aBound, dMaxReach, vEyeMetre, dAngularRatio, aExpand, aCollapse, bLines, bPoseReady, mapExtent);
    }
+}
+
+// How a body looks from the eye: its surface radius over its centre distance (a
+// body the eye is inside of counts as 1). Proportional to its apparent size.
+static double Root_Apparent (const SPHERE_BUILD& sb, const RMAP::MAP::MAP_OBJECT::VEC3& vEye)
+{
+   return sb.dRadiusM / std::max (Vec3_Distance (sb.vPosition, vEye), sb.dRadiusM);
+}
+
+// Picks the body the camera rides with (see VIEW) from this frame's root
+// candidates (bRoot spheres). pRoot is the current root's sphere, or null when
+// the current root was not drawn this frame. Inside a body's bounding sphere
+// (its atmosphere) that is the smallest body the eye is inside of, taken at
+// once. Otherwise it is the star, planet or moon that looks largest from the eye
+// (Root_Apparent). Inside a planet's system the planet keeps the eye until a moon
+// outgrows it, so the camera is not handed from moon to orbiting moon. A
+// challenger must look ROOT_HANDOFF times larger than the current root to take
+// over, so two bodies of similar apparent size do not trade the eye back and
+// forth. Returns pRoot when the root holds. vEye is metres in the walk's frame.
+static const SPHERE_BUILD* View_Root (const std::vector<SPHERE_BUILD>& aSphereBuild, const SPHERE_BUILD* pRoot, const RMAP::MAP::MAP_OBJECT::VEC3& vEye)
+{
+   const SPHERE_BUILD* pInside  = nullptr;
+   const SPHERE_BUILD* pLargest = nullptr;
+   double              dLargest = 0.0;
+   const SPHERE_BUILD* pAnchor  = pRoot;
+
+   for (const SPHERE_BUILD& sb : aSphereBuild)
+   {
+      if (sb.bRoot  &&  sb.pAnchor)
+      {
+         double dApparent = Root_Apparent (sb, vEye);
+
+         if (Vec3_Distance (sb.vPosition, vEye) < sb.dBoundM  &&  (pInside == nullptr  ||  sb.dBoundM < pInside->dBoundM))
+            pInside = &sb;
+
+         if (pLargest == nullptr  ||  dApparent > dLargest)
+         {
+            pLargest = &sb;
+            dLargest = dApparent;
+         }
+      }
+   }
+
+   if (pInside)
+      pAnchor = pInside;
+   else if (pLargest  &&  pLargest != pRoot  &&  (pRoot == nullptr  ||  dLargest > ROOT_HANDOFF * Root_Apparent (*pRoot, vEye)))
+      pAnchor = pLargest;
+
+   return pAnchor;
+}
+
+// The eye's height above the nearest surface of any star, planet or moon this
+// frame walked, or above the bounding sphere of any celestial node whose
+// contents have not streamed in (when the eye is outside it), never more than
+// its height above the root's surface; -1 when nothing is measured yet. It sets
+// the pace of free-fly travel and the wheel step (see VIEW), so approaching any
+// body slows the eye whatever it is anchored to and before the body has even
+// loaded, and a change of root leaves the speed alone. vEye is metres in the
+// frame the bodies were gathered in.
+static double View_Altitude (const std::vector<SPHERE_BUILD>& aSphereBuild, const std::vector<BOUND_BUILD>& aBoundBuild, const VIEWPORT::VIEW& View, const RMAP::MAP::MAP_OBJECT::VEC3& vEye)
+{
+   double dAltitude = (View.m_dRootDistance >= 0.0) ? std::max (0.0, View.m_dRootDistance - View.m_dRootSurfaceRadius) : -1.0;
+
+   for (const SPHERE_BUILD& sb : aSphereBuild)
+   {
+      if (sb.bRoot)
+      {
+         double dHeight = std::max (0.0, Vec3_Distance (sb.vPosition, vEye) - sb.dRadiusM);
+
+         if (dAltitude < 0.0  ||  dHeight < dAltitude)
+            dAltitude = dHeight;
+      }
+   }
+
+   for (const BOUND_BUILD& bb : aBoundBuild)
+   {
+      double dHeight = Vec3_Distance (bb.vPosition, vEye) - bb.dBoundM;
+
+      if (dHeight > 0.0  &&  (dAltitude < 0.0  ||  dHeight < dAltitude))
+         dAltitude = dHeight;
+   }
+
+   return dAltitude;
 }
 
 void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
@@ -1508,19 +2216,14 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
    VIEWPORT::RENDERER* pRenderer = pViewport->Renderer ();
    IVIEWPORT*          pHost     = pViewport->Host ();
 
-   // Drive the simulation clock from real wall-clock time instead of the frozen 0
-   // (= 1601-01-01 UTC). tm is 1/64 s since 1601-01-01 UTC (Sneeze ABI
-   // CHRONO_TIME); system_clock is ms since 1970, and 11644473600 s separate the
-   // two epochs. This advances the Earth's spin to the actual current orientation
-   // (without it the globe is frozen at 1601).
-   {
-      const int64_t kSecondsBetween1601And1970 = 11644473600LL;
-      int64_t nMs1970 = std::chrono::duration_cast<std::chrono::milliseconds> (std::chrono::system_clock::now ().time_since_epoch ()).count ();
-      int64_t nMs1601 = nMs1970 + kSecondsBetween1601And1970 * 1000LL;
-      pViewport->m_tmNow = nMs1601 * 64LL / 1000LL;
-   }
+   // One simulation-clock reading per frame: the viewport's clock, which starts
+   // at the wall clock and runs at the tab's time scale. Every node is placed at
+   // this same instant.
+   pViewport->m_tmNow = pViewport->Time ();
 
-   int64_t             tmNow     = pViewport->m_tmNow;
+   int64_t             tmNow        = pViewport->m_tmNow;
+   double              dSpread      = pViewport->Spread ();
+   double              dTrailLength = pViewport->TrailLength ();
 
    int nHostW, nHostH;
 
@@ -1569,30 +2272,89 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       if (dDeltaSeconds <= 0.0f  ||  dDeltaSeconds > 0.25f)
          dDeltaSeconds = 1.0f / 60.0f;
 
-      // Any camera interaction releases an active scene-driven pose so the user
-      // takes over the orbit from wherever the pose last placed it.
-      if (Input.nMouseDX != 0  ||  Input.nMouseDY != 0  ||  Input.dScrollY != 0.0f
-          ||  Input.bKeyA  ||  Input.bKeyS  ||  Input.bKeyD  ||  Input.bKeyW
-          ||  Input.bKeySpace  ||  Input.bKeyCtrl)
-         pViewport->Camera_Deactivate ();
-
+      // Evolve the free-fly camera from this frame's input: drag turns the head,
+      // the wheel and keys slide the eye. The authored pose is no longer re-seeded
+      // every frame -- it is applied ONCE at placement (below), after which the
+      // state belongs to the user, so stray input can no longer tear a pose down.
+      // A press that landed on a panel stays captured until release, so that
+      // gesture drags the control instead of turning the head.
       bool bLook = Input.bMouseLeft  &&  !pViewport->Ray_Captured ();
 
       View.Update (Input.nMouseDX, Input.nMouseDY, Input.dScrollY, bLook, Input.bMouseRight,
                    Input.bKeyA, Input.bKeyS, Input.bKeyD, Input.bKeyW,
                    Input.bKeySpace, Input.bKeyCtrl, Input.dMoveScale, dDeltaSeconds);
 
-      // Z-up orbit: azimuth (Theta) sweeps the XY ground plane (0 = +X east,
-      // 90 deg = +Y north) and elevation (Phi) lifts the eye toward +Z up.
-      RMAP::MAP::MAP_OBJECT::VEC3 vEye;
-      vEye.dX = View.m_vTarget.dX + View.m_dDistance * std::cos (View.m_dPhi) * std::cos (View.m_dTheta);
-      vEye.dY = View.m_vTarget.dY + View.m_dDistance * std::cos (View.m_dPhi) * std::sin (View.m_dTheta);
-      vEye.dZ = View.m_vTarget.dZ + View.m_dDistance * std::sin (View.m_dPhi);
+      // Read the engine config once per frame (GetConfig locks). bMovement gates the
+      // TEMPORARY movement diagnostic just below. Read here (not per node) so the
+      // lock is taken once.
+      SNEEZE::ENGINE::CONFIG Config = {};
+      if (pViewport->Engine ())
+         pViewport->Engine ()->GetConfig (Config);
 
+      // TEMPORARY movement-speed diagnostic -- logs the live travel speed while a
+      // movement input is held, throttled to 4 Hz, so the curve can be tuned by
+      // feel. Remove once the movement curve is settled.
+      if (View.m_bDiag_Moving && Config.bMovement)
+      {
+         static std::chrono::steady_clock::time_point s_tpDiag = std::chrono::steady_clock::now ();
+         auto tpDiagNow = std::chrono::steady_clock::now ();
+
+         if (std::chrono::duration<double> (tpDiagNow - s_tpDiag).count () >= 0.25)
+         {
+            s_tpDiag = tpDiagNow;
+
+            char szMove[256];
+            std::snprintf (szMove, sizeof (szMove),
+               "speed %s km/s, alt-surface %s km, alt-planet %s km, rootdist %s km, scale %s",
+               CommaGroup (View.m_dDiag_SpeedMps   / 1000.0, 4).c_str (),
+               CommaGroup (View.m_dDiag_AltSurface / 1000.0, 4).c_str (),
+               CommaGroup (View.m_dDiag_AltPlanet  / 1000.0, 4).c_str (),
+               CommaGroup (View.m_dDiag_RootDist   / 1000.0, 4).c_str (),
+               CommaGroup (Input.dMoveScale,                2).c_str ());
+
+            pViewport->Engine ()->Log (IENGINE::kLOGLEVEL_Info, "MOVE", std::string (szMove));
+         }
+      }
+
+      SCENE*  pScene       = pViewport->Scene ();
+      FABRIC* pFabric_Root = pScene ? pScene->Fabric_Root () : nullptr;
+      NODE*   pSomRoot     = pFabric_Root ? pFabric_Root->Node_Root () : nullptr;
+
+      // Compositor state lives on the VIEWPORT (not this job) so it survives a
+      // tab switch -- see VIEWPORT::COMPOSITOR_STATE.
+      VIEWPORT::COMPOSITOR_STATE& rState = pViewport->CompositorState ();
+
+      // Teardown / reload gate. A new SCENE object (initial load, F5, or a URL
+      // navigation) is a true teardown: the tree last frame walked has been
+      // freed (Fabric_Root_Destroy runs only in SCENE::~Impl). Reset the state
+      // here, before anything below can reach into the torn-down tree. This
+      // re-arms the one-shot camera placement and forgets the last frame's reach.
+      // Learned extents are keyed only by composed OBJECTIX, which collides
+      // across fabrics -- a 100-mesh Tester01 load must not leave AU-scale or
+      // city-scale metres on Earth's keys. Incidental Scene_Invalidate (a body
+      // streaming in) is deliberately NOT handled here (see below).
+      if (pScene != rState.m_pScene_Last)
+      {
+         rState.m_pScene_Last = pScene;
+         rState.m_dReach      = 0.0;
+         rState.m_bFramed     = false;
+         rState.m_mapExtent.clear ();
+         rState.m_mapTrail.clear ();
+         rState.m_mapSurface.clear ();
+
+         // The camera's root body belonged to the freed tree.
+         View.m_qwRoot = 0;
+      }
+
+      rState.m_nFrame++;
+
+      // The look basis is built in VIEW::Update (world axes). Far from a terrestrial
+      // body it is forward-from-yaw/pitch with up = world +Z; near one it is re-based
+      // onto the surface-normal frame. The camera's position is set once the eye is
+      // known (see Submit_Origin).
       CAMERA_DATA Camera;
-      Camera.vPosition  = vEye;
-      Camera.vDirection = { View.m_vTarget.dX - vEye.dX, View.m_vTarget.dY - vEye.dY, View.m_vTarget.dZ - vEye.dZ };
-      Camera.vUp        = { 0.0, 0.0, 1.0 };
+      Camera.vDirection = View.m_vLookForward;
+      Camera.vUp        = View.m_vLookUp;
 
       int nW = pRenderer->GetWidth ();
       int nH = pRenderer->GetHeight ();
@@ -1606,7 +2368,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
 #endif
       Camera.fAspect  = (nW > 0  &&  nH > 0) ? static_cast<float> (nW) / static_cast<float> (nH) : 1.0f;
 
-      // Camera.fNear / fFar are set below, once dRenderScale is known, so the
+      // Camera.fNear / fFar are set below, once the scene reach is known, so the
       // clip range can be expressed in rational world metres and the camera
       // committed there.
 
@@ -1615,75 +2377,71 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       auto tpSceneStart = std::chrono::steady_clock::now ();
 
       std::vector<SPHERE_BUILD> aSphereBuild;
-      std::vector<CURVE_BUILD>  aCurve_Build;
-      std::vector<STARFIELD_BUILD> aStarfieldBuild;
+      std::vector<TRAIL_BUILD>  aTrail_Build;
       std::vector<GUIDE_BUILD>  aGuide_Build;
       std::vector<BOX_BUILD>    aBoxBuild;
       std::vector<LIGHT_BUILD>  aLightBuild;
       std::vector<PANEL_BUILD>  aPanelBuild;
       std::vector<MESH_BUILD>   aMeshBuild;
+      std::vector<BOUND_BUILD>  aBoundBuild;
 
       // Proximity-driven lazy loading: nodes whose children should stream in, or
       // out, this frame (collected read-only during traversal, drained after it).
       std::vector<std::pair<CONTAINER*, uint64_t>> aExpand;
       std::vector<std::pair<CONTAINER*, uint64_t>> aCollapse;
 
-      SCENE* pScene = pViewport->Scene ();
-      FABRIC* pFabric_Root = pScene ? pScene->Fabric_Root () : nullptr;
-      NODE* pSomRoot = pFabric_Root ? pFabric_Root->Node_Root () : nullptr;
       SNEEZE::ENGINE* pEngine = pViewport->Engine ();
 
-      // Compositor state lives on the VIEWPORT so it survives a tab switch (the
-      // job does not). A new SCENE object is a true teardown: reset it. Learned
-      // extents are keyed only by composed OBJECTIX, which collides across
-      // fabrics -- a 100-mesh Tester01 load must not leave AU-scale or
-      // city-scale metres on Earth's keys.
-      VIEWPORT::COMPOSITOR_STATE& rState = pViewport->CompositorState ();
-      if (pScene != rState.m_pScene_Last)
-      {
-         rState.m_pScene_Last  = pScene;
-         rState.m_dRenderScale = 0.0f;
-         rState.m_bCameraHeld  = false;
-         rState.m_mapExtent.clear ();
-      }
+      // Config was already read once at the top of this frame (above the movement
+      // diagnostic); thread its orientation-guide flag into the traversal.
+      bool bLines = Config.bLines;
 
-      // A standalone preview asks (once, after loading a model) that the orbit
-      // camera be re-framed to fit. All geometry is normalised to within
-      // TARGET_EXTENT of the origin, so the distance that just fits it is
-      // TARGET_EXTENT / tan(fovy/2), with a small margin. fovy scales with
-      // viewport height, so this must be computed here, not at request time.
-      // Only the distance/target are seeded; the user's subsequent orbit and
-      // zoom are left alone (the flag is one-shot). Applies next frame's vEye.
+      // A standalone preview asks (once, after loading a model) that the camera
+      // be re-framed to fit. Everything is 1:1 in metres, so frame the model at
+      // its real metre extent (the reach measured last frame): the distance that
+      // just fits a sphere of that radius at the current fovy is extent /
+      // tan(fovy/2), with a small margin. The eye is placed back along the default
+      // facing so it looks at the origin. One-shot; the user's subsequent
+      // movement is left alone.
       if (pScene  &&  pScene->Frame_Consume ())
       {
-         float dTanHalfFovy = std::tan (Camera.fFovY * 0.5f);
-         if (dTanHalfFovy > 1e-4f)
-            View.m_dDistance = static_cast<float> (TARGET_EXTENT / dTanHalfFovy * 1.15);
+         double dExtent = rState.m_dReach;
+         if (dExtent < MIN_REACH)
+            dExtent = 1.0;
 
-         View.m_vTarget = { 0.0, 0.0, 0.0 };
-         View.m_dTheta  = 0.3f;
-         View.m_dPhi    = 0.4f;
+         float  dTanHalfFovy = std::tan (Camera.fFovY * 0.5f);
+         double dDist        = (dTanHalfFovy > 1e-4f) ? (dExtent / dTanHalfFovy * 1.15) : dExtent;
+
+         View.m_dTheta = 0.3f;
+         View.m_dPhi   = 0.4f;
+
+         float dFCosT = std::cos (View.m_dTheta);
+         float dFSinT = std::sin (View.m_dTheta);
+         float dFCosP = std::cos (View.m_dPhi);
+         float dFSinP = std::sin (View.m_dPhi);
+
+         RMAP::MAP::MAP_OBJECT::VEC3 vFwd = { -dFCosP * dFCosT, -dFCosP * dFSinT, -dFSinP };
+         View.m_qwRoot    = 0;
+         View.m_vRoot     = { 0.0, 0.0, 0.0 };
+         View.m_vPosition = { -vFwd.dX * dDist, -vFwd.dY * dDist, -vFwd.dZ * dDist };
       }
 
       double dMaxReach = 0.0;
 
-      // Camera position in world metres for the proximity gate. vEye is in render
-      // units; convert back with the previous frame's render scale (this frame's
-      // is not known until after traversal). A one-frame lag is harmless for a
-      // proximity trigger. The scale is 0 before the first completed frame.
-      double dScalePrev = (rState.m_dRenderScale > 0.0f) ? static_cast<double> (rState.m_dRenderScale) : 1.0;
-      RMAP::MAP::MAP_OBJECT::VEC3 vEyeMetre = { vEye.dX / dScalePrev, vEye.dY / dScalePrev, vEye.dZ / dScalePrev };
+      // Camera position in world metres for the proximity gate: the root's centre
+      // as of last frame plus the eye's offset from it. The root is moved to where
+      // it stands this frame after traversal; a one-frame lag is
+      // harmless for a proximity trigger.
+      RMAP::MAP::MAP_OBJECT::VEC3 vEyeMetre = View.m_vRoot + View.m_vPosition;
 
-      // Scene_Invalidate means only "the renderable set changed -- rebuild the
-      // renderer scene." It fires constantly as bodies stream in (Branch_Add),
-      // so it must NOT drop learned node extents (that would defeat the
-      // proximity hysteresis and flicker Expand/Collapse every frame). Extents
-      // reset ONLY on a true teardown -- a new SCENE object -- handled above.
-      // The camera-held latch does re-arm here: SCENE invalidates after binding
-      // a new camera frame, and that pose must seed.
       if (pViewport->Scene_Invalidate_Consume ())
       {
-         rState.m_bCameraHeld = false;
+         // Scene_Invalidate means only "the renderable set changed -- rebuild the
+         // renderer scene." It fires constantly as bodies stream in (Branch_Add),
+         // so it must NOT drop learned node extents (that would defeat the
+         // proximity hysteresis and flicker Expand/Collapse every frame), the
+         // camera's root, or the one-shot placement. Those reset ONLY on a true
+         // teardown -- a new SCENE object -- handled at the top of the frame.
          pRenderer->InvalidateScene ();
       }
 
@@ -1698,17 +2456,10 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       if (pContext_Live)
          pContext_Live->Live_Lock ();
 
-      // Read the engine config once per frame (GetConfig locks) and thread the
-      // orientation-guide flag into the traversal, rather than locking per node.
-      SNEEZE::ENGINE::CONFIG Config = {};
-      if (pEngine)
-         pEngine->GetConfig (Config);
-      bool bLines = Config.bLines;
-
       if (pSomRoot)
       {
          WORLD_FRAME rootFrame;
-         TraverseNode (pSomRoot, rootFrame, tmNow, pEngine, aSphereBuild, aCurve_Build, aStarfieldBuild, aGuide_Build, aLightBuild, aBoxBuild, aPanelBuild, aMeshBuild, dMaxReach, vEyeMetre, PROXIMITY_LOAD_ANGULAR_RATIO, aExpand, aCollapse, bLines, bPoseReady, rState.m_mapExtent);
+         TraverseNode (pSomRoot, rootFrame, tmNow, dSpread, pEngine, aSphereBuild, aTrail_Build, aGuide_Build, aLightBuild, aBoxBuild, aPanelBuild, aMeshBuild, aBoundBuild, dMaxReach, vEyeMetre, PROXIMITY_LOAD_ANGULAR_RATIO, aExpand, aCollapse, bLines, bPoseReady, rState.m_mapExtent);
       }
 
       // Collapse/Expand drain after EndFrame. Collapsed meshes are omitted from
@@ -1717,29 +2468,94 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       // the CPU buffers. Expanding after collapse avoids opening a child that
       // this frame's collapse is about to close.
 
-      // One uniform per-scene render scale, applied at this single flatten seam:
-      // metres (double) -> render units (float). Sized so the root-anchored
-      // bounding sphere fills TARGET_EXTENT and the default camera frames it,
-      // unless the primary fabric held the bounds or named a scale. Every
-      // renderable -- celestial and physical alike -- rides this one scale.
-      // The tree walk above is unchanged.
-      CAMERA_FRAME Frame;
+      // The scene's reach this frame: what the walk drew, as far as it extends
+      // from the walk's origin. It grows and shrinks as proximity streams
+      // children in and out, and the far plane follows it. It is kept for a
+      // preview re-frame, which runs before next frame's walk.
+      double dReach = dMaxReach;
+      rState.m_dReach = dReach;
 
-      if (pScene)
-         Frame = pScene->CameraFrame ();
+      // The eye rides with its root body to where that body stands this frame
+      // (the view holds it as an offset from the root's centre, see VIEW). A
+      // root that has streamed out keeps its last centre until another body
+      // takes over. Then the eye is handed to the body View_Root chooses, and the
+      // offset is re-expressed so the eye itself does not move. Everything here
+      // is world metres; the camera and every position are submitted relative
+      // to the submit origin (Submit_Origin), so float32 keeps its precision
+      // near the camera however far the eye is from the world origin.
+      const SPHERE_BUILD* pRoot = nullptr;
 
-      double dRenderScale = CameraFrame_Scale (Frame, dMaxReach, TARGET_EXTENT, MIN_REACH);
-      rState.m_dRenderScale = static_cast<float> (dRenderScale);
+      for (const SPHERE_BUILD& sb : aSphereBuild)
+      {
+         if (sb.bRoot  &&  sb.qwKey == View.m_qwRoot)
+            pRoot = &sb;
+      }
+
+      if (pRoot)
+         View.m_vRoot = pRoot->vPosition;
+
+      RMAP::MAP::MAP_OBJECT::VEC3 vEye    = View.m_vRoot + View.m_vPosition;
+      const SPHERE_BUILD*         pChosen = View_Root (aSphereBuild, pRoot, vEye);
+
+      if (pChosen  &&  pChosen->qwKey != View.m_qwRoot)
+      {
+         View.m_qwRoot    = pChosen->qwKey;
+         View.m_vRoot     = pChosen->vPosition;
+         View.m_vPosition = { vEye.dX - pChosen->vPosition.dX, vEye.dY - pChosen->vPosition.dY, vEye.dZ - pChosen->vPosition.dZ };
+         pRoot            = pChosen;
+      }
+
+      View.m_dRootDistance      = View.m_vPosition.Length ();
+      View.m_dRootRadius        = pRoot ? pRoot->dBoundM      : 0.0;
+      View.m_dRootSurfaceRadius = pRoot ? pRoot->dRadiusM     : 0.0;
+      View.m_bRootTerrestrial   = pRoot ? pRoot->bTerrestrial : false;
+      View.m_dAltitude = View_Altitude (aSphereBuild, aBoundBuild, View, vEye);
+      RMAP::MAP::MAP_OBJECT::VEC3 vSubmit = Submit_Origin (rState, vEye, View.m_dAltitude, nullptr);
+      Camera.vPosition = Submit_Relative (vSubmit, vEye);
+
+      // TEMPORARY -- log when the camera's anchor (its root body) changes, so
+      // re-rooting can be observed while tuning. Remove with the rest of the diag.
+      {
+         static uint64_t s_qwAnchor_Last = 0;
+         if (View.m_qwRoot != s_qwAnchor_Last)
+         {
+            s_qwAnchor_Last = View.m_qwRoot;
+
+            NODE* pAnchor = nullptr;
+            for (const SPHERE_BUILD& sb : aSphereBuild)
+            {
+               if (sb.bRoot  &&  sb.qwKey == View.m_qwRoot)
+                  pAnchor = sb.pAnchor;
+            }
+
+            if (pAnchor)
+            {
+               char szAnchor[256];
+               std::snprintf (szAnchor, sizeof (szAnchor),
+                  "anchored to '%s' (%s/%s, objectIx %llu) | radius %.0f m",
+                  pAnchor->Name ().c_str (),
+                  pAnchor->ClassName ().c_str (),
+                  pAnchor->TypeName ().c_str (),
+                  (unsigned long long) pAnchor->ObjectIx (),
+                  View.m_dRootRadius);
+               pViewport->Engine ()->Log (IENGINE::kLOGLEVEL_Info, "ANCHOR", std::string (szAnchor));
+            }
+            else
+            {
+               pViewport->Engine ()->Log (IENGINE::kLOGLEVEL_Info, "ANCHOR", "detached (open space / map origin)");
+            }
+         }
+      }
 
       // Camera basis in world metres, for the host to turn a screen pixel into
-      // a ray that matches this frame. Published after the scale is known.
+      // a ray that matches this frame.
       {
          RMAP::MAP::MAP_OBJECT::VEC3 vForward = Vec3_Unit (Camera.vDirection, { 1.0, 0.0, 0.0 });
          RMAP::MAP::MAP_OBJECT::VEC3 vUp      = Camera_ScreenUp (Camera.vDirection, Camera.vUp);
          RMAP::MAP::MAP_OBJECT::VEC3 vRight   = Vec3_Unit (Vec3_Cross (vForward, vUp), { 0.0, 1.0, 0.0 });
 
          pViewport->Pointer_Basis (
-            vEye.dX / dRenderScale, vEye.dY / dRenderScale, vEye.dZ / dRenderScale,
+            vEye.dX, vEye.dY, vEye.dZ,
             vForward.dX, vForward.dY, vForward.dZ,
             vRight.dX, vRight.dY, vRight.dZ,
             vUp.dX, vUp.dY, vUp.dZ,
@@ -1748,137 +2564,293 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
             nW, nH);
       }
 
-      // Clip planes are chosen as rational WORLD distances, then converted to
-      // render units (x dRenderScale). Reverse-Z: render depth is infinite-far
-      // reverse-Z in Filament no matter what far is, so far only bounds culling +
-      // the shadow cascades -- set it to the camera's reach across the scene (eye
-      // distance from the origin plus the scene reach) so everything in view is
-      // culled/shadowed and the cascades don't stretch across empty space. Near
-      // is a small fixed floor for maximum reverse-Z precision, so close
-      // approaches work at every scale.
-      double dCameraReach = vEye.Length () / dRenderScale + dMaxReach;
+      // Clip planes. Render depth is infinite-far reverse-Z in Filament no matter
+      // what far is, so far only bounds culling + the shadow cascades -- set it to
+      // the camera's reach across the drawn scene (eye distance from the walk's
+      // origin plus the scene reach) so everything in view is
+      // culled/shadowed and the cascades don't stretch across empty space. Near is
+      // a small local floor for maximum reverse-Z precision.
+      double dCameraReach = vEye.Length () + dReach;
       double dFarWorld    = std::max (FAR_PLANE_MIN, dCameraReach * 1.2);
       double dNearWorld   = REVERSE_Z_NEAR_M;
-      Camera.fNear = static_cast<float> (dNearWorld * dRenderScale);
-      Camera.fFar  = static_cast<float> (dFarWorld * dRenderScale);
+      Camera.fNear = static_cast<float> (dNearWorld);
+      Camera.fFar  = static_cast<float> (dFarWorld);
 
       pRenderer->SetCamera (Camera);
 
-      // Scene pose -> orbit. The conversion itself lives in CameraFrame.cpp so
-      // a fabric can hold it. User interaction deactivates the pose above, and
-      // that still wins over a held frame. Gated on the primary fabric being
-      // resolved, so a pose is never seeded before the presentation block and
-      // its camera overrides have all been applied.
-      if (pViewport->IsPrimaryResolved ())
-         CameraFrame_Pose (Frame, pViewport, dRenderScale, dMaxReach, MIN_REACH, rState.m_bCameraHeld);
+      // One-shot camera placement for this scene. Gated on the primary fabric
+      // being resolved (Rule 1: make no attempt to place the camera until we know
+      // whether a pose was authored) and on the scene having real extent, so a
+      // pose is never applied against an empty tree. The state is set here and
+      // takes effect next frame; the scene is still streaming, so the 1-2 frame
+      // settle (the eye is re-rooted onto its true home body as that body loads)
+      // is invisible. After placement the camera is the user's, and input
+      // is never overridden again.
+      if (!rState.m_bFramed  &&  pViewport->IsPrimaryResolved ()  &&  dReach > MIN_REACH)
+      {
+         VIEWPORT::CAMERA Pose;
+
+         if (pViewport->Camera_Active (Pose))
+         {
+            // Rule 2 -- place exactly. The pose is in world metres, so the eye is
+            // set against the world origin with no root; the next frame re-roots
+            // it onto the body it rides with.
+            View.m_qwRoot    = 0;
+            View.m_vRoot     = { 0.0, 0.0, 0.0 };
+            View.m_vPosition = { Pose.aPosition[0], Pose.aPosition[1], Pose.aPosition[2] };
+
+            // Look direction = pose quaternion applied to identity-forward (+X),
+            // in world axes. Yaw/pitch extracted with Z as elevation; roll is
+            // discarded (up stays world +Z), so the view can never load tilted.
+            RMAP::MAP::MAP_OBJECT::QUAT qPose = { Pose.aRotation[0], Pose.aRotation[1], Pose.aRotation[2], Pose.aRotation[3] };
+            RMAP::MAP::MAP_OBJECT::VEC3 vT;
+            vT.dX = 2.0 * (qPose.dY * 0.0 - qPose.dZ * 0.0);
+            vT.dY = 2.0 * (qPose.dZ * 1.0 - qPose.dX * 0.0);
+            vT.dZ = 2.0 * (qPose.dX * 0.0 - qPose.dY * 1.0);
+
+            RMAP::MAP::MAP_OBJECT::VEC3 vDir;
+            vDir.dX = 1.0 + qPose.dW * vT.dX + (qPose.dY * vT.dZ - qPose.dZ * vT.dY);
+            vDir.dY = 0.0 + qPose.dW * vT.dY + (qPose.dZ * vT.dX - qPose.dX * vT.dZ);
+            vDir.dZ = 0.0 + qPose.dW * vT.dZ + (qPose.dX * vT.dY - qPose.dY * vT.dX);
+
+            double dLen = vDir.Length ();
+            if (dLen > 1e-9) { vDir.dX /= dLen; vDir.dY /= dLen; vDir.dZ /= dLen; }
+
+            View.m_dPhi   = static_cast<float> (std::asin (std::max (-1.0, std::min (1.0, -vDir.dZ))));
+            View.m_dTheta = static_cast<float> (std::atan2 (-vDir.dY, -vDir.dX));
+
+            pViewport->Camera_Deactivate ();
+         }
+         else
+         {
+            // Rule 1, no-pose branch -- frame the whole scene. Look toward the
+            // walk's origin from a distance that fits the measured reach at the
+            // current fovy, with a small margin. The eye sits back along -forward.
+            float  dTanHalfFovy = std::tan (Camera.fFovY * 0.5f);
+            double dDist        = (dTanHalfFovy > 1e-4f) ? (dReach / dTanHalfFovy * 1.15) : dReach;
+
+            float dFCosT = std::cos (View.m_dTheta);
+            float dFSinT = std::sin (View.m_dTheta);
+            float dFCosP = std::cos (View.m_dPhi);
+            float dFSinP = std::sin (View.m_dPhi);
+
+            RMAP::MAP::MAP_OBJECT::VEC3 vFwd = { -dFCosP * dFCosT, -dFCosP * dFSinT, -dFSinP };
+            View.m_qwRoot    = 0;
+            View.m_vRoot     = { 0.0, 0.0, 0.0 };
+            View.m_vPosition = { -vFwd.dX * dDist, -vFwd.dY * dDist, -vFwd.dZ * dDist };
+         }
+
+         rState.m_bFramed = true;
+      }
+
+      // DISABLED -- camera-pose capture. Re-enable (uncomment the block below) to
+      // dump a paste-ready fabric "Camera" block (true-world Position + Rotation
+      // quaternion) while flying: rebuild, fly to the spot, copy the last CAMPOSE
+      // line from the log, paste it over the fabric's Camera block. Prints only when
+      // the pose changes, throttled to ~5x/sec, so the last line is the resting pose.
+      // %.17g is required -- 9 sig figs drops ~1e13 m off an astronomical-scale X.
+      /*
+      {
+         RMAP::MAP::MAP_OBJECT::VEC3 vEyeTrue_Log = View.m_vRoot + View.m_vPosition;
+
+         // Inverse of the load-time pose seed: q = Rz(theta+pi) * Ry(phi), so
+         // q applied to identity-forward (+X) reproduces the look direction and
+         // the engine re-extracts the same theta/phi.
+         const double dPi_Log     = 3.14159265358979323846;
+         double       dHalfYaw    = ((double) View.m_dTheta + dPi_Log) * 0.5;
+         double       dHalfPitch  = (double) View.m_dPhi * 0.5;
+         double       dSinY       = std::sin (dHalfYaw),   dCosY = std::cos (dHalfYaw);
+         double       dSinP_Log   = std::sin (dHalfPitch), dCosP_Log = std::cos (dHalfPitch);
+         double       dQX         = -dSinY * dSinP_Log;
+         double       dQY         =  dCosY * dSinP_Log;
+         double       dQZ         =  dSinY * dCosP_Log;
+         double       dQW         =  dCosY * dCosP_Log;
+
+         static double                           s_dLogX = 1e300, s_dLogY = 0.0, s_dLogZ = 0.0, s_dLogT = 0.0, s_dLogP = 0.0;
+         static std::chrono::steady_clock::time_point s_tpLog;
+         auto                                    tpLog_Now = std::chrono::steady_clock::now ();
+         bool bMoved = std::abs (vEyeTrue_Log.dX - s_dLogX) > 1.0
+                    ||  std::abs (vEyeTrue_Log.dY - s_dLogY) > 1.0
+                    ||  std::abs (vEyeTrue_Log.dZ - s_dLogZ) > 1.0
+                    ||  std::abs ((double) View.m_dTheta - s_dLogT) > 1e-4
+                    ||  std::abs ((double) View.m_dPhi   - s_dLogP) > 1e-4;
+         bool bDue   = std::chrono::duration<double> (tpLog_Now - s_tpLog).count () >= 0.2;
+         if (bMoved  &&  bDue)
+         {
+            s_dLogX = vEyeTrue_Log.dX; s_dLogY = vEyeTrue_Log.dY; s_dLogZ = vEyeTrue_Log.dZ;
+            s_dLogT = View.m_dTheta;   s_dLogP = View.m_dPhi;
+            s_tpLog = tpLog_Now;
+
+            char szPose_Log[512];
+            std::snprintf (szPose_Log, sizeof (szPose_Log),
+               "\"Camera\":\n{\n   \"Position\": [%.17g, %.17g, %.17g],\n   \"Rotation\": [%.17g, %.17g, %.17g, %.17g]\n}",
+               vEyeTrue_Log.dX, vEyeTrue_Log.dY, vEyeTrue_Log.dZ, dQX, dQY, dQZ, dQW);
+            pViewport->Engine ()->Log (IENGINE::kLOGLEVEL_Info, "CAMPOSE", std::string (szPose_Log));
+         }
+      }
+      */
+
+      // Pixels per radian at the centre of the view, for the pixel gates and the
+      // curve drift measures.
+      double dPixelPerRad = static_cast<double> (nH) / (2.0 * std::tan (static_cast<double> (Camera.fFovY) * 0.5));
+
+      // Each non-emissive body is pixel-gated on its drawn diameter. A star is
+      // never hidden: it is drawn at least STAR_MIN_PX across. A camera inside
+      // any body's bounding sphere (its atmosphere) hides every trail and guide.
+      bool bAtmosphere = false;
 
       std::vector<SPHERE_DATA> aSphere_Data;
       aSphere_Data.reserve (aSphereBuild.size ());
       for (const auto& sb : aSphereBuild)
       {
-         SPHERE_DATA Sphere_Data;
-         Sphere_Data.vPosition       = sb.vPosition * dRenderScale;
-         Sphere_Data.fRadius         = MagnifyRadius (sb.dRadiusM, dRenderScale, sb.bMoon);
-         Sphere_Data.bEmissive       = sb.bEmissive;
-         Sphere_Data.rgbColor        = sb.rgbColor;
-         Sphere_Data.pbTexturePixels = sb.pTex;
-         Sphere_Data.dimTexture      = sb.dimTexture;
-         for (int i = 0; i < 16; i++)
-            Sphere_Data.mOrient.f[i] = static_cast<float> (sb.mOrient.d[i]);
-         aSphere_Data.push_back (Sphere_Data);
-      }
+         VIEWPORT::COMPOSITOR_STATE::SURFACE_CACHE& Surface_Cache = rState.m_mapSurface[sb.qwKey];
+         Surface_Cache.nFrame = rState.m_nFrame;
 
-      // Star field: narrow each impostor to render space. The point rides the
-      // render scale like a sphere centre, and its radius is sized to a constant
-      // on-screen angle -- STARFIELD_SCREEN_FRAC of its distance from the camera.
-      // Recomputed every frame against the live camera, so a point holds its
-      // size as the camera moves.
-      std::vector<STARFIELD_POINT> aStarfield_Data;
-      aStarfield_Data.reserve (aStarfieldBuild.size ());
-      for (const auto& sf : aStarfieldBuild)
-      {
-         RMAP::MAP::MAP_OBJECT::VEC3 vRender = sf.vPosition * dRenderScale;
-         RMAP::MAP::MAP_OBJECT::VEC3 vToEye  = { vRender.dX - vEye.dX, vRender.dY - vEye.dY, vRender.dZ - vEye.dZ };
+         double dEye        = Vec3_Distance (sb.vPosition, vEye);
+         double dRadius     = sb.dRadiusM;
+         double dHysteresis = Surface_Cache.bSphere ? PIXEL_GATE_HYSTERESIS : 1.0;
 
-         STARFIELD_POINT Point;
-         Point.vPosition = vRender;
-         Point.fRadius   = static_cast<float> (STARFIELD_SCREEN_FRAC * vToEye.Length ());
-         Point.rgbColor  = sf.rgbColor;
-         aStarfield_Data.push_back (Point);
+         if (dEye < sb.dBoundM)
+            bAtmosphere = true;
+
+         if (sb.bEmissive)
+         {
+            dRadius               = std::max (dRadius, dEye * std::sin (0.5 * STAR_MIN_PX / dPixelPerRad));
+            Surface_Cache.bSphere = true;
+         }
+         else
+            Surface_Cache.bSphere = Sphere_Pixels (dRadius, dEye, dPixelPerRad) >= SPHERE_MIN_PX * dHysteresis;
+
+         if (Surface_Cache.bSphere)
+         {
+            SPHERE_DATA Sphere_Data;
+            Sphere_Data.qwKey           = sb.qwKey;
+            Sphere_Data.vPosition       = Submit_Relative (vSubmit, sb.vPosition);
+            Sphere_Data.fRadius         = static_cast<float> (dRadius);
+            Sphere_Data.bEmissive       = sb.bEmissive;
+            Sphere_Data.rgbColor        = sb.rgbColor;
+            Sphere_Data.pbTexturePixels = sb.pTex;
+            Sphere_Data.dimTexture      = sb.dimTexture;
+
+            // Narrow the body's render-frame rotation to float for the renderer's
+            // instance transform.
+            for (int i = 0; i < 16; i++)
+               Sphere_Data.mOrient.f[i] = static_cast<float> (sb.mOrient.d[i]);
+
+            aSphere_Data.push_back (Sphere_Data);
+         }
       }
 
       std::vector<CURVE_DATA> aCurve_Data;
-      aCurve_Data.reserve (aCurve_Build.size () + aGuide_Build.size () * 7);
-      for (const auto& cb : aCurve_Build)
+      aCurve_Data.reserve (aTrail_Build.size ());
+
+      Trails_Build (aTrail_Build, rState, tmNow, vEye, vSubmit, dPixelPerRad, dTrailLength, bAtmosphere, aCurve_Data);
+
+      // A body's guides are drawn once its drawn diameter passes GUIDE_MIN_PX,
+      // and are re-emitted as last built until they have visibly drifted. The
+      // cache holds them in metres in the walk's frame; each emit places them
+      // relative to the camera.
+      for (const GUIDE_BUILD& Guide_Build : aGuide_Build)
       {
-         CURVE_DATA Curve_Data;
-         Curve_Data.rgbColor = cb.rgbColor;
-         Curve_Data.aPoints.reserve (cb.aPoints.size ());
-         for (const auto& p : cb.aPoints)
+         VIEWPORT::COMPOSITOR_STATE::SURFACE_CACHE& Surface_Cache = rState.m_mapSurface[Guide_Build.qwKey];
+         Surface_Cache.nFrame = rState.m_nFrame;
+
+         RMAP::MAP::MAP_OBJECT::VEC3 vCenter = Guide_Build.vCenter;
+         double                      dRadius = Guide_Build.dRadiusM;
+         double                      dEye    = Vec3_Distance (vCenter, vEye);
+
+         double dMinPx = GUIDE_MIN_PX * (Surface_Cache.bGuide ? PIXEL_GATE_HYSTERESIS : 1.0);
+         Surface_Cache.bGuide = !bAtmosphere  &&  Sphere_Pixels (dRadius, dEye, dPixelPerRad) >= dMinPx;
+
+         if (Surface_Cache.bGuide)
          {
-            CURVE_POINT Curve_Point;
-            Curve_Point.vPosition    = p.vPosition * dRenderScale;
-            Curve_Point.fRadius      = static_cast<float> (p.fRadius * dRenderScale);
-            Curve_Data.aPoints.push_back (Curve_Point);
+            double adAxis[12];
+            Guide_Axes (Guide_Build, adAxis);
+
+            if (Guide_Error (Surface_Cache, vCenter, adAxis, dRadius, dEye, dPixelPerRad) >= GUIDE_ERROR_PX)
+            {
+               Surface_Cache.aGuide.clear ();
+               Guides_Build (Guide_Build, vEye, Surface_Cache.aGuide);
+
+               Surface_Cache.vCenter = vCenter;
+               Surface_Cache.dRadius = dRadius;
+               Surface_Cache.dEye    = dEye;
+               std::memcpy (Surface_Cache.adAxis, adAxis, sizeof (adAxis));
+            }
+
+            for (const CURVE_DATA& Guide : Surface_Cache.aGuide)
+            {
+               CURVE_DATA Curve_Data;
+               Curve_Data.qwKey    = Guide.qwKey;
+               Curve_Data.rgbColor = Guide.rgbColor;
+               Curve_Data.aPoints.reserve (Guide.aPoints.size ());
+               for (const CURVE_POINT& Point : Guide.aPoints)
+               {
+                  CURVE_POINT Curve_Point;
+                  Curve_Point.vPosition = Submit_Relative (vSubmit, Point.vPosition);
+                  Curve_Point.fRadius   = Point.fRadius;
+                  Curve_Data.aPoints.push_back (Curve_Point);
+               }
+               aCurve_Data.push_back (std::move (Curve_Data));
+            }
          }
-         aCurve_Data.push_back (std::move (Curve_Data));
+         else
+            Surface_Cache.aGuide.clear ();
       }
 
-      for (const auto& gb : aGuide_Build)
-         Guides_Build (gb, dRenderScale, vEye, aCurve_Data);
+      // Forget the trails and surfaces whose nodes were not traversed this frame.
+      for (auto it = rState.m_mapTrail.begin (); it != rState.m_mapTrail.end ();)
+      {
+         if (it->second.nFrame != rState.m_nFrame)
+            it = rState.m_mapTrail.erase (it);
+         else
+            ++it;
+      }
+
+      for (auto it = rState.m_mapSurface.begin (); it != rState.m_mapSurface.end ();)
+      {
+         if (it->second.nFrame != rState.m_nFrame)
+            it = rState.m_mapSurface.erase (it);
+         else
+            ++it;
+      }
 
       std::vector<LIGHT_DATA> aLight;
       aLight.reserve (aLightBuild.size ());
+
       for (const LIGHT_BUILD& Light_Build : aLightBuild)
       {
          LIGHT_DATA Light_Data;
          Light_Data.eType = Light_Build.eType;
 
-         // A point/spot light's position rides the per-scene render scale like any
-         // world point; a directional light has no position, and its direction is
-         // left unscaled. An ambient light uses neither.
          bool   bPositional = (Light_Build.eType == LIGHT_DATA::kPOINT  ||  Light_Build.eType == LIGHT_DATA::kSPOT  ||  Light_Build.eType == LIGHT_DATA::kPOINT__DEPRECATED  ||  Light_Build.eType == LIGHT_DATA::kSPOT__DEPRECATED);
-         double dScale      = bPositional ? dRenderScale : 1.0;
-         Light_Data.vPosition   = Light_Build.vPosition * dScale;
+
+         // A positional light is placed submit-relative like the geometry it
+         // lights. A directional/ambient light has no position.
+         if (bPositional)
+            Light_Data.vPosition = Submit_Relative (vSubmit, Light_Build.vPosition);
+         else
+            Light_Data.vPosition = Light_Build.vPosition;
+
          Light_Data.vDirection  = Light_Build.vDirection;
          Light_Data.rgbColor    = Light_Build.rgbColor;
 
-         // Distances from authored local space to render space scale by
-         // (worldScale * renderScale); a point/spot light's 1/r^2 falloff therefore
-         // needs intensity multiplied by that factor squared to keep illumination
-         // invariant. Directional/ambient lights have no falloff, so they pass
-         // through unscaled.
          if (Light_Build.bStar)
          {
-            // Reference distance for the E = E0 invariant, in render units: the
-            // star-distance of the lit body nearest the camera, so that body
-            // receives ~E0 via the physical 1/r^2. Falls back to the render-space
-            // scene reach while no lit body exists (scene still streaming).
-            double dRefC         = dMaxReach * dRenderScale;
-            double dNearestCam   = -1.0;
-            for (const SPHERE_DATA& sp : aSphere_Data)
-            {
-               if (sp.bEmissive) continue;
-               RMAP::MAP::MAP_OBJECT::VEC3 vToEye = { sp.vPosition.dX - vEye.dX, sp.vPosition.dY - vEye.dY, sp.vPosition.dZ - vEye.dZ };
-               double dCam = vToEye.Length ();
-               if (dNearestCam < 0.0  ||  dCam < dNearestCam)
-               {
-                  dNearestCam = dCam;
-                  RMAP::MAP::MAP_OBJECT::VEC3 vToStar = { sp.vPosition.dX - Light_Data.vPosition.dX, sp.vPosition.dY - Light_Data.vPosition.dY, sp.vPosition.dZ - Light_Data.vPosition.dZ };
-                  dRefC = vToStar.Length ();
-               }
-            }
-            double dRefMin = 1.0 * dRenderScale;
-            double dRefMax = STAR_REF_MAX * dRenderScale;
-            if (dRefC < dRefMin) dRefC = dRefMin;
-            if (dRefC > dRefMax) dRefC = dRefMax;
+            // The camera's distance from the star sets the light (see
+            // STAR_GAIN): bodies near the camera, the only ones big enough to
+            // see, are lit at E0 * (STAR_REF_AU / distance)^STAR_FALLOFF. The
+            // distance changes smoothly, so the light never jumps.
+            double dCam = std::min (std::max (Vec3_Distance (vEye, Light_Build.vPosition), 1.0), STAR_REF_MAX);
+            double dE   = Light_Build.fIntensity * STAR_GAIN * std::pow (STAR_REF_AU / dCam, STAR_FALLOFF);
 
-            double dE0 = Light_Build.fIntensity * STAR_GAIN;
-            Light_Data.fIntensity = static_cast<float> (dE0 * dRefC * dRefC);
+            Light_Data.fIntensity = static_cast<float> (dE * dCam * dCam);
          }
          else if (bPositional  &&  Light_Build.bCompensate)
          {
-            double dFull = Light_Build.dWorldScale * dRenderScale;
+            // An embed-authored point/spot light: dWorldScale^2 keeps its 1/r^2
+            // invariant under the embed's world scale.
+            double dFull = Light_Build.dWorldScale;
             Light_Data.fIntensity = static_cast<float> (Light_Build.fIntensity * dFull * dFull);
          }
          else
@@ -1890,25 +2862,24 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
          // Auto-promote to a "global" (froxel-bypassing) light. A star is always
          // global; any positional light whose true distance from the CAMERA
          // exceeds the froxel-safe band is promoted so it still lights the scene
-         // (the froxel grid cannot reach it). Both points are in render space,
-         // so the render scale divides back out to world metres.
+         // (the froxel grid cannot reach it).
          if (bPositional)
          {
-            RMAP::MAP::MAP_OBJECT::VEC3 vCamLight = { Light_Data.vPosition.dX - vEye.dX, Light_Data.vPosition.dY - vEye.dY, Light_Data.vPosition.dZ - vEye.dZ };
-            double dCamLight = vCamLight.Length () / dRenderScale;
+            double dCamLight = Vec3_Distance (vEye, Light_Build.vPosition);
             Light_Data.bGlobal = Light_Build.bStar  ||  (dCamLight > GLOBAL_LIGHT_PROMOTE_M);
          }
 
-         // Influence radius, render space. Halogen ALSO sizes the point/spot
-         // shadow-map far plane from this value, so a loose radius spreads the
-         // shadow depth range thin and wrecks precision. A froxel-culled light
-         // keeps a shadow-friendly 100 world metres. A GLOBAL light must instead
-         // reach the whole scene, so its 1/r^2 smooth-falloff cutoff must not
-         // clip it: fRadius = 0 lets Halogen derive a scene-spanning radius from
-         // the intensity, leaving only the physical inverse-square term.
-         // Directional lights have no radius.
+         // Influence radius. In post-v1.1.12 Halogen this value ALSO sizes the
+         // point/spot shadow-map far plane, so a loose radius spreads the shadow
+         // depth range thin and wrecks precision. A froxel-culled light keeps the
+         // shadow-friendly 100 m (the pre-v1.1.12 default that gave good DFW
+         // shadows). A GLOBAL light must instead reach the whole scene, so its
+         // 1/r^2 smooth-falloff cutoff must not clip it: fRadius = 0 lets Halogen
+         // derive a scene-spanning radius from the intensity, leaving only the
+         // physical inverse-square term. Directional lights have no radius.
          if (bPositional)
-            Light_Data.fRadius = Light_Data.bGlobal ? 0.0f : static_cast<float> (100.0 * dRenderScale);
+            Light_Data.fRadius = Light_Data.bGlobal ? 0.0f : 100.0f;
+
          aLight.push_back (Light_Data);
       }
 
@@ -1916,30 +2887,33 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       aBox_Data.reserve (aBoxBuild.size ());
       for (const auto& bb : aBoxBuild)
       {
+         RMAP::MAP::MAP_OBJECT::VEC3 vC  = { bb.mWorld.d[12], bb.mWorld.d[13], bb.mWorld.d[14] };
+         RMAP::MAP::MAP_OBJECT::VEC3 vCp = Submit_Relative (vSubmit, vC);
+
          BOX_DATA Box_Data;
-         for (int j = 0; j < 4; j++)
-         {
-            Box_Data.mWorld.f[j * 4 + 0] = static_cast<float> (bb.mWorld.d[j * 4 + 0] * dRenderScale);
-            Box_Data.mWorld.f[j * 4 + 1] = static_cast<float> (bb.mWorld.d[j * 4 + 1] * dRenderScale);
-            Box_Data.mWorld.f[j * 4 + 2] = static_cast<float> (bb.mWorld.d[j * 4 + 2] * dRenderScale);
-            Box_Data.mWorld.f[j * 4 + 3] = static_cast<float> (bb.mWorld.d[j * 4 + 3]);
-         }
+         for (int j = 0; j < 12; j++)
+            Box_Data.mWorld.f[j] = static_cast<float> (bb.mWorld.d[j]);
+         Box_Data.mWorld.f[12] = static_cast<float> (vCp.dX);
+         Box_Data.mWorld.f[13] = static_cast<float> (vCp.dY);
+         Box_Data.mWorld.f[14] = static_cast<float> (vCp.dZ);
+         Box_Data.mWorld.f[15] = static_cast<float> (bb.mWorld.d[15]);
          Box_Data.rgbColor = bb.rgbColor;
          aBox_Data.push_back (Box_Data);
       }
 
-      // Panel placement. FOV mode (the default) keeps a constant fraction of
-      // the framed view. Node-scale mode uses Bound.xy metres times the node's
-      // accumulated scale. Billboard 0 aims at the eye with world up; 1 aims
-      // at the eye and rolls to the camera's screen up; 2 keeps the node's
-      // rotation. The anchor is the node translation times dRenderScale.
+      // Panel placement in the 1:1 metre frame. FOV mode (the default) keeps a
+      // constant fraction of the drawn scene: height is PANEL_FOV_HEIGHT times
+      // this frame's reach. Node-scale mode uses Bound.xy metres times the node's
+      // accumulated scale. Billboard 0 aims at the eye with world up; 1 aims at
+      // the eye and rolls to the camera's screen up; 2 keeps the node's rotation.
+      // The anchor is then placed submit-relative with the rest of the scene.
       RMAP::MAP::MAP_OBJECT::VEC3 vScreenUp = Camera_ScreenUp (Camera.vDirection, Camera.vUp);
 
       std::vector<PANEL_DATA> aPanel_Data;
       aPanel_Data.reserve (aPanelBuild.size ());
 
-      // The host's ray is world metres. Panel quads are in render units, which
-      // is that same space scaled about the origin.
+      // The host's ray is world metres. Quads are placed submit-relative, so
+      // move the ray origin into that frame too; its direction is kept.
       bool bRay = Input.bRay;
       RMAP::MAP::MAP_OBJECT::VEC3 vRayO = { 0.0, 0.0, 0.0 };
       RMAP::MAP::MAP_OBJECT::VEC3 vRayD = { 0.0, 0.0, 0.0 };
@@ -1956,9 +2930,8 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
 
          if (vDir.Length () > 1.0e-12)
          {
-            vRayO.dX = Input.aRayOrigin[0] * dRenderScale;
-            vRayO.dY = Input.aRayOrigin[1] * dRenderScale;
-            vRayO.dZ = Input.aRayOrigin[2] * dRenderScale;
+            RMAP::MAP::MAP_OBJECT::VEC3 vOrigin = { Input.aRayOrigin[0], Input.aRayOrigin[1], Input.aRayOrigin[2] };
+            vRayO = Submit_Relative (vSubmit, vOrigin);
             vRayD = Vec3_Unit (vDir, { 0.0, 0.0, 0.0 });
          }
          else
@@ -1967,16 +2940,13 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
 
       for (const auto& pb : aPanelBuild)
       {
-         RMAP::MAP::MAP_OBJECT::VEC3 vAnchor;
-         vAnchor.dX = pb.mWorld.d[12] * dRenderScale;
-         vAnchor.dY = pb.mWorld.d[13] * dRenderScale;
-         vAnchor.dZ = pb.mWorld.d[14] * dRenderScale;
+         RMAP::MAP::MAP_OBJECT::VEC3 vWorldAnchor = { pb.mWorld.d[12], pb.mWorld.d[13], pb.mWorld.d[14] };
+         RMAP::MAP::MAP_OBJECT::VEC3 vAnchor = Submit_Relative (vSubmit, vWorldAnchor);
 
          RMAP::MAP::MAP_OBJECT::VEC3 vAxisX;
          RMAP::MAP::MAP_OBJECT::VEC3 vAxisY;
          RMAP::MAP::MAP_OBJECT::VEC3 vAxisZ;
-         Panel_Axes (pb.bScale, pb.bBillboard, pb.mWorld, pb.dBoundW, pb.dBoundH, dRenderScale, vAnchor, vEye, vScreenUp, vAxisX, vAxisY, vAxisZ);
-
+         Panel_Axes (pb.bScale, pb.bBillboard, pb.mWorld, pb.dBoundW, pb.dBoundH, PANEL_FOV_HEIGHT * dReach, vWorldAnchor, vEye, vScreenUp, vAxisX, vAxisY, vAxisZ);
          if (bRay  &&  pb.pNode  &&  pb.dim.nW > 0  &&  pb.dim.nH > 0)
          {
             double dK = 0.0;
@@ -2070,15 +3040,20 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
          if (Input.bRayUp)
             pViewport->Ray_Captured (false);
       }
+      else if (Input.bRayUp)
+      {
+         // A dropped ray still ends the gesture, so a held panel capture does
+         // not keep the camera from turning after release.
+         pViewport->Ray_Captured (false);
+      }
 
-      // glTF/GLB draws ride the same single render scale as boxes: the world
-      // transform's linear part and translation are scaled to render units while
-      // the homogeneous row is preserved. Vertex streams and the material (with
-      // any decoded base-color texture) are copied through from the node-owned
-      // source unchanged. Skinned draws overlay the NODE's live bone palette so
-      // two instances of a cached URL can pose independently without rewriting
-      // rest-pose vertices. Rigid animated draws already carry the NODE's posed
-      // mWorld from traversal.
+      // glTF/GLB draws are placed in real metres from traversal, then their
+      // origin is made submit-relative here. Vertex streams
+      // and the material (with any decoded base-color texture) are copied through
+      // from the node-owned source unchanged. Skinned draws overlay the NODE's
+      // live bone palette so two instances of a cached URL can pose independently
+      // without rewriting rest-pose vertices. Rigid animated draws already carry
+      // the NODE's posed mWorld from traversal.
       std::vector<MESH_DATA> aMesh_Data;
       aMesh_Data.reserve (aMeshBuild.size ());
       for (const auto& mb : aMeshBuild)
@@ -2097,13 +3072,17 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
                mesh.uCount_Bone  = nBone;
             }
          }
-         for (int j = 0; j < 4; j++)
-         {
-            mesh.mWorld.f[j * 4 + 0] = static_cast<float> (mb.mWorld.d[j * 4 + 0] * dRenderScale);
-            mesh.mWorld.f[j * 4 + 1] = static_cast<float> (mb.mWorld.d[j * 4 + 1] * dRenderScale);
-            mesh.mWorld.f[j * 4 + 2] = static_cast<float> (mb.mWorld.d[j * 4 + 2] * dRenderScale);
-            mesh.mWorld.f[j * 4 + 3] = static_cast<float> (mb.mWorld.d[j * 4 + 3]);
-         }
+
+         RMAP::MAP::MAP_OBJECT::VEC3 vC  = { mb.mWorld.d[12], mb.mWorld.d[13], mb.mWorld.d[14] };
+         RMAP::MAP::MAP_OBJECT::VEC3 vCp = Submit_Relative (vSubmit, vC);
+
+         for (int j = 0; j < 12; j++)
+            mesh.mWorld.f[j] = static_cast<float> (mb.mWorld.d[j]);
+         mesh.mWorld.f[12] = static_cast<float> (vCp.dX);
+         mesh.mWorld.f[13] = static_cast<float> (vCp.dY);
+         mesh.mWorld.f[14] = static_cast<float> (vCp.dZ);
+         mesh.mWorld.f[15] = static_cast<float> (mb.mWorld.d[15]);
+
          aMesh_Data.push_back (mesh);
       }
 
@@ -2113,16 +3092,13 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       // set by the primary fabric -- passed on their own channel, never as
       // placed LIGHT_DATA. Absent scene => both default off.
       //
-      // A host-owned ambient override (the Settings "Ambient Light" slider) is
-      // re-asserted every frame on the viewport; when set, it replaces the scene
-      // ambient's intensity (keeping the fabric-authored colour) so the per-frame
-      // lighting push reflects the user's preference instead of stomping it.
+      // The ambient intensity is the tab's (seeded from the fabric, adjusted by
+      // the Settings slider), mapped onto the renderer's useful range; the
+      // colour stays the fabric-authored one.
       SCENE_LIGHT Ambient     = pScene ? pScene->Ambient ()     : SCENE_LIGHT {};
       SCENE_LIGHT Directional = pScene ? pScene->Directional () : SCENE_LIGHT {};
 
-      float fAmbientOverride = 0.0f;
-      if (pViewport->Ambient_Override (fAmbientOverride))
-         Ambient.fIntensity = fAmbientOverride;
+      Ambient.fIntensity = pViewport->Ambient () * AMBIENT_RADIANCE_MAX;
 
       pRenderer->SetSceneLighting (Ambient, Directional);
 
@@ -2140,7 +3116,6 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       pRenderer->BeginFrame ();
       pRenderer->SubmitSpheres (aSphere_Data);
       pRenderer->SubmitCurves (aCurve_Data);
-      pRenderer->SubmitStarfield (aStarfield_Data);
       pRenderer->SubmitBoxes (aBox_Data);
       pRenderer->SubmitPanels (aPanel_Data);
       pRenderer->SubmitMeshes (aMesh_Data);
@@ -2182,6 +3157,29 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       auto   tpLoopEnd  = std::chrono::steady_clock::now ();
       double dElapsed   = std::chrono::duration<double> (tpLoopEnd - tpLoopStart).count ();
       double dFrameMin  = 1.0 / 60.0;
+
+      // TEMPORARY LOADDBG -- once a second: frames, average and worst frame time.
+      {
+         static auto   s_tpDbg_Start = tpLoopEnd;
+         static int    s_nDbg_Frame  = 0;
+         static double s_dDbg_Sum    = 0.0;
+         static double s_dDbg_Max    = 0.0;
+
+         s_nDbg_Frame++;
+         s_dDbg_Sum += dElapsed;
+         s_dDbg_Max  = std::max (s_dDbg_Max, dElapsed);
+
+         if (std::chrono::duration<double> (tpLoopEnd - s_tpDbg_Start).count () >= 1.0)
+         {
+            char szDbg[160];
+            std::snprintf (szDbg, sizeof (szDbg), "%d frames, average %.1f ms, worst %.1f ms", s_nDbg_Frame, 1000.0 * s_dDbg_Sum / s_nDbg_Frame, 1000.0 * s_dDbg_Max);
+            pViewport->Engine ()->Log (IENGINE::kLOGLEVEL_Info, "LOADDBG", std::string (szDbg));
+            s_tpDbg_Start = tpLoopEnd;
+            s_nDbg_Frame  = 0;
+            s_dDbg_Sum    = 0.0;
+            s_dDbg_Max    = 0.0;
+         }
+      }
 
       pRenderer->DisplayElapsed (dElapsed);
 

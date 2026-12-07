@@ -10,7 +10,7 @@ IVIEWPORT host is attached (enabling headless contexts for inactive tabs).
 VIEWPORT (Viewport.cpp, pImpl)
 ├── RENDERER (abstract, declared in Viewport.h)
 │   └── RENDERER::ANARI (AnariRenderer.h/cpp — Halogen/Filament backend)
-├── VIEW (camera orbit state, declared in include/Viewport.h)
+├── VIEW (free-fly camera state, declared in include/Viewport.h)
 ├── INPUT (accumulated mouse/key state, declared in include/Viewport.h)
 ├── UV_SPHERE (mesh generator, UVSphere.cpp)
 ├── GLTF_RENDER_MODEL + Gltf_Render_Model_Build / Acquire / Publish / Release (glTF→renderer bridge, GltfMesh.cpp)
@@ -37,11 +37,13 @@ Owned by CONTEXT. pImpl pattern.
   `Scene_Invalidate_Consume()` (test-and-clear, called by the compositor) carry
   a request to fully rebuild the renderer scene across threads (atomic flag).
 - Compositor state: `CompositorState()` returns the viewport's
-  `COMPOSITOR_STATE` (declared in the private `Viewport.h`): the previous
-  frame's render scale, learned node extents, the camera-held latch, and the
-  last `SCENE*` seen. It lives here, not on JOB_COMPOSITOR, because the job is
-  destroyed and recreated on every `Deactivate`/`Activate` (a tab switch) and
-  the viewport is not. The compositor resets it when the `SCENE*` changes (see
+  `COMPOSITOR_STATE` (declared in the private `Viewport.h`): the last frame's
+  scene reach, the one-shot placement flag, learned node extents, the last
+  `SCENE*` seen, a frame counter, and the trail cache (`TRAIL_CACHE` per orbit
+  trail) and surface cache (`SURFACE_CACHE` per celestial surface: pixel-gate
+  latches and built guides). Both caches hold world metres. It lives here, not
+  on JOB_COMPOSITOR, because the job is destroyed and recreated on every
+  `Deactivate`/`Activate` (a tab switch) and the viewport is not. The compositor resets it when the `SCENE*` changes (see
   Control.md).
 - Primary gate: `Primary_Resolved()` (set once by SCENE after the primary
   fabric's presentation block and camera overrides are applied) /
@@ -83,13 +85,13 @@ framebuffer publish path is skipped entirely.
 | `SPHERE_DATA` | Position, radius, color, optional texture pixels, emissive flag, `mOrient` (body rotation the textured sphere follows; identity by default) |
 | `CURVE_POINT` | Vertex with position and radius |
 | `CURVE_DATA` | Polyline (vector of CURVE_POINTs) with color |
-| `STARFIELD_POINT` | One star-system impostor: render-space position, radius (sized by the compositor to a constant on-screen angle), color |
+| `STARFIELD_POINT` | One point in the batched star field (the compositor currently submits none): submit-relative position, radius (sized by the compositor to a constant on-screen angle), color |
 | `BOX_DATA` | Column-major world transform (`mWorld`) + color |
 | `PANEL_DATA` | Column-major world transform (`mWorld`, size baked in) + straight-alpha RGBA8 pixels + width/height + `nSerial` (engine-wide unique raster generation) + `qwObjectIx` (emitting node's composed OBJECTIX — the panel's identity across frames) |
 | `MESH_DATA` | One drawable glTF surface: column-major `mWorld`, borrowed vertex streams (position/normal/TEXCOORD_0/TEXCOORD_1/tangent + uint32 indices), metallic-roughness PBR factors, optional decoded RGBA8 maps (base color, emissive, ORM, normal, occlusion) with wrap/filter/texCoord/`KHR_texture_transform`, `bUnlit`, `bDoubleSided`, `eAlpha` / `fAlphaCutoff` (glTF MASK/BLEND), `nSkin` / `nNode` |
 | `GLTF_RENDER_MODEL` | A loaded glTF prepared for rendering — owns the source `DEP::GLTF_MODEL`, the decoded textures, the flattened `aMesh` draw list, and a model-space bounding sphere (`vCenter`, `dRadius`) |
 | `CAMERA_DATA` | Eye, look direction, up, FOV, aspect, near/far |
-| `LIGHT_DATA` | One placed (point/spot) light: `eType` (`kPOINT`/`kSPOT`), `vPosition` (world position, `VEC3`), `vDirection` (spot aim, unit `VEC3`), `rgbColor` (`RGB`), `fIntensity`, spot cone (`fOpeningAngle`, `fFalloffAngle`, radians), `fRadius` (influence radius, render space; 0 lets the device pick) and `bGlobal` (bypass froxel culling) |
+| `LIGHT_DATA` | One placed (point/spot) light: `eType` (`kPOINT`/`kSPOT`), `vPosition` (world position, `VEC3`), `vDirection` (spot aim, unit `VEC3`), `rgbColor` (`RGB`), `fIntensity`, spot cone (`fOpeningAngle`, `fFalloffAngle`, radians), `fRadius` (influence radius, metres; 0 lets the device pick) and `bGlobal` (bypass froxel culling) |
 | `SCENE_LIGHT` | Scene-global ambient or directional light (declared in `Scene.h`): `rgbColor` (`RGB`), `fIntensity` (ambient radiance / directional irradiance), `vDirection` (`VEC3`, directional only) |
 | `UV_SPHERE` | Generated mesh: positions, normals, texcoords, indices |
 
@@ -104,12 +106,31 @@ Directional)` supplies the **scene-global** ambient + directional ("sun"),
 authored in the primary fabric's `"Primary"` block (see `Scene.md` `SCENE_LIGHT`)
 — never placed objects, so a local light node cannot change global illumination.
 
-The host application can override the scene ambient's intensity with
-`VIEWPORT::Ambient(float fIntensity)` (clamped to [0, 1]), e.g. from a Settings
-"Ambient Light" slider. Once set, the compositor reads it each frame through
-`Ambient_Override` and replaces the ambient `fIntensity` before calling
-`SetSceneLighting`; the fabric-authored ambient colour is kept. The directional
-light is unaffected.
+The ambient intensity the compositor uses is the tab's, not the fabric's: see
+"Presentation values" below. The fabric-authored ambient colour is kept, and the
+directional light is unaffected.
+
+### Presentation values (per tab)
+
+Each viewport carries the tab's presentation values, readable and writable from
+any thread (one mutex) and read by the compositor every frame:
+
+| Accessor | Range | Meaning |
+|---|---|---|
+| `Ambient (float)` / `Ambient ()` | [`AMBIENT_MIN`, `AMBIENT_MAX`] = [0, 1] | Scene ambient intensity; the compositor maps 1 to the renderer's useful maximum (`Control.md` "Lighting"). |
+| `Spread (float)` / `Spread ()` | [`SPREAD_MIN`, `SPREAD_MAX`] = [0.1, 1] | Celestial spread; pulls celestial systems toward their parents (`Control.md` "Celestial spread"). |
+| `TimeScale (float)` / `TimeScale ()` | any finite value | Simulated seconds per real second; 0 freezes, negative runs backward. |
+| `TrailLength (float)` / `TrailLength ()` | [`TRAIL_LENGTH_MIN`, `TRAIL_LENGTH_MAX`] = [0, 1] | Share of a full orbit each orbit trail covers; 0 draws no trails (`Control.md` "Orbit trails"). |
+| `Time_Reset ()` / `Time ()` | | The simulation clock in ticks (1/64 s of TT since J2000.0, the timeline the celestial data is stated on). `Time_Reset` sets it to the wall clock, converting UTC to TT with a table of the leap seconds since 2000; `Time` advances it from there by the elapsed real time times the time scale. |
+
+The setters clamp to the range and ignore non-finite values. Changing the time
+scale rebases the clock at the current simulated time, so the clock never jumps.
+`SCENE::Primary_Apply` seeds all of them on every primary-fabric load: the
+ambient from the resolved `Primary.Ambient`, spread and time scale from
+`Primary.Celestial` (default 1), and a clock reset (`Scene.md`). A host's
+Settings sliders read them when shown and write them on change; nothing is
+persisted. The compositor copies `Time ()` into the public `m_tmNow` once per
+frame so every reader in that frame sees the same instant.
 
 In `BuildScene` the ANARI backend switches on each placed light's `eType`:
 
@@ -185,8 +206,8 @@ material is never re-committed. Halogen
 existing entities. The world's instance array is not rebound on a
 transform-only or image-only update.
 
-`SyncPanels` creates and retires entries; `SceneNeedsRebuild` ignores panels
-entirely. A sync is triggered when the panel **count** changes, when identity
+`SyncPanels` creates and retires entries; panels never cause a whole-scene
+rebuild. A sync is triggered when the panel **count** changes, when identity
 disagrees **by position** (so a reordered traversal is caught, since
 `UpdateScene` pairs entries to panels by index), or when a panel's raster
 **dimensions** or **filter** change. A size change cannot be refreshed in place —
@@ -355,17 +376,50 @@ are 4-16x smaller. Mesh instance
 transforms are patched each frame in `UpdateScene` by
 that same identity key (one hash lookup per resident instance, not a scan of
 the submit list), not by vertex pointer -- instance commit only, no world
-rebind. A full sphere/curve rebuild still goes
+rebind. A whole-scene rebuild (first build or `InvalidateScene`) goes
 through `BuildScene`, which uses the same capped `SyncMeshes` for meshes.
 
 ## RENDERER::ANARI
 
 Concrete ANARI backend. Constructor takes library name (e.g. `"halogen"`).
-Scene retention: ANARI objects created once via `BuildScene()`, updated via
-`UpdateScene()`. `SceneNeedsRebuild()` detects structural changes (sphere/curve
-counts, texture presence, the star field appearing or disappearing). When there is no geometry, `BuildScene()` clears the
-world's `"instance"` parameter so a transition to an empty scene leaves nothing
-on screen. Timing exposed via `GetLastSubmitSeconds()` / `GetLastRenderSeconds()`.
+Scene retention: ANARI objects are created once via `BuildScene()` (first frame
+or after `InvalidateScene()`) and kept up to date incrementally. When there is
+no geometry, `BuildScene()` clears the world's `"instance"` and `"surface"`
+parameters so a transition to an empty scene leaves nothing on screen. Timing
+exposed via `GetLastSubmitSeconds()` / `GetLastRenderSeconds()`.
+
+### Keyed sync of spheres, curves and the star field
+
+`SPHERE_DATA` and `CURVE_DATA` carry `qwKey`, their identity across frames. The
+compositor derives it from the emitting node (`Node_Key`: the node's address
+times eight plus a slot, so a surface's seven guide curves and a system's trail
+get distinct keys; each guide has a fixed slot, so the barycenter line coming
+and going does not shift the others). Every frame `SyncDrawables` matches the
+submitted data to entries by key: a new key creates one entry, a vanished key
+retires one, a kept key is updated in place. Nothing about a change in count
+or texture rebuilds the scene.
+
+- **Textured sphere** -- the shared unit UV sphere carrying the texture as
+  vertex colours, placed by its own instance (transform = radius x
+  orientation + position). A move commits only the instance transform.
+- **Untextured sphere** -- an ANARI `"sphere"` geometry on a direct world
+  surface; a move re-commits its geometry.
+- **Curve** -- `"curve"` geometry plus an `"unlit"` material (its colour,
+  untouched by any light) on a direct world surface. It is re-tessellated only when its
+  points differ from the last commit (compared field by field; `CURVE_POINT`
+  has padding, so a byte compare never matches). A colour change swaps in a
+  fresh material.
+- A sphere whose texture, emissive flag or colour changes is recreated on its
+  own.
+
+Untextured spheres, curves and the star field are **direct world surfaces**
+(the world's `"surface"` array, no instance). Halogen re-adds direct surfaces
+to its scene on every world finalize and a surface whose geometry is
+re-uploaded rebuilds only its own renderable, so membership changes and
+re-uploads never touch other objects. The world's instance array holds the
+textured spheres, boxes, panels and meshes; Halogen diffs it by identity, so
+adding or dropping one instance creates or destroys only that instance's
+entities.
 
 Destructor: `ReleaseScene()` only queues an empty world. Filament drops
 Renderables on `anariRenderFrame`, so teardown renders that empty frame
@@ -376,19 +430,19 @@ up blank.
 
 ### Scene Invalidation
 
-`UpdateScene()` only refreshes transforms (a textured sphere's includes its
-`mOrient`), bone palettes, position/radius arrays (curves and the star field),
-and placed lights. When a mesh transform or a light changed, it re-seats the
-same world instance / light array handle (unset then set) so the next world
-commit finalizes the change. It does not notice content changes (colors,
-materials) when the structure is unchanged.
+`UpdateScene()` refreshes box, panel and mesh transforms, bone palettes, and
+placed lights. When a mesh transform or a light changed, it re-seats the same
+world instance / light array handle (unset then set) so the next world commit
+finalizes the change. It does not notice box, panel or mesh content changes
+(colors, materials) when the structure is unchanged.
 
 The star field is one `"sphere"` geometry holding every impostor point, one
-`"unlit"` material and one surface, so thousands of points cost a constant
-handful of handles. Halogen honours only a scalar radius on sphere geometry, so
-the batch uses the largest submitted `fRadius`. `SceneNeedsRebuild()` rebuilds
-only when the field appears or disappears; a change in the point count or the
-points themselves is a re-upload in `UpdateScene()`, gated by a content hash.
+`"unlit"` material and one direct world surface, so thousands of points cost a
+constant handful of handles. Halogen honours only a scalar radius on sphere
+geometry, so the batch uses the largest submitted `fRadius`. `SyncDrawables`
+creates the field when it appears and retires it when it disappears; a change
+in the point count or the points themselves is a re-upload, made only when
+the points differ from the last commit.
 When the whole scene is swapped (e.g. `SCENE::Url()` loads a different fabric),
 the renderer must rebuild from scratch instead of updating stale objects.
 
@@ -400,7 +454,7 @@ The flag is delivered across threads: SCENE (UI thread) calls
 `InvalidateScene()`. Learned node extents survive an invalidate; they reset only
 when the viewport's `SCENE*` changes (see Control.md).
 
-## VIEW (Camera Orbit)
+## VIEW (Free-fly Camera)
 
 Struct declared in `include/Viewport.h`. Each VIEWPORT owns one VIEW.
 
@@ -408,18 +462,56 @@ Struct declared in `include/Viewport.h`. Each VIEWPORT owns one VIEW.
 VIEWPORT::VIEW& view = pViewport->View ();
 ```
 
+The camera is a free-fly model. Its state is an eye position plus a facing:
+
+- `m_vPosition` -- the eye offset from Root (the root body: the star, planet or
+  moon the eye rides with, see Control.md "Camera root") in WORLD axes, metres.
+  The eye in world metres is `m_vRoot + m_vPosition`.
+- `m_qwRoot` / `m_vRoot` -- the root's identity key (0 = none) and its centre in
+  world metres as of the last frame. The compositor keeps both current (see
+  Control.md "Camera root").
+- `m_dTheta` / `m_dPhi` -- yaw (azimuth about world +Z) and pitch. The look
+  direction derives from these; the eye never derives from a pivot + distance.
+- `m_dRootDistance`, `m_dRootRadius` (atmosphere = bounding sphere),
+  `m_dRootSurfaceRadius` (drawn sphere), `m_bRootTerrestrial` -- fed by the
+  compositor each frame; they govern the surface floor and the
+  up-alignment.
+- `m_dAltitude` -- the eye's height above the nearest star, planet or moon
+  surface, or above the bounding sphere of a celestial node whose contents have
+  not streamed in (never more than above Root's surface), fed by the compositor
+  each frame (`View_Altitude`); it governs key travel speed and the wheel step.
+  -1 until measured.
+- `m_vLookForward` / `m_vLookUp` -- the final look basis in world axes, written by
+  `Update()`. The compositor builds the camera from these.
+
 | Input | Action |
 |-------|--------|
-| Left drag | Orbit (rotate theta/phi) |
-| Right drag | Pan (translate target) |
-| Scroll wheel | Zoom (adjust distance) |
+| Left drag | Turn the head in place (yaw/pitch), no positional change |
+| Scroll wheel | Glide the eye forward/back along the facing ray |
+| W / S | Move forward / back along the facing ray |
+| A / D | Strafe left / right |
+| Space / Ctrl | Rise / descend along up |
 
-Spherical-to-Cartesian conversion from `dTheta`, `dPhi`, `dDistance` looking
-at `(dTargetX, dTargetY, dTargetZ)`. Zoom distance is clamped to
-`[MIN_DISTANCE, MAX_DISTANCE]` = `[0.001, 1e14]`. Units are the compositor's
-per-scene render space, not AU (see Control.md "Rendering pipeline / scaling" —
-each scene's root-anchored bounding sphere is fitted to `TARGET_EXTENT` = 5.0
-render units). `MOUSE_SENSITIVITY` is `0.002` and `SCROLL_FACTOR` is `1.05`.
+`Update()` evolves this state from one frame of input. Each wheel notch covers
+`SCROLL_FRACTION` (`0.10`) of the travel altitude below (at least `SCROLL_MIN_M`,
+`10` m, so the wheel can lift off a surface). Key travel is a speed of `NAV_SURFACE_CRAWL_MPS + NAV_SPEED_SLOPE * dMoveScale * altitude` metres per
+second (`2.0` and `0.407`), where altitude is `m_dAltitude`, the height above the
+nearest body's surface or unloaded system's bounding sphere, so travel is fast in the gulfs between bodies and eases
+to a crawl at any surface, whatever the eye is anchored to. A
+hard floor stops the eye at the surface sphere, keeping the step's full length as
+travel along the surface. Inside a terrestrial root's atmosphere, up snaps to the
+surface normal and the look and movement basis are re-based onto it.
+`MOUSE_SENSITIVITY` is `0.002`.
+
+The compositor consumes this state: the eye in world metres
+(`m_vRoot + m_vPosition`) is the camera position, the camera and every position
+are submitted relative to a submit origin near the eye (see `Control.md`), and
+the facing goes to the camera as is. A
+change of root re-expresses the offset against the new root, so the eye does not
+move and the hand-off is invisible. The initial placement (authored pose, else a
+whole-scene frame) happens once, after the primary fabric resolves
+(`IsPrimaryResolved()`); thereafter the state is the user's and is never
+overridden.
 
 ## INPUT
 

@@ -11,6 +11,20 @@ endif ()
 # on any checkout not rooted at a very short prefix.
 set (ANARI_HELIDE_ARG -DBUILD_HELIDE_DEVICE=OFF)
 
+# next_release still builds anari_test_scenes with BUILD_TESTING=OFF. Viewer/CTS
+# only -- Halogen does not need it. Jenkins MSVC failed linking it (LNK1181
+# helium.lib). Comment out that one add_subdirectory.
+set (_ANARI_PATCH_SCRIPT "${CMAKE_CURRENT_BINARY_DIR}/sneeze_anari_skip_test_scenes.cmake")
+file (WRITE "${_ANARI_PATCH_SCRIPT}" [=[
+set (_file "${SOURCE_DIR}/src/CMakeLists.txt")
+file (READ "${_file}" _content)
+string (REPLACE
+   "add_subdirectory(anari_test_scenes)"
+   "# add_subdirectory(anari_test_scenes)  # skipped by Sneeze (viewer/CTS only)"
+   _content "${_content}")
+file (WRITE "${_file}" "${_content}")
+]=])
+
 set (_repo "${SNEEZE_DEP_REPO}/${DEP_FOLDER_anari-sdk}")
 if (EXISTS "${_repo}/.git")
    set (_git_args)
@@ -27,6 +41,7 @@ ExternalProject_Add (anari-sdk
    SOURCE_DIR       "${_repo}"
    BINARY_DIR       "${LIBS_DIR}/ANARI-SDK/build"
    INSTALL_DIR      "${LIBS_DIR}/ANARI-SDK/install"
+   PATCH_COMMAND    ${CMAKE_COMMAND} -DSOURCE_DIR=<SOURCE_DIR> -P "${_ANARI_PATCH_SCRIPT}"
    CMAKE_ARGS
       -DCMAKE_INSTALL_PREFIX=<INSTALL_DIR>
       -DCMAKE_BUILD_TYPE=${SNEEZE_CONFIG}

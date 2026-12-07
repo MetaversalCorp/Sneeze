@@ -13,6 +13,8 @@
 // limitations under the License.
 
 #include <algorithm>
+#include <chrono>
+#include <cstdio>
 #include <condition_variable>
 #include <mutex>
 #include <vector>
@@ -27,6 +29,10 @@ using namespace SNEEZE;
 
 namespace
 {
+   // TEMPORARY LOADDBG -- node-creation timing, summed per Branch_Add.
+   thread_local double g_dDbg_Ctor = 0.0;
+   thread_local double g_dDbg_Init = 0.0;
+   thread_local int    g_nDbg_Slow = 0;
 
    // Releases CONTEXT::Live_Lock on scope exit. Node_Close takes this before
    // m_mxContainer; see Node_Close for the lock order.
@@ -413,9 +419,31 @@ public:
 
       if (twObjectIx > OBJECTIX_NULL  &&  twObjectIx <= OBJECTIX_MAX)
       {
+         auto tpDbg_0 = std::chrono::steady_clock::now ();
+
          auto* pNode = new NODE (pFabric, pNode_Parent, pMap_Object);
 
+         auto tpDbg_1 = std::chrono::steady_clock::now ();
+
          pNode->Initialize ();
+
+         // TEMPORARY LOADDBG
+         {
+            auto   tpDbg_2 = std::chrono::steady_clock::now ();
+            double dCtor   = std::chrono::duration<double, std::milli> (tpDbg_1 - tpDbg_0).count ();
+            double dInit   = std::chrono::duration<double, std::milli> (tpDbg_2 - tpDbg_1).count ();
+
+            g_dDbg_Ctor += dCtor;
+            g_dDbg_Init += dInit;
+
+            if (dCtor + dInit > 5.0  &&  g_nDbg_Slow < 40)
+            {
+               g_nDbg_Slow++;
+               char szDbg[160];
+               std::snprintf (szDbg, sizeof (szDbg), "slow node %llu: construct %.1f ms, initialize %.1f ms", static_cast<unsigned long long> (pMap_Object->m_twObjectIx), dCtor, dInit);
+               m_pContext->Scene ()->Engine ()->Log (IENGINE::kLOGLEVEL_Info, "LOADDBG", std::string (szDbg));
+            }
+         }
 
          qwComposed = OBJECTIX_COMPOSE (pMap_Object->m_wClass, pMap_Object->m_twObjectIx);
 
@@ -512,9 +540,22 @@ public:
                   pRoot->Resource_Supplementary (Supplement.sKey, Supplement.sReference);
             }
 
+            auto tpDbg_Start = std::chrono::steady_clock::now ();
+            g_dDbg_Ctor = 0.0;
+            g_dDbg_Init = 0.0;
+            g_nDbg_Slow = 0;
+
             uint32_t nCount = 1 + Branch_Add_Aux (pRoot, jBranch);
 
             m_pContext->Scene ()->Engine ()->Log (IENGINE::kLOGLEVEL_Info, "MAP", "Injected " + std::to_string (nCount) + " nodes");
+
+            // TEMPORARY LOADDBG
+            {
+               double dTotal = std::chrono::duration<double, std::milli> (std::chrono::steady_clock::now () - tpDbg_Start).count ();
+               char szDbg[160];
+               std::snprintf (szDbg, sizeof (szDbg), "branch of %u nodes took %.0f ms: construct %.0f ms, initialize %.0f ms", nCount, dTotal, g_dDbg_Ctor, g_dDbg_Init);
+               m_pContext->Scene ()->Engine ()->Log (IENGINE::kLOGLEVEL_Info, "LOADDBG", std::string (szDbg));
+            }
 
             // Map injection is async relative to the compositor's first frame
             // after a reload -- invalidate so the renderer rebuilds with the

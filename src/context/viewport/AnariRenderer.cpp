@@ -122,8 +122,11 @@ struct RENDERER::ANARI::SCENE_STATE
    std::vector<ANARILight> aLight;
    ANARIArray1D            pLightArray = nullptr;
 
-   ANARIGroup    pSurfaceGroup    = nullptr;
-   ANARIInstance pSurfaceInstance = nullptr;
+   // Untextured spheres, curves and the star field are direct world surfaces
+   // (no instance): adding or dropping one is a scene add/remove in Halogen,
+   // and a geometry re-upload rebuilds only that surface's renderable.
+   ANARIArray1D  pWorldSurfaceArray = nullptr;
+   std::vector<ANARISurface> aWorldSurfaceHandle;  // host storage for pWorldSurfaceArray
 
    ANARIArray1D  pWorldInstanceArray = nullptr;
    std::vector<ANARIInstance> aWorldInstanceHandle; // host storage for pWorldInstanceArray
@@ -137,9 +140,16 @@ struct RENDERER::ANARI::SCENE_STATE
    std::vector<ANARIObject> aRetireHold;
    std::vector<ANARIObject> aRetireGpu;
 
+   // Spheres and curves are keyed by their data's qwKey. nSync is the last
+   // sync pass that saw the entry; an entry left behind by a pass is retired.
+   // bEmissive and rgbColor are fixed into the material when the entry is
+   // created, so a change to either recreates that one entry.
    struct SPHERE_ENTRY
    {
+      uint64_t       nSync        = 0;
       bool           bTextured    = false;
+      bool           bEmissive    = false;
+      RGB            rgbColor     = {};
       const uint8_t* pTextureKey  = nullptr;
       ANARIGeometry  pGeometry    = nullptr;
       ANARIArray1D   pColorArray  = nullptr;
@@ -162,11 +172,12 @@ struct RENDERER::ANARI::SCENE_STATE
 
    struct CURVE_ENTRY
    {
+      uint64_t      nSync       = 0;
       ANARIGeometry pGeometry   = nullptr;
       ANARIMaterial pMaterial   = nullptr;
       ANARISurface  pSurface    = nullptr;
-      size_t        nPointCount = 0;
-      uint64_t      nPointHash  = 0;   // fingerprint of last-committed control points
+      RGB           rgbColor    = {};
+      std::vector<CURVE_POINT> aPointComm;   // last-committed control points
    };
 
    struct BOX_ENTRY
@@ -508,20 +519,19 @@ struct RENDERER::ANARI::SCENE_STATE
    // galaxy of thousands of impostor points therefore costs a constant handful
    // of handles -- unlike a per-point sphere/curve, which is what exhausts
    // Filament's handle pool. Positions and radii are recomputed every frame
-   // and re-uploaded in UpdateScene, exactly like curves. nStarCount/nStarHash
-   // guard the rebuild (count change) and the per-frame array re-upload (hash
-   // change). The vertex array is owned by pStarGeometry (it retains a ref when
-   // set as a parameter), exactly like the per-curve / single-sphere paths --
-   // we do not keep a separate handle for it. Retiring pStarGeometry drops the
-   // array with it.
+   // and re-uploaded by SyncStarfield when they differ from aStarComm, exactly
+   // like curves. The vertex array is owned by pStarGeometry (it retains a ref
+   // when set as a parameter), exactly like the per-curve / single-sphere paths
+   // -- we do not keep a separate handle for it. Retiring pStarGeometry drops
+   // the array with it.
    ANARIGeometry pStarGeometry = nullptr;
    ANARIMaterial pStarMaterial = nullptr;
    ANARISurface  pStarSurface  = nullptr;
-   size_t        nStarCount    = 0;
-   uint64_t      nStarHash     = 0;
+   std::vector<STARFIELD_POINT> aStarComm;   // last-committed points
 
-   std::vector<SPHERE_ENTRY> aSphere_Entry;
-   std::vector<CURVE_ENTRY>  aCurve_Entry;
+   uint64_t nSync = 0;
+   std::unordered_map<uint64_t, SPHERE_ENTRY> mapSphere_Entry;
+   std::unordered_map<uint64_t, CURVE_ENTRY>  mapCurve_Entry;
    std::vector<BOX_ENTRY>    aBox_Entry;
    std::vector<PANEL_ENTRY>  aPanel_Entry;
    std::vector<MESH_ENTRY>   aMesh_Entry;
@@ -1915,7 +1925,7 @@ namespace
       ANARIMaterial pMaterial  = anariNewMaterial (pDevice, "physicallyBased");
       float         fMetallic  = 0.0f;
       float         fRoughness = 0.85f;
-      float         fOpacity   = 0.05f;   // TEMP debug: box translucency (0 = invisible, 1 = solid)
+      float         fOpacity   = 0.75f;   // TEMP debug: box translucency (0 = invisible, 1 = solid)
 
       // Halogen's blend material is Filament "transparent", which expects
       // PREMULTIPLIED alpha, but the shader leaves rgb un-premultiplied. So
@@ -2409,20 +2419,25 @@ namespace
 
    void Mesh_LogGpuUpload (SNEEZE::ENGINE* pEngine, const MESH_DATA& Mesh_Data, uint32_t nTriangles, size_t nCreate_Geometry, const MESH_ADMIT_BUDGET& Budget, const SCENE_STATE& S, const std::vector<MESH_DATA>& aMesh_Data, double dLoadElapsed)
    {
-      if (pEngine)
-      {
-         char szTime[32];
+      // The per-upload GPU log stays OFF: one frame can admit many meshes when a
+      // detailed area streams in, and logging each one floods the console and
+      // hurts frame time. Uncomment the block below (and drop the (void) casts)
+      // to diagnose upload/admission behaviour.
+      (void) pEngine; (void) Mesh_Data; (void) nTriangles; (void) nCreate_Geometry;
+      (void) Budget; (void) S; (void) aMesh_Data; (void) dLoadElapsed;
 
-         std::snprintf (szTime, sizeof (szTime), "%.3f", dLoadElapsed);
-
-         pEngine->Log (IENGINE::kLOGLEVEL_Info, "ANARI",
-            std::string ("mesh GPU upload t=") + szTime + "s"
-            + " vertices=" + std::to_string (Mesh_Data.uCount_Vertex)
-            + " triangles=" + std::to_string (nTriangles)
-            + " frame=" + std::to_string (nCreate_Geometry) + "/" + std::to_string (Budget.nMaxGeometry)
-            + " loaded=" + std::to_string (S.mapGeometry.size ())
-            + " pending=" + std::to_string (Mesh_PendingUnique (S, aMesh_Data)));
-      }
+      // if (pEngine)
+      // {
+      //    char szTime[32];
+      //    std::snprintf (szTime, sizeof (szTime), "%.3f", dLoadElapsed);
+      //    pEngine->Log (IENGINE::kLOGLEVEL_Info, "ANARI",
+      //       std::string ("mesh GPU upload t=") + szTime + "s"
+      //       + " vertices=" + std::to_string (Mesh_Data.uCount_Vertex)
+      //       + " triangles=" + std::to_string (nTriangles)
+      //       + " frame=" + std::to_string (nCreate_Geometry) + "/" + std::to_string (Budget.nMaxGeometry)
+      //       + " loaded=" + std::to_string (S.mapGeometry.size ())
+      //       + " pending=" + std::to_string (Mesh_PendingUnique (S, aMesh_Data)));
+      // }
    }
 
    void Mesh_AccountCreate (SNEEZE::ENGINE* pEngine, const MESH_DATA& Mesh_Data, bool bNewGeometry, bool bNeedsTexture, size_t& nCreate_Geometry, size_t& nCreate_Instance, size_t& nCreate_Texture, uint32_t& nCreate_Triangles, const MESH_ADMIT_BUDGET& Budget, const SCENE_STATE& S, const std::vector<MESH_DATA>& aMesh_Data, double dLoadElapsed)
@@ -2826,6 +2841,578 @@ namespace
       return bDirty;
    }
 
+   bool Rgb_Same (const RGB& rgbA, const RGB& rgbB)
+   {
+      return rgbA.fR == rgbB.fR  &&  rgbA.fG == rgbB.fG  &&  rgbA.fB == rgbB.fB;
+   }
+
+   bool Sphere_IsTextured (const SPHERE_DATA& Sphere_Data)
+   {
+      return Sphere_Data.pbTexturePixels  &&  Sphere_Data.dimTexture.nW > 0  &&  Sphere_Data.dimTexture.nH > 0;
+   }
+
+   // Scale (radius) then rotate (body frame): each basis column of the
+   // orientation is scaled by the radius, so the textured unit sphere is
+   // oriented to the body instead of to render-space axes.
+   void Sphere_Transform (const SPHERE_DATA& Sphere_Data, float afTransform[16])
+   {
+      const float  fR       = Sphere_Data.fRadius;
+      const float* pfOrient = Sphere_Data.mOrient.f;
+
+      afTransform[0]  = fR * pfOrient[0];  afTransform[1]  = fR * pfOrient[1];  afTransform[2]  = fR * pfOrient[2];   afTransform[3]  = 0.0f;
+      afTransform[4]  = fR * pfOrient[4];  afTransform[5]  = fR * pfOrient[5];  afTransform[6]  = fR * pfOrient[6];   afTransform[7]  = 0.0f;
+      afTransform[8]  = fR * pfOrient[8];  afTransform[9]  = fR * pfOrient[9];  afTransform[10] = fR * pfOrient[10];  afTransform[11] = 0.0f;
+      afTransform[12] = static_cast<float> (Sphere_Data.vPosition.dX);
+      afTransform[13] = static_cast<float> (Sphere_Data.vPosition.dY);
+      afTransform[14] = static_cast<float> (Sphere_Data.vPosition.dZ);
+      afTransform[15] = 1.0f;
+   }
+
+   // Both the textured sphere's transform and the non-textured sphere's baked
+   // geometry are a pure function of centre + radius + orientation, so an
+   // entry whose last commit matches all three needs no update -- this is what
+   // stops the per-frame commitSphere / buffer teardown in Halogen.
+   // Orientation matters because a textured body rides its spin; a
+   // non-textured sphere keeps identity here, so that test is a no-op.
+   bool SphereEntry_IsCurrent (const SCENE_STATE::SPHERE_ENTRY& Sphere_Entry, const SPHERE_DATA& Sphere_Data)
+   {
+      const float* pfOrient = Sphere_Data.mOrient.f;
+
+      return static_cast<float> (Sphere_Data.vPosition.dX) == Sphere_Entry.dCommX
+         &&  static_cast<float> (Sphere_Data.vPosition.dY) == Sphere_Entry.dCommY
+         &&  static_cast<float> (Sphere_Data.vPosition.dZ) == Sphere_Entry.dCommZ
+         &&  Sphere_Data.fRadius == Sphere_Entry.dCommR
+         &&  pfOrient[0] == Sphere_Entry.afCommOrient[0]  &&  pfOrient[1] == Sphere_Entry.afCommOrient[1]  &&  pfOrient[2]  == Sphere_Entry.afCommOrient[2]
+         &&  pfOrient[4] == Sphere_Entry.afCommOrient[3]  &&  pfOrient[5] == Sphere_Entry.afCommOrient[4]  &&  pfOrient[6]  == Sphere_Entry.afCommOrient[5]
+         &&  pfOrient[8] == Sphere_Entry.afCommOrient[6]  &&  pfOrient[9] == Sphere_Entry.afCommOrient[7]  &&  pfOrient[10] == Sphere_Entry.afCommOrient[8];
+   }
+
+   void SphereEntry_Commit (SCENE_STATE::SPHERE_ENTRY& Sphere_Entry, const SPHERE_DATA& Sphere_Data)
+   {
+      const float* pfOrient = Sphere_Data.mOrient.f;
+
+      Sphere_Entry.dCommX = static_cast<float> (Sphere_Data.vPosition.dX);
+      Sphere_Entry.dCommY = static_cast<float> (Sphere_Data.vPosition.dY);
+      Sphere_Entry.dCommZ = static_cast<float> (Sphere_Data.vPosition.dZ);
+      Sphere_Entry.dCommR = Sphere_Data.fRadius;
+      Sphere_Entry.afCommOrient[0] = pfOrient[0];  Sphere_Entry.afCommOrient[1] = pfOrient[1];  Sphere_Entry.afCommOrient[2] = pfOrient[2];
+      Sphere_Entry.afCommOrient[3] = pfOrient[4];  Sphere_Entry.afCommOrient[4] = pfOrient[5];  Sphere_Entry.afCommOrient[5] = pfOrient[6];
+      Sphere_Entry.afCommOrient[6] = pfOrient[8];  Sphere_Entry.afCommOrient[7] = pfOrient[9];  Sphere_Entry.afCommOrient[8] = pfOrient[10];
+   }
+
+   void SphereEntry_Retire (SCENE_STATE& S, SCENE_STATE::SPHERE_ENTRY& Sphere_Entry)
+   {
+      Retire (S, Sphere_Entry.pInstance);
+      Retire (S, Sphere_Entry.pGroup);
+      Retire (S, Sphere_Entry.pSurface);
+      Retire (S, Sphere_Entry.pMaterial);
+      Retire (S, Sphere_Entry.pColorArray);
+      Retire (S, Sphere_Entry.pGeometry);
+      Sphere_Entry = SCENE_STATE::SPHERE_ENTRY ();
+   }
+
+   // A textured sphere is the shared unit UV sphere carrying the texture as
+   // vertex colours, placed by its own instance. An untextured sphere is an
+   // ANARI "sphere" geometry on a direct world surface.
+   void SphereEntry_Create (ANARIDevice pDevice, SCENE_STATE& S, SCENE_STATE::SPHERE_ENTRY& Sphere_Entry, const SPHERE_DATA& Sphere_Data, const UV_SPHERE& UnitSphere, std::unordered_map<const uint8_t*, std::vector<float>>& mapColorCache)
+   {
+      Sphere_Entry.bEmissive = Sphere_Data.bEmissive;
+      Sphere_Entry.rgbColor  = Sphere_Data.rgbColor;
+
+      if (Sphere_IsTextured (Sphere_Data))
+      {
+         const uint64_t nVertexCount = UnitSphere.aPositions.size () / 3;
+
+         Sphere_Entry.bTextured   = true;
+         Sphere_Entry.pTextureKey = Sphere_Data.pbTexturePixels;
+
+         auto itColor = mapColorCache.find (Sphere_Data.pbTexturePixels);
+         if (itColor == mapColorCache.end ())
+         {
+            // An emissive body renders "unlit" (full brightness, no shading), so it
+            // needs no boost -- its texture shows at native brightness. A lit body
+            // is "matte" (shaded), left at 1.0 and brightened by the scene lights.
+            // (The old 8x boost fought the dim ambient under the matte-star path;
+            // under unlit it would just blow the star out to a flat white blob and
+            // wash away the surface texture.)
+            float fBrightness = 1.0f;
+            std::vector<float> aColor;
+            aColor.reserve (nVertexCount * 4);
+            for (uint64_t i = 0; i < nVertexCount; i++)
+            {
+               float fU = UnitSphere.aTexCoords[i * 2];
+               float fV = UnitSphere.aTexCoords[i * 2 + 1];
+               int nPixelX = static_cast<int> (fU * (Sphere_Data.dimTexture.nW - 1) + 0.5f);
+               int nPixelY = static_cast<int> (fV * (Sphere_Data.dimTexture.nH - 1) + 0.5f);
+               if (nPixelX < 0) nPixelX = 0;
+               if (nPixelX >= Sphere_Data.dimTexture.nW)  nPixelX = Sphere_Data.dimTexture.nW - 1;
+               if (nPixelY < 0) nPixelY = 0;
+               if (nPixelY >= Sphere_Data.dimTexture.nH) nPixelY = Sphere_Data.dimTexture.nH - 1;
+               int nOffset = (nPixelY * Sphere_Data.dimTexture.nW + nPixelX) * 4;
+               aColor.push_back (static_cast<float> (Sphere_Data.pbTexturePixels[nOffset])     / 255.0f * fBrightness);
+               aColor.push_back (static_cast<float> (Sphere_Data.pbTexturePixels[nOffset + 1]) / 255.0f * fBrightness);
+               aColor.push_back (static_cast<float> (Sphere_Data.pbTexturePixels[nOffset + 2]) / 255.0f * fBrightness);
+               aColor.push_back (static_cast<float> (Sphere_Data.pbTexturePixels[nOffset + 3]) / 255.0f);
+            }
+            itColor = mapColorCache.emplace (Sphere_Data.pbTexturePixels, std::move (aColor)).first;
+         }
+
+         const std::vector<float>& aColor = itColor->second;
+         Sphere_Entry.pColorArray = anariNewArray1D (pDevice, aColor.data (), nullptr, nullptr, ANARI_FLOAT32_VEC4, nVertexCount);
+
+         Sphere_Entry.pGeometry = anariNewGeometry (pDevice, "triangle");
+         anariSetParameter (pDevice, Sphere_Entry.pGeometry, "vertex.position", ANARI_ARRAY1D, &S.pSharedPositionArray);
+         anariSetParameter (pDevice, Sphere_Entry.pGeometry, "vertex.normal",   ANARI_ARRAY1D, &S.pSharedNormalArray);
+         anariSetParameter (pDevice, Sphere_Entry.pGeometry, "vertex.color",    ANARI_ARRAY1D, &Sphere_Entry.pColorArray);
+         anariSetParameter (pDevice, Sphere_Entry.pGeometry, "primitive.index",  ANARI_ARRAY1D, &S.pSharedIndexArray);
+         anariCommitParameters (pDevice, Sphere_Entry.pGeometry);
+
+         // An emissive body (a star) is self-luminous: its surface must show at
+         // full brightness with no dependence on scene lighting. "unlit" displays
+         // the vertex-colour texture as-is (no shading), so the star's texture
+         // renders exactly as authored even when nothing lights it; a lit body
+         // stays "matte" (diffuse, shaded by the scene lights). The COLOR vertex
+         // attribute -- the streamed surface texture -- is carried the same way by
+         // both shaders, so the sun keeps its texture either way.
+         const char* pszSphereMat = Sphere_Data.bEmissive ? "unlit" : "matte";
+         Sphere_Entry.pMaterial = anariNewMaterial (pDevice, pszSphereMat);
+         float afMaterialColor[3] = { 1.0f, 1.0f, 1.0f };
+         anariSetParameter (pDevice, Sphere_Entry.pMaterial, "color", ANARI_FLOAT32_VEC3, afMaterialColor);
+         anariCommitParameters (pDevice, Sphere_Entry.pMaterial);
+
+         Sphere_Entry.pSurface = anariNewSurface (pDevice);
+         anariSetParameter (pDevice, Sphere_Entry.pSurface, "geometry", ANARI_GEOMETRY, &Sphere_Entry.pGeometry);
+         anariSetParameter (pDevice, Sphere_Entry.pSurface, "material", ANARI_MATERIAL, &Sphere_Entry.pMaterial);
+         anariCommitParameters (pDevice, Sphere_Entry.pSurface);
+
+         ANARIArray1D pSurfaceArray = anariNewArray1D (pDevice, &Sphere_Entry.pSurface, nullptr, nullptr, ANARI_SURFACE, 1);
+         Sphere_Entry.pGroup = anariNewGroup (pDevice);
+         anariSetParameter (pDevice, Sphere_Entry.pGroup, "surface", ANARI_ARRAY1D, &pSurfaceArray);
+         anariCommitParameters (pDevice, Sphere_Entry.pGroup);
+         anariRelease (pDevice, pSurfaceArray);
+
+         float afTransform[16];
+         Sphere_Transform (Sphere_Data, afTransform);
+
+         Sphere_Entry.pInstance = anariNewInstance (pDevice, "transform");
+         anariSetParameter (pDevice, Sphere_Entry.pInstance, "group", ANARI_GROUP, &Sphere_Entry.pGroup);
+         anariSetParameter (pDevice, Sphere_Entry.pInstance, "transform", ANARI_FLOAT32_MAT4, afTransform);
+         anariCommitParameters (pDevice, Sphere_Entry.pInstance);
+      }
+      else
+      {
+         Sphere_Entry.bTextured   = false;
+         Sphere_Entry.pTextureKey = nullptr;
+
+         Sphere_Entry.pGeometry = anariNewGeometry (pDevice, "sphere");
+         float afPosition[3] = { static_cast<float> (Sphere_Data.vPosition.dX), static_cast<float> (Sphere_Data.vPosition.dY), static_cast<float> (Sphere_Data.vPosition.dZ) };
+         ANARIArray1D pPositionArray = anariNewArray1D (pDevice, &afPosition, nullptr, nullptr, ANARI_FLOAT32_VEC3, 1);
+         anariSetParameter (pDevice, Sphere_Entry.pGeometry, "vertex.position", ANARI_ARRAY1D, &pPositionArray);
+         anariSetParameter (pDevice, Sphere_Entry.pGeometry, "radius", ANARI_FLOAT32, &Sphere_Data.fRadius);
+         anariCommitParameters (pDevice, Sphere_Entry.pGeometry);
+         anariRelease (pDevice, pPositionArray);
+
+         // A star glows on its own -- its appearance must NOT depend on being
+         // lit. "matte" is diffuse (needs a light source), so an untextured star
+         // rendered matte goes black the instant nothing illuminates it. "unlit"
+         // shows its colour at full brightness with no shading -- exactly a
+         // self-luminous star -- and is the same shader the textured star uses.
+         Sphere_Entry.pMaterial = anariNewMaterial (pDevice, Sphere_Data.bEmissive ? "unlit" : "matte");
+         float afColor[3] = { Sphere_Data.rgbColor.fR, Sphere_Data.rgbColor.fG, Sphere_Data.rgbColor.fB };
+         anariSetParameter (pDevice, Sphere_Entry.pMaterial, "color", ANARI_FLOAT32_VEC3, afColor);
+         anariCommitParameters (pDevice, Sphere_Entry.pMaterial);
+
+         Sphere_Entry.pSurface = anariNewSurface (pDevice);
+         anariSetParameter (pDevice, Sphere_Entry.pSurface, "geometry", ANARI_GEOMETRY, &Sphere_Entry.pGeometry);
+         anariSetParameter (pDevice, Sphere_Entry.pSurface, "material", ANARI_MATERIAL, &Sphere_Entry.pMaterial);
+         anariCommitParameters (pDevice, Sphere_Entry.pSurface);
+      }
+
+      SphereEntry_Commit (Sphere_Entry, Sphere_Data);
+   }
+
+   void SphereEntry_Update (ANARIDevice pDevice, SCENE_STATE::SPHERE_ENTRY& Sphere_Entry, const SPHERE_DATA& Sphere_Data)
+   {
+      if (!SphereEntry_IsCurrent (Sphere_Entry, Sphere_Data))
+      {
+         SphereEntry_Commit (Sphere_Entry, Sphere_Data);
+
+         if (Sphere_Entry.bTextured)
+         {
+            float afTransform[16];
+            Sphere_Transform (Sphere_Data, afTransform);
+            anariSetParameter (pDevice, Sphere_Entry.pInstance, "transform", ANARI_FLOAT32_MAT4, afTransform);
+            anariCommitParameters (pDevice, Sphere_Entry.pInstance);
+         }
+         else
+         {
+            float afPosition[3] = { static_cast<float> (Sphere_Data.vPosition.dX), static_cast<float> (Sphere_Data.vPosition.dY), static_cast<float> (Sphere_Data.vPosition.dZ) };
+            ANARIArray1D pPositionArray = anariNewArray1D (pDevice, &afPosition, nullptr, nullptr, ANARI_FLOAT32_VEC3, 1);
+            anariSetParameter (pDevice, Sphere_Entry.pGeometry, "vertex.position", ANARI_ARRAY1D, &pPositionArray);
+            anariSetParameter (pDevice, Sphere_Entry.pGeometry, "radius", ANARI_FLOAT32, &Sphere_Data.fRadius);
+            anariCommitParameters (pDevice, Sphere_Entry.pGeometry);
+            anariRelease (pDevice, pPositionArray);
+         }
+      }
+   }
+
+   // Spheres are matched to entries by qwKey: a new key creates one entry, a
+   // vanished key retires one, and a kept key is updated in place. A change of
+   // texture, emissive or colour recreates just that entry. bInstanceDirty /
+   // bSurfaceDirty report a change to the textured (instance) or untextured
+   // (direct surface) membership, which the caller rebinds.
+   void SyncSpheres (ANARIDevice pDevice, SCENE_STATE& S, const std::vector<SPHERE_DATA>& aSphere_Data, const UV_SPHERE& UnitSphere, std::unordered_map<const uint8_t*, std::vector<float>>& mapColorCache, bool& bInstanceDirty, bool& bSurfaceDirty)
+   {
+      for (const SPHERE_DATA& Sphere_Data : aSphere_Data)
+      {
+         bool bTextured = Sphere_IsTextured (Sphere_Data);
+         auto it        = S.mapSphere_Entry.find (Sphere_Data.qwKey);
+
+         if (it != S.mapSphere_Entry.end ()  &&  it->second.nSync != S.nSync)
+         {
+            const SCENE_STATE::SPHERE_ENTRY& Sphere_Entry = it->second;
+            bool bChanged = Sphere_Entry.bTextured != bTextured
+                        ||  Sphere_Entry.bEmissive != Sphere_Data.bEmissive
+                        ||  (bTextured  &&  Sphere_Entry.pTextureKey != Sphere_Data.pbTexturePixels)
+                        ||  (!bTextured  &&  !Rgb_Same (Sphere_Entry.rgbColor, Sphere_Data.rgbColor));
+
+            if (bChanged)
+            {
+               if (it->second.bTextured)
+                  bInstanceDirty = true;
+               else
+                  bSurfaceDirty = true;
+
+               SphereEntry_Retire (S, it->second);
+               S.mapSphere_Entry.erase (it);
+               it = S.mapSphere_Entry.end ();
+            }
+         }
+
+         if (it == S.mapSphere_Entry.end ())
+         {
+            SCENE_STATE::SPHERE_ENTRY& Sphere_Entry = S.mapSphere_Entry[Sphere_Data.qwKey];
+            SphereEntry_Create (pDevice, S, Sphere_Entry, Sphere_Data, UnitSphere, mapColorCache);
+            Sphere_Entry.nSync = S.nSync;
+
+            if (bTextured)
+               bInstanceDirty = true;
+            else
+               bSurfaceDirty = true;
+         }
+         else if (it->second.nSync != S.nSync)
+         {
+            it->second.nSync = S.nSync;
+            SphereEntry_Update (pDevice, it->second, Sphere_Data);
+         }
+      }
+
+      for (auto it = S.mapSphere_Entry.begin (); it != S.mapSphere_Entry.end ();)
+      {
+         if (it->second.nSync != S.nSync)
+         {
+            if (it->second.bTextured)
+               bInstanceDirty = true;
+            else
+               bSurfaceDirty = true;
+
+            SphereEntry_Retire (S, it->second);
+            it = S.mapSphere_Entry.erase (it);
+         }
+         else
+            ++it;
+      }
+   }
+
+   // Unlit: a curve is an overlay, drawn in its own colour whatever the lights.
+   ANARIMaterial CurveMaterial_Create (ANARIDevice pDevice, const RGB& rgbColor)
+   {
+      ANARIMaterial pMaterial = anariNewMaterial (pDevice, "unlit");
+      float afColor[3] = { rgbColor.fR, rgbColor.fG, rgbColor.fB };
+      anariSetParameter (pDevice, pMaterial, "color", ANARI_FLOAT32_VEC3, afColor);
+      anariCommitParameters (pDevice, pMaterial);
+      return pMaterial;
+   }
+
+   // Compared field by field: CURVE_POINT has padding after fRadius, so a
+   // byte compare (or hash) of the array sees garbage and never matches.
+   bool Curve_PointsSame (const std::vector<CURVE_POINT>& aPointA, const std::vector<CURVE_POINT>& aPointB)
+   {
+      bool bSame = (aPointA.size () == aPointB.size ());
+      for (size_t i = 0; bSame  &&  i < aPointA.size (); i++)
+      {
+         bSame = aPointA[i].vPosition.dX == aPointB[i].vPosition.dX
+             &&  aPointA[i].vPosition.dY == aPointB[i].vPosition.dY
+             &&  aPointA[i].vPosition.dZ == aPointB[i].vPosition.dZ
+             &&  aPointA[i].fRadius      == aPointB[i].fRadius;
+      }
+      return bSame;
+   }
+
+   // Re-tessellates the curve (commitCurve: Catmull-Rom + parallel-transport
+   // frames + fresh GPU buffers). Radius goes with position: the compositor
+   // derives each point's tube radius from the live camera distance.
+   void CurveEntry_Upload (ANARIDevice pDevice, SCENE_STATE::CURVE_ENTRY& Curve_Entry, const CURVE_DATA& Curve_Data)
+   {
+      std::vector<float> aPosition;
+      std::vector<float> aRadius;
+      aPosition.reserve (Curve_Data.aPoints.size () * 3);
+      aRadius.reserve (Curve_Data.aPoints.size ());
+      for (const CURVE_POINT& Point : Curve_Data.aPoints)
+      {
+         aPosition.push_back (static_cast<float> (Point.vPosition.dX));
+         aPosition.push_back (static_cast<float> (Point.vPosition.dY));
+         aPosition.push_back (static_cast<float> (Point.vPosition.dZ));
+         aRadius.push_back (Point.fRadius);
+      }
+
+      ANARIArray1D pPositionArray = anariNewArray1D (pDevice, aPosition.data (), nullptr, nullptr, ANARI_FLOAT32_VEC3, Curve_Data.aPoints.size ());
+      ANARIArray1D pRadiusArray   = anariNewArray1D (pDevice, aRadius.data (),   nullptr, nullptr, ANARI_FLOAT32,      Curve_Data.aPoints.size ());
+      anariSetParameter (pDevice, Curve_Entry.pGeometry, "vertex.position", ANARI_ARRAY1D, &pPositionArray);
+      anariSetParameter (pDevice, Curve_Entry.pGeometry, "vertex.radius", ANARI_ARRAY1D, &pRadiusArray);
+      anariCommitParameters (pDevice, Curve_Entry.pGeometry);
+      anariRelease (pDevice, pPositionArray);
+      anariRelease (pDevice, pRadiusArray);
+
+      Curve_Entry.aPointComm = Curve_Data.aPoints;
+   }
+
+   void CurveEntry_Create (ANARIDevice pDevice, SCENE_STATE::CURVE_ENTRY& Curve_Entry, const CURVE_DATA& Curve_Data)
+   {
+      Curve_Entry.pGeometry = anariNewGeometry (pDevice, "curve");
+      CurveEntry_Upload (pDevice, Curve_Entry, Curve_Data);
+
+      Curve_Entry.rgbColor  = Curve_Data.rgbColor;
+      Curve_Entry.pMaterial = CurveMaterial_Create (pDevice, Curve_Data.rgbColor);
+
+      Curve_Entry.pSurface = anariNewSurface (pDevice);
+      anariSetParameter (pDevice, Curve_Entry.pSurface, "geometry", ANARI_GEOMETRY, &Curve_Entry.pGeometry);
+      anariSetParameter (pDevice, Curve_Entry.pSurface, "material", ANARI_MATERIAL, &Curve_Entry.pMaterial);
+      anariCommitParameters (pDevice, Curve_Entry.pSurface);
+   }
+
+   void CurveEntry_Retire (SCENE_STATE& S, SCENE_STATE::CURVE_ENTRY& Curve_Entry)
+   {
+      Retire (S, Curve_Entry.pSurface);
+      Retire (S, Curve_Entry.pMaterial);
+      Retire (S, Curve_Entry.pGeometry);
+      Curve_Entry = SCENE_STATE::CURVE_ENTRY ();
+   }
+
+   // Curves are matched to entries by qwKey, like spheres. A kept curve is
+   // re-uploaded only when its points changed, and gets a fresh material only
+   // when its colour changed. Returns true when the set of curves changed.
+   bool SyncCurves (ANARIDevice pDevice, SCENE_STATE& S, const std::vector<CURVE_DATA>& aCurve_Data)
+   {
+      bool bDirty = false;
+
+      for (const CURVE_DATA& Curve_Data : aCurve_Data)
+      {
+         if (!Curve_Data.aPoints.empty ())
+         {
+            auto it = S.mapCurve_Entry.find (Curve_Data.qwKey);
+            if (it == S.mapCurve_Entry.end ())
+            {
+               SCENE_STATE::CURVE_ENTRY& Curve_Entry = S.mapCurve_Entry[Curve_Data.qwKey];
+               CurveEntry_Create (pDevice, Curve_Entry, Curve_Data);
+               Curve_Entry.nSync = S.nSync;
+               bDirty = true;
+            }
+            else if (it->second.nSync != S.nSync)
+            {
+               SCENE_STATE::CURVE_ENTRY& Curve_Entry = it->second;
+               Curve_Entry.nSync = S.nSync;
+
+               // Swap in a fresh material rather than re-committing this one;
+               // the old one stays alive on the retirement queue until the
+               // frame that rebuilds the renderable has finished.
+               if (!Rgb_Same (Curve_Entry.rgbColor, Curve_Data.rgbColor))
+               {
+                  Retire (S, Curve_Entry.pMaterial);
+                  Curve_Entry.rgbColor  = Curve_Data.rgbColor;
+                  Curve_Entry.pMaterial = CurveMaterial_Create (pDevice, Curve_Data.rgbColor);
+                  anariSetParameter (pDevice, Curve_Entry.pSurface, "material", ANARI_MATERIAL, &Curve_Entry.pMaterial);
+                  anariCommitParameters (pDevice, Curve_Entry.pSurface);
+               }
+
+               if (!Curve_PointsSame (Curve_Entry.aPointComm, Curve_Data.aPoints))
+                  CurveEntry_Upload (pDevice, Curve_Entry, Curve_Data);
+            }
+         }
+      }
+
+      for (auto it = S.mapCurve_Entry.begin (); it != S.mapCurve_Entry.end ();)
+      {
+         if (it->second.nSync != S.nSync)
+         {
+            CurveEntry_Retire (S, it->second);
+            it = S.mapCurve_Entry.erase (it);
+            bDirty = true;
+         }
+         else
+            ++it;
+      }
+
+      return bDirty;
+   }
+
+   bool Starfield_PointsSame (const std::vector<STARFIELD_POINT>& aPointA, const std::vector<STARFIELD_POINT>& aPointB)
+   {
+      bool bSame = (aPointA.size () == aPointB.size ());
+      for (size_t i = 0; bSame  &&  i < aPointA.size (); i++)
+      {
+         bSame = aPointA[i].vPosition.dX == aPointB[i].vPosition.dX
+             &&  aPointA[i].vPosition.dY == aPointB[i].vPosition.dY
+             &&  aPointA[i].vPosition.dZ == aPointB[i].vPosition.dZ
+             &&  aPointA[i].fRadius      == aPointB[i].fRadius;
+      }
+      return bSame;
+   }
+
+   // One scalar radius for the whole batch = the largest impostor's radius,
+   // so even the farthest system clears a pixel; nearer ones render a touch
+   // larger, which reads fine for a star field. A change in the number of
+   // points is just a longer or shorter vertex array on the same geometry.
+   void Starfield_Upload (ANARIDevice pDevice, SCENE_STATE& S, const std::vector<STARFIELD_POINT>& aStarfield_Data)
+   {
+      std::vector<float> aPosition;
+      aPosition.reserve (aStarfield_Data.size () * 3);
+
+      float fMaxRadius = 0.0f;
+      for (const STARFIELD_POINT& Star : aStarfield_Data)
+      {
+         aPosition.push_back (static_cast<float> (Star.vPosition.dX));
+         aPosition.push_back (static_cast<float> (Star.vPosition.dY));
+         aPosition.push_back (static_cast<float> (Star.vPosition.dZ));
+         if (Star.fRadius > fMaxRadius)
+            fMaxRadius = Star.fRadius;
+      }
+
+      ANARIArray1D pPositionArray = anariNewArray1D (pDevice, aPosition.data (), nullptr, nullptr, ANARI_FLOAT32_VEC3, aStarfield_Data.size ());
+      anariSetParameter (pDevice, S.pStarGeometry, "vertex.position", ANARI_ARRAY1D, &pPositionArray);
+      anariSetParameter (pDevice, S.pStarGeometry, "radius", ANARI_FLOAT32, &fMaxRadius);
+      anariCommitParameters (pDevice, S.pStarGeometry);
+      anariRelease (pDevice, pPositionArray);
+
+      S.aStarComm = aStarfield_Data;
+   }
+
+   // Every impostor point is a vertex of a single "sphere" geometry: N
+   // positions share ONE scalar radius and ONE unlit material color -> one
+   // geometry, one material, one surface for the entire galaxy. This is the
+   // whole reason the field exists as its own primitive: thousands of per-point
+   // spheres/curves each allocate their own geometry+material+surface and
+   // exhaust Filament's handle pool, whereas this stays constant no matter how
+   // many systems stream in. "unlit" makes the points self-luminous (a star
+   // glows on its own). Per-vertex radius/color are deliberately NOT used:
+   // Halogen only honors the scalar "radius" on sphere geometry (per-vertex
+   // radius is a curve-only feature here, and a "sphere" with vertex.radius set
+   // falls back to the 1 m default -> sub-pixel -> invisible at galaxy scale).
+   // Returns true when the field appeared or disappeared.
+   bool SyncStarfield (ANARIDevice pDevice, SCENE_STATE& S, const std::vector<STARFIELD_POINT>& aStarfield_Data)
+   {
+      bool bDirty = false;
+
+      if (aStarfield_Data.empty ())
+      {
+         if (S.pStarGeometry)
+         {
+            Retire (S, S.pStarSurface);  S.pStarSurface  = nullptr;
+            Retire (S, S.pStarMaterial); S.pStarMaterial = nullptr;
+            Retire (S, S.pStarGeometry); S.pStarGeometry = nullptr;
+            S.aStarComm.clear ();
+            bDirty = true;
+         }
+      }
+      else if (!S.pStarGeometry)
+      {
+         S.pStarGeometry = anariNewGeometry (pDevice, "sphere");
+         Starfield_Upload (pDevice, S, aStarfield_Data);
+
+         S.pStarMaterial = anariNewMaterial (pDevice, "unlit");
+         float afStarColor[3] = { 1.0f, 0.96f, 0.88f };
+         anariSetParameter (pDevice, S.pStarMaterial, "color", ANARI_FLOAT32_VEC3, afStarColor);
+         anariCommitParameters (pDevice, S.pStarMaterial);
+
+         S.pStarSurface = anariNewSurface (pDevice);
+         anariSetParameter (pDevice, S.pStarSurface, "geometry", ANARI_GEOMETRY, &S.pStarGeometry);
+         anariSetParameter (pDevice, S.pStarSurface, "material", ANARI_MATERIAL, &S.pStarMaterial);
+         anariCommitParameters (pDevice, S.pStarSurface);
+         bDirty = true;
+      }
+      else if (!Starfield_PointsSame (S.aStarComm, aStarfield_Data))
+         Starfield_Upload (pDevice, S, aStarfield_Data);
+
+      return bDirty;
+   }
+
+   // Binds the direct world surfaces: untextured spheres, curves and the star
+   // field. Halogen re-adds direct surfaces to the scene on every world
+   // finalize, so swapping the list costs no renderable rebuilds.
+   void BindWorldSurfaces (ANARIDevice pDevice, ANARIWorld pWorld, SCENE_STATE& S)
+   {
+      std::vector<ANARISurface> aHandle;
+      aHandle.reserve (S.mapSphere_Entry.size () + S.mapCurve_Entry.size () + 1);
+
+      for (const auto& Pair : S.mapSphere_Entry)
+      {
+         if (!Pair.second.bTextured  &&  Pair.second.pSurface)
+            aHandle.push_back (Pair.second.pSurface);
+      }
+
+      for (const auto& Pair : S.mapCurve_Entry)
+      {
+         if (Pair.second.pSurface)
+            aHandle.push_back (Pair.second.pSurface);
+      }
+
+      if (S.pStarSurface)
+         aHandle.push_back (S.pStarSurface);
+
+      if (aHandle != S.aWorldSurfaceHandle  ||  (!aHandle.empty ()  &&  !S.pWorldSurfaceArray))
+      {
+         S.aWorldSurfaceHandle = std::move (aHandle);
+
+         if (!S.aWorldSurfaceHandle.empty ())
+         {
+            ANARIArray1D pWorldSurfaceArray = anariNewArray1D (pDevice, S.aWorldSurfaceHandle.data (), nullptr, nullptr, ANARI_SURFACE, S.aWorldSurfaceHandle.size ());
+            anariSetParameter (pDevice, pWorld, "surface", ANARI_ARRAY1D, &pWorldSurfaceArray);
+            if (S.pWorldSurfaceArray)
+               Retire (S, S.pWorldSurfaceArray);
+            S.pWorldSurfaceArray = pWorldSurfaceArray;
+         }
+         else
+         {
+            anariUnsetParameter (pDevice, pWorld, "surface");
+            if (S.pWorldSurfaceArray)
+            {
+               Retire (S, S.pWorldSurfaceArray);
+               S.pWorldSurfaceArray = nullptr;
+            }
+         }
+      }
+   }
+
+   // Syncs spheres, curves and the star field against this frame's data and
+   // rebinds the world's direct surfaces if their set changed. Returns true
+   // when the textured spheres' instance set changed; the caller rebinds the
+   // world instances.
+   bool SyncDrawables (ANARIDevice pDevice, ANARIWorld pWorld, SCENE_STATE& S, const std::vector<SPHERE_DATA>& aSphere_Data, const std::vector<CURVE_DATA>& aCurve_Data, const std::vector<STARFIELD_POINT>& aStarfield_Data, const UV_SPHERE& UnitSphere, std::unordered_map<const uint8_t*, std::vector<float>>& mapColorCache)
+   {
+      bool bInstanceDirty = false;
+      bool bSurfaceDirty  = false;
+
+      S.nSync++;
+      SyncSpheres (pDevice, S, aSphere_Data, UnitSphere, mapColorCache, bInstanceDirty, bSurfaceDirty);
+      bSurfaceDirty = SyncCurves (pDevice, S, aCurve_Data)  ||  bSurfaceDirty;
+      bSurfaceDirty = SyncStarfield (pDevice, S, aStarfield_Data)  ||  bSurfaceDirty;
+
+      if (bSurfaceDirty)
+         BindWorldSurfaces (pDevice, pWorld, S);
+
+      return bInstanceDirty;
+   }
+
    // nBox_Bind is how many box pool slots to include, counted from the front.
    // The pool is grow-only, so this is the live prefix -- spare slots past it
    // are simply left out of the world.
@@ -2833,14 +3420,11 @@ namespace
    {
       std::vector<ANARIInstance> aHandle;
 
-      for (const RENDERER::ANARI::SCENE_STATE::SPHERE_ENTRY& Sphere_Entry : S.aSphere_Entry)
+      for (const auto& Pair : S.mapSphere_Entry)
       {
-         if (Sphere_Entry.pInstance)
-            aHandle.push_back (Sphere_Entry.pInstance);
+         if (Pair.second.pInstance)
+            aHandle.push_back (Pair.second.pInstance);
       }
-
-      if (S.pSurfaceInstance)
-         aHandle.push_back (S.pSurfaceInstance);
 
       if (nBox_Bind > S.aBox_Entry.size ())
          nBox_Bind = S.aBox_Entry.size ();
@@ -2908,10 +3492,13 @@ void RENDERER::ANARI::EndFrame ()
    auto tpSubmitStart = std::chrono::steady_clock::now ();
    bool bGpuCreate    = false;
 
-   if (!m_pSceneState->bBuilt  ||  m_bSceneDirty  ||  SceneNeedsRebuild (m_aSphere_Data, m_aCurve_Data, m_aBox_Data, m_aPanel_Data, m_aMesh_Data))
+   // Spheres, curves and the star field sync incrementally every frame (see
+   // SyncDrawables), so only a first build or an explicit invalidation
+   // rebuilds the whole scene.
+   if (!m_pSceneState->bBuilt  ||  m_bSceneDirty)
    {
       ReleaseScene ();
-      BuildScene (m_aSphere_Data, m_aCurve_Data, m_aBox_Data, m_aPanel_Data, m_aMesh_Data);
+      BuildScene (m_aBox_Data, m_aPanel_Data, m_aMesh_Data);
 
       m_bSceneDirty = false;
       bGpuCreate    = (m_nAdmitCreatesLast > 0);
@@ -2924,9 +3511,11 @@ void RENDERER::ANARI::EndFrame ()
          m_bUnitBoxReady = true;
       }
 
+      bool bSphereBind = SyncDrawables (m_pDevice, m_pWorld, *m_pSceneState, m_aSphere_Data, m_aCurve_Data, m_aStarfield_Data, m_pUnitSphere, m_pColorCache);
+
       if (SceneNeedsInstanceSync (*m_pSceneState, m_aBox_Data, m_aPanel_Data, m_aMesh_Data, m_bBoundingBoxOverlay)  &&  !m_bPresentAfterCreate)
       {
-         bool bBind = false;
+         bool bBind = bSphereBind;
          bBind = SyncBoxes (m_pDevice, *m_pSceneState, m_pUnitBox, m_bUnitBoxReady, m_aBox_Data)  ||  bBind;
          bBind = SyncPanels (m_pDevice, *m_pSceneState, m_aPanel_Data)  ||  bBind;
          bBind = SyncMeshes (m_pDevice, *m_pSceneState, m_aMesh_Data, m_pEngine, m_dLoadElapsed, m_dLastDisplaySeconds, m_bLastPresented, m_nAdmitGeometry, m_nAdmitInstance, m_nAdmitCreatesLast, m_nPendingUnique, m_nPendingInstance)  ||  bBind;
@@ -2939,10 +3528,16 @@ void RENDERER::ANARI::EndFrame ()
 
          bGpuCreate = (m_nAdmitCreatesLast > 0);
       }
-      else if (m_bPresentAfterCreate)
-         m_nAdmitCreatesLast = 0;
+      else
+      {
+         if (m_bPresentAfterCreate)
+            m_nAdmitCreatesLast = 0;
 
-      UpdateScene (m_aSphere_Data, m_aCurve_Data, m_aBox_Data, m_aPanel_Data, m_aMesh_Data);
+         if (bSphereBind)
+            BindWorldInstances (m_pDevice, m_pWorld, *m_pSceneState, m_pSceneState->nBox_Bound);
+      }
+
+      UpdateScene (m_aBox_Data, m_aPanel_Data, m_aMesh_Data);
    }
 
    anariCommitParameters (m_pDevice, m_pWorld);
@@ -3040,71 +3635,6 @@ int RENDERER::ANARI::GetHeight () const
 }
 
 // ---------------------------------------------------------------------------
-//  SceneNeedsRebuild - detect structural changes (count, texture transitions)
-// ---------------------------------------------------------------------------
-
-bool RENDERER::ANARI::SceneNeedsRebuild (const std::vector<SPHERE_DATA>& aSphere_Data, const std::vector<CURVE_DATA>& aCurve_Data, const std::vector<BOX_DATA>& aBox_Data, const std::vector<PANEL_DATA>& aPanel_Data, const std::vector<MESH_DATA>& aMesh_Data) const
-{
-   (void) aBox_Data;
-   (void) aPanel_Data;
-   (void) aMesh_Data;
-
-   const SCENE_STATE& S = *m_pSceneState;
-   bool bRebuild = false;
-
-   if (aSphere_Data.size () != S.aSphere_Entry.size ())
-      bRebuild = true;
-
-   if (!bRebuild)
-   {
-      size_t nCurveCount = 0;
-      for (const CURVE_DATA& Curve_Data : aCurve_Data)
-      {
-         if (!Curve_Data.aPoints.empty ())
-            nCurveCount++;
-      }
-      if (nCurveCount != S.aCurve_Entry.size ())
-         bRebuild = true;
-   }
-
-   // The star field is a single surface, so it only needs a rebuild when it
-   // APPEARS or DISAPPEARS (its surface joins/leaves the shared surface group).
-   // A change in the NUMBER of points is just a longer/shorter vertex array on
-   // the same persistent geometry -- re-uploaded in UpdateScene, exactly like a
-   // curve changing its control-point count. Rebuilding on every count change
-   // would tear down and rebuild the ENTIRE scene each time a system streams in
-   // (hundreds of times during load), churning the ANARI retire/drain queue far
-   // more than necessary.
-   if (!bRebuild)
-   {
-      bool bHaveData = !m_aStarfield_Data.empty ();
-      bool bHaveGeom = (S.pStarGeometry != nullptr);
-      if (bHaveData != bHaveGeom)
-         bRebuild = true;
-   }
-
-   if (!bRebuild)
-   {
-      for (size_t i = 0; i < aSphere_Data.size (); i++)
-      {
-         bool bNowTextured = (aSphere_Data[i].pbTexturePixels  &&  aSphere_Data[i].dimTexture.nW > 0  &&  aSphere_Data[i].dimTexture.nH > 0);
-         if (bNowTextured != S.aSphere_Entry[i].bTextured)
-         {
-            bRebuild = true;
-            break;
-         }
-         if (bNowTextured  &&  aSphere_Data[i].pbTexturePixels != S.aSphere_Entry[i].pTextureKey)
-         {
-            bRebuild = true;
-            break;
-         }
-      }
-   }
-
-   return bRebuild;
-}
-
-// ---------------------------------------------------------------------------
 //  ReleaseScene - free all retained ANARI handles
 // ---------------------------------------------------------------------------
 
@@ -3120,36 +3650,25 @@ void RENDERER::ANARI::ReleaseScene ()
    // their Renderables. Everything below is retired, not released -- see
    // Retire() for why releasing here aborts the process.
    anariUnsetParameter (m_pDevice, m_pWorld, "instance");
+   anariUnsetParameter (m_pDevice, m_pWorld, "surface");
    anariUnsetParameter (m_pDevice, m_pWorld, "light");
    anariCommitParameters (m_pDevice, m_pWorld);
 
-   for (SCENE_STATE::SPHERE_ENTRY& Sphere_Entry : S.aSphere_Entry)
-   {
-      Retire (S, Sphere_Entry.pInstance);
-      Retire (S, Sphere_Entry.pGroup);
-      Retire (S, Sphere_Entry.pSurface);
-      Retire (S, Sphere_Entry.pMaterial);
-      Retire (S, Sphere_Entry.pColorArray);
-      Retire (S, Sphere_Entry.pGeometry);
-   }
-   S.aSphere_Entry.clear ();
+   for (auto& Pair : S.mapSphere_Entry)
+      SphereEntry_Retire (S, Pair.second);
+   S.mapSphere_Entry.clear ();
 
-   for (SCENE_STATE::CURVE_ENTRY& Curve_Entry : S.aCurve_Entry)
-   {
-      Retire (S, Curve_Entry.pSurface);
-      Retire (S, Curve_Entry.pMaterial);
-      Retire (S, Curve_Entry.pGeometry);
-   }
-   S.aCurve_Entry.clear ();
+   for (auto& Pair : S.mapCurve_Entry)
+      CurveEntry_Retire (S, Pair.second);
+   S.mapCurve_Entry.clear ();
 
    // Batched star field: surface -> material -> geometry, retired outer-to-inner
    // like everything else. The vertex arrays are owned by the geometry and go
-   // with it. Guards reset so the next BuildScene treats the field as fresh.
+   // with it, so the next BuildScene treats the field as fresh.
    Retire (S, S.pStarSurface);  S.pStarSurface  = nullptr;
    Retire (S, S.pStarMaterial); S.pStarMaterial = nullptr;
    Retire (S, S.pStarGeometry); S.pStarGeometry = nullptr;
-   S.nStarCount = 0;
-   S.nStarHash  = 0;
+   S.aStarComm.clear ();
 
    for (SCENE_STATE::BOX_ENTRY& Box_Entry : S.aBox_Entry)
       BoxEntry_Retire (S, Box_Entry);
@@ -3205,8 +3724,7 @@ void RENDERER::ANARI::ReleaseScene ()
    Retire (S, S.pQuadPositionArray); S.pQuadPositionArray = nullptr;
 
    Retire (S, S.pWorldInstanceArray); S.pWorldInstanceArray = nullptr;
-   Retire (S, S.pSurfaceInstance);    S.pSurfaceInstance    = nullptr;
-   Retire (S, S.pSurfaceGroup);       S.pSurfaceGroup       = nullptr;
+   Retire (S, S.pWorldSurfaceArray);  S.pWorldSurfaceArray  = nullptr;
    Retire (S, S.pLightArray);         S.pLightArray         = nullptr;
    for (ANARILight pLight : S.aLight)  Retire (S, pLight);
    S.aLight.clear ();
@@ -3219,6 +3737,7 @@ void RENDERER::ANARI::ReleaseScene ()
    Retire (S, S.pBoxPositionArray); S.pBoxPositionArray = nullptr;
 
    S.aWorldInstanceHandle.clear ();
+   S.aWorldSurfaceHandle.clear ();
    S.nBox_Bound = 0;
    S.bBuilt = false;
 }
@@ -3227,45 +3746,7 @@ void RENDERER::ANARI::ReleaseScene ()
 //  BuildScene - create all ANARI objects and retain handles
 // ---------------------------------------------------------------------------
 
-namespace
-{
-   // FNV-1a over the raw control-point bytes. Curve data is re-submitted every
-   // frame into fresh storage, so there is no stable pointer to key off (the way
-   // the glTF path keys off its persistent vertex buffer); a content fingerprint
-   // is the cheapest reliable "did this change" test. Paired with a point-count
-   // check at the call site, collisions are a non-issue in practice.
-   uint64_t Hash_Points (const std::vector<CURVE_POINT>& aPoint)
-   {
-      uint64_t nHash = 14695981039346656037ull;
-      const uint8_t* pByte = reinterpret_cast<const uint8_t*> (aPoint.data ());
-      const size_t   nByte = aPoint.size () * sizeof (CURVE_POINT);
-      for (size_t i = 0; i < nByte; i++)
-      {
-         nHash ^= pByte[i];
-         nHash *= 1099511628211ull;
-      }
-      return nHash;
-   }
-
-   // Same FNV-1a fingerprint for the batched star field. The point set is
-   // re-submitted every frame (radii track the live camera distance), so a
-   // content hash is the "did anything move" test that gates the per-frame
-   // array re-upload in UpdateScene.
-   uint64_t Hash_Starfield (const std::vector<STARFIELD_POINT>& aPoint)
-   {
-      uint64_t nHash = 14695981039346656037ull;
-      const uint8_t* pByte = reinterpret_cast<const uint8_t*> (aPoint.data ());
-      const size_t   nByte = aPoint.size () * sizeof (STARFIELD_POINT);
-      for (size_t i = 0; i < nByte; i++)
-      {
-         nHash ^= pByte[i];
-         nHash *= 1099511628211ull;
-      }
-      return nHash;
-   }
-}
-
-void RENDERER::ANARI::BuildScene (const std::vector<SPHERE_DATA>& aSphere_Data, const std::vector<CURVE_DATA>& aCurve_Data, const std::vector<BOX_DATA>& aBox_Data, const std::vector<PANEL_DATA>& aPanel_Data, const std::vector<MESH_DATA>& aMesh_Data)
+void RENDERER::ANARI::BuildScene (const std::vector<BOX_DATA>& aBox_Data, const std::vector<PANEL_DATA>& aPanel_Data, const std::vector<MESH_DATA>& aMesh_Data)
 {
    SCENE_STATE& S = *m_pSceneState;
 
@@ -3288,212 +3769,10 @@ void RENDERER::ANARI::BuildScene (const std::vector<SPHERE_DATA>& aSphere_Data, 
    S.pSharedNormalArray   = anariNewArray1D (m_pDevice, m_pUnitSphere.aNormals.data (), nullptr, nullptr, ANARI_FLOAT32_VEC3, nVertexCount);
    S.pSharedIndexArray    = anariNewArray1D (m_pDevice, m_pUnitSphere.aIndices.data (), nullptr, nullptr, ANARI_UINT32_VEC3, nTriangleCount);
 
-   std::vector<ANARISurface>  aSurfaceHandle;
-   std::vector<ANARIInstance> aInstanceHandle;
+   // --- Spheres, curves and star field (keyed; textured spheres join the
+   //     world instances bound below) ---
 
-   // --- Spheres ---
-
-   for (const SPHERE_DATA& Sphere_Data : aSphere_Data)
-   {
-      SCENE_STATE::SPHERE_ENTRY Sphere_Entry;
-
-      if (Sphere_Data.pbTexturePixels  &&  Sphere_Data.dimTexture.nW > 0  &&  Sphere_Data.dimTexture.nH > 0)
-      {
-         Sphere_Entry.bTextured   = true;
-         Sphere_Entry.pTextureKey = Sphere_Data.pbTexturePixels;
-
-         auto itColor = m_pColorCache.find (Sphere_Data.pbTexturePixels);
-         if (itColor == m_pColorCache.end ())
-         {
-            // An emissive body renders "unlit" (full brightness, no shading), so it
-            // needs no boost -- its texture shows at native brightness. A lit body
-            // is "matte" (shaded), left at 1.0 and brightened by the scene lights.
-            // (The old 8x boost fought the dim ambient under the matte-star path;
-            // under unlit it would just blow the star out to a flat white blob and
-            // wash away the surface texture.)
-            float fBrightness = 1.0f;
-            std::vector<float> aColor;
-            aColor.reserve (nVertexCount * 4);
-            for (uint64_t i = 0; i < nVertexCount; i++)
-            {
-               float fU = m_pUnitSphere.aTexCoords[i * 2];
-               float fV = m_pUnitSphere.aTexCoords[i * 2 + 1];
-               int nPixelX = static_cast<int> (fU * (Sphere_Data.dimTexture.nW - 1) + 0.5f);
-               int nPixelY = static_cast<int> (fV * (Sphere_Data.dimTexture.nH - 1) + 0.5f);
-               if (nPixelX < 0) nPixelX = 0;
-               if (nPixelX >= Sphere_Data.dimTexture.nW)  nPixelX = Sphere_Data.dimTexture.nW - 1;
-               if (nPixelY < 0) nPixelY = 0;
-               if (nPixelY >= Sphere_Data.dimTexture.nH) nPixelY = Sphere_Data.dimTexture.nH - 1;
-               int nOffset = (nPixelY * Sphere_Data.dimTexture.nW + nPixelX) * 4;
-               aColor.push_back (static_cast<float> (Sphere_Data.pbTexturePixels[nOffset])     / 255.0f * fBrightness);
-               aColor.push_back (static_cast<float> (Sphere_Data.pbTexturePixels[nOffset + 1]) / 255.0f * fBrightness);
-               aColor.push_back (static_cast<float> (Sphere_Data.pbTexturePixels[nOffset + 2]) / 255.0f * fBrightness);
-               aColor.push_back (static_cast<float> (Sphere_Data.pbTexturePixels[nOffset + 3]) / 255.0f);
-            }
-            itColor = m_pColorCache.emplace (Sphere_Data.pbTexturePixels, std::move (aColor)).first;
-         }
-
-         const std::vector<float>& aColor = itColor->second;
-         Sphere_Entry.pColorArray = anariNewArray1D (m_pDevice, aColor.data (), nullptr, nullptr, ANARI_FLOAT32_VEC4, nVertexCount);
-
-         Sphere_Entry.pGeometry = anariNewGeometry (m_pDevice, "triangle");
-         anariSetParameter (m_pDevice, Sphere_Entry.pGeometry, "vertex.position", ANARI_ARRAY1D, &S.pSharedPositionArray);
-         anariSetParameter (m_pDevice, Sphere_Entry.pGeometry, "vertex.normal",   ANARI_ARRAY1D, &S.pSharedNormalArray);
-         anariSetParameter (m_pDevice, Sphere_Entry.pGeometry, "vertex.color",    ANARI_ARRAY1D, &Sphere_Entry.pColorArray);
-         anariSetParameter (m_pDevice, Sphere_Entry.pGeometry, "primitive.index",  ANARI_ARRAY1D, &S.pSharedIndexArray);
-         anariCommitParameters (m_pDevice, Sphere_Entry.pGeometry);
-
-         // An emissive body (a star) is self-luminous: its surface must show at
-         // full brightness with no dependence on scene lighting. "unlit" displays
-         // the vertex-colour texture as-is (no shading), so the star's texture
-         // renders exactly as authored even when nothing lights it; a lit body
-         // stays "matte" (diffuse, shaded by the scene lights). The COLOR vertex
-         // attribute -- the streamed surface texture -- is carried the same way by
-         // both shaders, so the sun keeps its texture either way.
-         const char* pszSphereMat = Sphere_Data.bEmissive ? "unlit" : "matte";
-         Sphere_Entry.pMaterial = anariNewMaterial (m_pDevice, pszSphereMat);
-         float afMaterialColor[3] = { 1.0f, 1.0f, 1.0f };
-         anariSetParameter (m_pDevice, Sphere_Entry.pMaterial, "color", ANARI_FLOAT32_VEC3, afMaterialColor);
-         anariCommitParameters (m_pDevice, Sphere_Entry.pMaterial);
-
-         Sphere_Entry.pSurface = anariNewSurface (m_pDevice);
-         anariSetParameter (m_pDevice, Sphere_Entry.pSurface, "geometry", ANARI_GEOMETRY, &Sphere_Entry.pGeometry);
-         anariSetParameter (m_pDevice, Sphere_Entry.pSurface, "material", ANARI_MATERIAL, &Sphere_Entry.pMaterial);
-         anariCommitParameters (m_pDevice, Sphere_Entry.pSurface);
-
-         ANARIArray1D pSurfaceArray = anariNewArray1D (m_pDevice, &Sphere_Entry.pSurface, nullptr, nullptr, ANARI_SURFACE, 1);
-         Sphere_Entry.pGroup = anariNewGroup (m_pDevice);
-         anariSetParameter (m_pDevice, Sphere_Entry.pGroup, "surface", ANARI_ARRAY1D, &pSurfaceArray);
-         anariCommitParameters (m_pDevice, Sphere_Entry.pGroup);
-         anariRelease (m_pDevice, pSurfaceArray);
-
-         // Scale (radius) then rotate (body frame): each basis column of the
-         // orientation is scaled by the radius, so the textured unit sphere is
-         // oriented to the body instead of to render-space axes.
-         const float fR = Sphere_Data.fRadius;
-         float afTransform[16] =
-         {
-            fR * Sphere_Data.mOrient.f[0], fR * Sphere_Data.mOrient.f[1], fR * Sphere_Data.mOrient.f[2],  0.0f,
-            fR * Sphere_Data.mOrient.f[4], fR * Sphere_Data.mOrient.f[5], fR * Sphere_Data.mOrient.f[6],  0.0f,
-            fR * Sphere_Data.mOrient.f[8], fR * Sphere_Data.mOrient.f[9], fR * Sphere_Data.mOrient.f[10], 0.0f,
-            static_cast<float> (Sphere_Data.vPosition.dX), static_cast<float> (Sphere_Data.vPosition.dY), static_cast<float> (Sphere_Data.vPosition.dZ), 1.0f,
-         };
-
-         Sphere_Entry.pInstance = anariNewInstance (m_pDevice, "transform");
-         anariSetParameter (m_pDevice, Sphere_Entry.pInstance, "group", ANARI_GROUP, &Sphere_Entry.pGroup);
-         anariSetParameter (m_pDevice, Sphere_Entry.pInstance, "transform", ANARI_FLOAT32_MAT4, afTransform);
-         anariCommitParameters (m_pDevice, Sphere_Entry.pInstance);
-
-         aInstanceHandle.push_back (Sphere_Entry.pInstance);
-      }
-      else
-      {
-         Sphere_Entry.bTextured   = false;
-         Sphere_Entry.pTextureKey = nullptr;
-
-         Sphere_Entry.pGeometry = anariNewGeometry (m_pDevice, "sphere");
-         float afPosition[3] = { static_cast<float> (Sphere_Data.vPosition.dX), static_cast<float> (Sphere_Data.vPosition.dY), static_cast<float> (Sphere_Data.vPosition.dZ) };
-         ANARIArray1D pPositionArray = anariNewArray1D (m_pDevice, &afPosition, nullptr, nullptr, ANARI_FLOAT32_VEC3, 1);
-         anariSetParameter (m_pDevice, Sphere_Entry.pGeometry, "vertex.position", ANARI_ARRAY1D, &pPositionArray);
-         anariSetParameter (m_pDevice, Sphere_Entry.pGeometry, "radius", ANARI_FLOAT32, &Sphere_Data.fRadius);
-         anariCommitParameters (m_pDevice, Sphere_Entry.pGeometry);
-         anariRelease (m_pDevice, pPositionArray);
-
-         if (Sphere_Data.bEmissive)
-         {
-            // A star glows on its own -- its appearance must NOT depend on being
-            // lit. "matte" is diffuse (needs a light source), so an untextured star
-            // rendered matte goes black the instant nothing illuminates it. "unlit"
-            // shows its colour at full brightness with no shading -- exactly a
-            // self-luminous star -- and is the same shader the textured star uses.
-            Sphere_Entry.pMaterial = anariNewMaterial (m_pDevice, "unlit");
-            float afColor[3] = { Sphere_Data.rgbColor.fR, Sphere_Data.rgbColor.fG, Sphere_Data.rgbColor.fB };
-            anariSetParameter (m_pDevice, Sphere_Entry.pMaterial, "color", ANARI_FLOAT32_VEC3, afColor);
-         }
-         else
-         {
-            Sphere_Entry.pMaterial = anariNewMaterial (m_pDevice, "matte");
-            float afColor[3] = { Sphere_Data.rgbColor.fR, Sphere_Data.rgbColor.fG, Sphere_Data.rgbColor.fB };
-            anariSetParameter (m_pDevice, Sphere_Entry.pMaterial, "color", ANARI_FLOAT32_VEC3, afColor);
-         }
-         anariCommitParameters (m_pDevice, Sphere_Entry.pMaterial);
-
-         Sphere_Entry.pSurface = anariNewSurface (m_pDevice);
-         anariSetParameter (m_pDevice, Sphere_Entry.pSurface, "geometry", ANARI_GEOMETRY, &Sphere_Entry.pGeometry);
-         anariSetParameter (m_pDevice, Sphere_Entry.pSurface, "material", ANARI_MATERIAL, &Sphere_Entry.pMaterial);
-         anariCommitParameters (m_pDevice, Sphere_Entry.pSurface);
-
-         aSurfaceHandle.push_back (Sphere_Entry.pSurface);
-      }
-
-      Sphere_Entry.dCommX = static_cast<float> (Sphere_Data.vPosition.dX);
-      Sphere_Entry.dCommY = static_cast<float> (Sphere_Data.vPosition.dY);
-      Sphere_Entry.dCommZ = static_cast<float> (Sphere_Data.vPosition.dZ);
-      Sphere_Entry.dCommR = Sphere_Data.fRadius;
-      Sphere_Entry.afCommOrient[0] = Sphere_Data.mOrient.f[0];  Sphere_Entry.afCommOrient[1] = Sphere_Data.mOrient.f[1];  Sphere_Entry.afCommOrient[2] = Sphere_Data.mOrient.f[2];
-      Sphere_Entry.afCommOrient[3] = Sphere_Data.mOrient.f[4];  Sphere_Entry.afCommOrient[4] = Sphere_Data.mOrient.f[5];  Sphere_Entry.afCommOrient[5] = Sphere_Data.mOrient.f[6];
-      Sphere_Entry.afCommOrient[6] = Sphere_Data.mOrient.f[8];  Sphere_Entry.afCommOrient[7] = Sphere_Data.mOrient.f[9];  Sphere_Entry.afCommOrient[8] = Sphere_Data.mOrient.f[10];
-
-      S.aSphere_Entry.push_back (Sphere_Entry);
-
-   }
-
-   // --- Curves ---
-
-   for (const CURVE_DATA& Curve_Data : aCurve_Data)
-   {
-      if (Curve_Data.aPoints.empty ()) continue;
-
-      SCENE_STATE::CURVE_ENTRY Curve_Entry;
-      Curve_Entry.nPointCount = Curve_Data.aPoints.size ();
-      Curve_Entry.nPointHash  = Hash_Points (Curve_Data.aPoints);
-
-
-      std::vector<float> aPosition;
-      std::vector<float> aRadius;
-      aPosition.reserve (Curve_Data.aPoints.size () * 3);
-      aRadius.reserve (Curve_Data.aPoints.size ());
-
-      for (const CURVE_POINT& Point : Curve_Data.aPoints)
-      {
-         aPosition.push_back (static_cast<float> (Point.vPosition.dX));
-         aPosition.push_back (static_cast<float> (Point.vPosition.dY));
-         aPosition.push_back (static_cast<float> (Point.vPosition.dZ));
-         aRadius.push_back (Point.fRadius);
-      }
-
-      Curve_Entry.pGeometry = anariNewGeometry (m_pDevice, "curve");
-
-      ANARIArray1D pPositionArray = anariNewArray1D (m_pDevice, aPosition.data (), nullptr, nullptr, ANARI_FLOAT32_VEC3, Curve_Data.aPoints.size ());
-      ANARIArray1D pRadiusArray   = anariNewArray1D (m_pDevice, aRadius.data (),   nullptr, nullptr, ANARI_FLOAT32,      Curve_Data.aPoints.size ());
-
-      anariSetParameter (m_pDevice, Curve_Entry.pGeometry, "vertex.position", ANARI_ARRAY1D, &pPositionArray);
-      anariSetParameter (m_pDevice, Curve_Entry.pGeometry, "vertex.radius", ANARI_ARRAY1D, &pRadiusArray);
-      anariCommitParameters (m_pDevice, Curve_Entry.pGeometry);
-
-      anariRelease (m_pDevice, pPositionArray);
-      anariRelease (m_pDevice, pRadiusArray);
-
-      Curve_Entry.pMaterial = anariNewMaterial (m_pDevice, "physicallyBased");
-      float afBaseColor[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
-      float afEmissive[3]  = { Curve_Data.rgbColor.fR, Curve_Data.rgbColor.fG, Curve_Data.rgbColor.fB };
-      float fMetallic      = 0.0f;
-      float fRoughness     = 1.0f;
-      anariSetParameter (m_pDevice, Curve_Entry.pMaterial, "baseColor", ANARI_FLOAT32_VEC4, afBaseColor);
-      anariSetParameter (m_pDevice, Curve_Entry.pMaterial, "metallic",  ANARI_FLOAT32,      &fMetallic);
-      anariSetParameter (m_pDevice, Curve_Entry.pMaterial, "roughness", ANARI_FLOAT32,      &fRoughness);
-      anariSetParameter (m_pDevice, Curve_Entry.pMaterial, "emissive",  ANARI_FLOAT32_VEC3, afEmissive);
-      anariCommitParameters (m_pDevice, Curve_Entry.pMaterial);
-
-      Curve_Entry.pSurface = anariNewSurface (m_pDevice);
-      anariSetParameter (m_pDevice, Curve_Entry.pSurface, "geometry", ANARI_GEOMETRY, &Curve_Entry.pGeometry);
-      anariSetParameter (m_pDevice, Curve_Entry.pSurface, "material", ANARI_MATERIAL, &Curve_Entry.pMaterial);
-      anariCommitParameters (m_pDevice, Curve_Entry.pSurface);
-
-      aSurfaceHandle.push_back (Curve_Entry.pSurface);
-
-      S.aCurve_Entry.push_back (Curve_Entry);
-   }
+   SyncDrawables (m_pDevice, m_pWorld, S, m_aSphere_Data, m_aCurve_Data, m_aStarfield_Data, m_pUnitSphere, m_pColorCache);
 
    // --- Boxes (one instance per box, unit cube + per-box transform) ---
 
@@ -3506,9 +3785,6 @@ void RENDERER::ANARI::BuildScene (const std::vector<SPHERE_DATA>& aSphere_Data, 
       {
          SCENE_STATE::BOX_ENTRY Box_Entry;
          BoxEntry_Create (m_pDevice, S, Box_Entry, Box_Data);
-
-         aInstanceHandle.push_back (Box_Entry.pInstance);
-
          S.aBox_Entry.push_back (Box_Entry);
       }
    }
@@ -3523,9 +3799,6 @@ void RENDERER::ANARI::BuildScene (const std::vector<SPHERE_DATA>& aSphere_Data, 
       {
          SCENE_STATE::PANEL_ENTRY Panel_Entry;
          PanelEntry_Create (m_pDevice, S, Panel_Entry, Panel_Data);
-
-         aInstanceHandle.push_back (Panel_Entry.pInstance);
-
          S.aPanel_Entry.push_back (Panel_Entry);
       }
    }
@@ -3543,104 +3816,9 @@ void RENDERER::ANARI::BuildScene (const std::vector<SPHERE_DATA>& aSphere_Data, 
 
    SyncMeshes (m_pDevice, S, aMesh_Data, m_pEngine, m_dLoadElapsed, m_dLastDisplaySeconds, m_bLastPresented, m_nAdmitGeometry, m_nAdmitInstance, m_nAdmitCreatesLast, m_nPendingUnique, m_nPendingInstance);
 
-   for (const SCENE_STATE::MESH_ENTRY& Mesh_Entry : S.aMesh_Entry)
-   {
-      if (Mesh_Entry.pInstance)
-         aInstanceHandle.push_back (Mesh_Entry.pInstance);
-   }
+   // --- World instance array (textured spheres, boxes, panels, meshes) ---
 
-   // --- Star field (one batched sphere geometry for the whole point set) ---
-   //
-   // Every impostor point is a vertex of a single "sphere" geometry: N
-   // positions share ONE scalar radius and ONE unlit material color -> one
-   // geometry, one material, one surface for the entire galaxy. This is the
-   // whole reason the field exists as its own primitive: thousands of per-point
-   // spheres/curves each allocate their own geometry+material+surface and
-   // exhaust Filament's handle pool, whereas this stays constant no matter how
-   // many systems stream in. "unlit" makes the points self-luminous (a star
-   // glows on its own). Per-vertex radius/color are deliberately NOT used:
-   // Halogen only honors the scalar "radius" on sphere geometry (per-vertex
-   // radius is a curve-only feature here, and a "sphere" with vertex.radius set
-   // falls back to the 1 m default -> sub-pixel -> invisible at galaxy scale).
-   // The batch is therefore sized by the largest impostor, so every point
-   // renders at least that big and none fall below a pixel.
-   if (!m_aStarfield_Data.empty ())
-   {
-      std::vector<float> aPosition;
-      aPosition.reserve (m_aStarfield_Data.size () * 3);
-
-      // One scalar radius for the whole batch = the largest impostor's radius,
-      // so even the farthest system clears a pixel; nearer ones render a touch
-      // larger, which reads fine for a star field.
-      float fMaxRadius = 0.0f;
-
-      for (const STARFIELD_POINT& Star : m_aStarfield_Data)
-      {
-         aPosition.push_back (static_cast<float> (Star.vPosition.dX));
-         aPosition.push_back (static_cast<float> (Star.vPosition.dY));
-         aPosition.push_back (static_cast<float> (Star.vPosition.dZ));
-         if (Star.fRadius > fMaxRadius)
-            fMaxRadius = Star.fRadius;
-      }
-
-      S.pStarGeometry = anariNewGeometry (m_pDevice, "sphere");
-
-      ANARIArray1D pPositionArray = anariNewArray1D (m_pDevice, aPosition.data (), nullptr, nullptr, ANARI_FLOAT32_VEC3, m_aStarfield_Data.size ());
-
-      anariSetParameter (m_pDevice, S.pStarGeometry, "vertex.position", ANARI_ARRAY1D, &pPositionArray);
-      anariSetParameter (m_pDevice, S.pStarGeometry, "radius", ANARI_FLOAT32, &fMaxRadius);
-      anariCommitParameters (m_pDevice, S.pStarGeometry);
-
-      // The geometry now holds a reference to the array; drop ours (matches the
-      // curve and single-sphere paths). It is re-uploaded in UpdateScene.
-      anariRelease (m_pDevice, pPositionArray);
-
-      S.pStarMaterial = anariNewMaterial (m_pDevice, "unlit");
-      float afStarColor[3] = { 1.0f, 0.96f, 0.88f };
-      anariSetParameter (m_pDevice, S.pStarMaterial, "color", ANARI_FLOAT32_VEC3, afStarColor);
-      anariCommitParameters (m_pDevice, S.pStarMaterial);
-
-      S.pStarSurface = anariNewSurface (m_pDevice);
-      anariSetParameter (m_pDevice, S.pStarSurface, "geometry", ANARI_GEOMETRY, &S.pStarGeometry);
-      anariSetParameter (m_pDevice, S.pStarSurface, "material", ANARI_MATERIAL, &S.pStarMaterial);
-      anariCommitParameters (m_pDevice, S.pStarSurface);
-
-      aSurfaceHandle.push_back (S.pStarSurface);
-
-      S.nStarCount = m_aStarfield_Data.size ();
-      S.nStarHash  = Hash_Starfield (m_aStarfield_Data);
-   }
-
-   // --- Surface group for analytical spheres + curves ---
-
-   if (!aSurfaceHandle.empty ())
-   {
-      ANARIArray1D pSurfaceArray = anariNewArray1D (m_pDevice, aSurfaceHandle.data (), nullptr, nullptr, ANARI_SURFACE, aSurfaceHandle.size ());
-      S.pSurfaceGroup = anariNewGroup (m_pDevice);
-      anariSetParameter (m_pDevice, S.pSurfaceGroup, "surface", ANARI_ARRAY1D, &pSurfaceArray);
-      anariCommitParameters (m_pDevice, S.pSurfaceGroup);
-      anariRelease (m_pDevice, pSurfaceArray);
-
-      S.pSurfaceInstance = anariNewInstance (m_pDevice, "transform");
-      anariSetParameter (m_pDevice, S.pSurfaceInstance, "group", ANARI_GROUP, &S.pSurfaceGroup);
-      anariCommitParameters (m_pDevice, S.pSurfaceInstance);
-
-      aInstanceHandle.push_back (S.pSurfaceInstance);
-   }
-
-   // --- World instance array ---
-
-   S.aWorldInstanceHandle = aInstanceHandle;
-   if (!S.aWorldInstanceHandle.empty ())
-   {
-      S.pWorldInstanceArray = anariNewArray1D (m_pDevice, S.aWorldInstanceHandle.data (), nullptr, nullptr, ANARI_INSTANCE, S.aWorldInstanceHandle.size ());
-      anariSetParameter (m_pDevice, m_pWorld, "instance", ANARI_ARRAY1D, &S.pWorldInstanceArray);
-   }
-   else
-   {
-      anariUnsetParameter (m_pDevice, m_pWorld, "instance");
-   }
-   S.nBox_Bound = S.aBox_Entry.size ();
+   BindWorldInstances (m_pDevice, m_pWorld, S, S.aBox_Entry.size ());
 
    // --- Scene lights ---
    //
@@ -3727,167 +3905,18 @@ void RENDERER::ANARI::BuildScene (const std::vector<SPHERE_DATA>& aSphere_Data, 
 }
 
 // ---------------------------------------------------------------------------
-//  UpdateScene - update transforms and curve positions (no object creation)
+//  UpdateScene - update box, panel, mesh and light state (no object creation)
 // ---------------------------------------------------------------------------
 
-void RENDERER::ANARI::UpdateScene (const std::vector<SPHERE_DATA>& aSphere_Data, const std::vector<CURVE_DATA>& aCurve_Data, const std::vector<BOX_DATA>& aBox_Data, const std::vector<PANEL_DATA>& aPanel_Data, const std::vector<MESH_DATA>& aMesh_Data)
+void RENDERER::ANARI::UpdateScene (const std::vector<BOX_DATA>& aBox_Data, const std::vector<PANEL_DATA>& aPanel_Data, const std::vector<MESH_DATA>& aMesh_Data)
 {
    SCENE_STATE& S = *m_pSceneState;
 
    // Halogen Instance::commitParameters writes transform and bones onto the
-   // Filament entities World::finalize created. Unset/set of the world's
-   // instance array would re-run finalize, which destroys those entities and
-   // rebuilds every skinned renderable. Placement and pose changes therefore
-   // commit the instance only. Geometry edits (non-textured spheres, curves)
-   // still re-finalize on their own: the World observes those geometries.
-
-   for (size_t i = 0; i < aSphere_Data.size ()  &&  i < S.aSphere_Entry.size (); i++)
-   {
-      const SPHERE_DATA& Sphere_Data = aSphere_Data[i];
-      SCENE_STATE::SPHERE_ENTRY& Sphere_Entry = S.aSphere_Entry[i];
-
-      // Both the textured sphere's transform and the non-textured sphere's baked
-      // geometry are a pure function of centre + radius + orientation. Skip the
-      // whole update when none changed -- this is what stops the per-frame
-      // commitSphere / buffer teardown in Halogen. Orientation matters because a
-      // textured body rides its spin; a non-textured sphere keeps identity here,
-      // so the extra test is a no-op.
-      bool bOrientSame =
-          Sphere_Data.mOrient.f[0]  == Sphere_Entry.afCommOrient[0]  &&
-          Sphere_Data.mOrient.f[1]  == Sphere_Entry.afCommOrient[1]  &&
-          Sphere_Data.mOrient.f[2]  == Sphere_Entry.afCommOrient[2]  &&
-          Sphere_Data.mOrient.f[4]  == Sphere_Entry.afCommOrient[3]  &&
-          Sphere_Data.mOrient.f[5]  == Sphere_Entry.afCommOrient[4]  &&
-          Sphere_Data.mOrient.f[6]  == Sphere_Entry.afCommOrient[5]  &&
-          Sphere_Data.mOrient.f[8]  == Sphere_Entry.afCommOrient[6]  &&
-          Sphere_Data.mOrient.f[9]  == Sphere_Entry.afCommOrient[7]  &&
-          Sphere_Data.mOrient.f[10] == Sphere_Entry.afCommOrient[8];
-
-      if (static_cast<float> (Sphere_Data.vPosition.dX) == Sphere_Entry.dCommX  &&
-          static_cast<float> (Sphere_Data.vPosition.dY) == Sphere_Entry.dCommY  &&
-          static_cast<float> (Sphere_Data.vPosition.dZ) == Sphere_Entry.dCommZ  &&
-          Sphere_Data.fRadius == Sphere_Entry.dCommR  &&
-          bOrientSame)
-         continue;
-
-      Sphere_Entry.dCommX = static_cast<float> (Sphere_Data.vPosition.dX);
-      Sphere_Entry.dCommY = static_cast<float> (Sphere_Data.vPosition.dY);
-      Sphere_Entry.dCommZ = static_cast<float> (Sphere_Data.vPosition.dZ);
-      Sphere_Entry.dCommR = Sphere_Data.fRadius;
-      Sphere_Entry.afCommOrient[0] = Sphere_Data.mOrient.f[0];  Sphere_Entry.afCommOrient[1] = Sphere_Data.mOrient.f[1];  Sphere_Entry.afCommOrient[2] = Sphere_Data.mOrient.f[2];
-      Sphere_Entry.afCommOrient[3] = Sphere_Data.mOrient.f[4];  Sphere_Entry.afCommOrient[4] = Sphere_Data.mOrient.f[5];  Sphere_Entry.afCommOrient[5] = Sphere_Data.mOrient.f[6];
-      Sphere_Entry.afCommOrient[6] = Sphere_Data.mOrient.f[8];  Sphere_Entry.afCommOrient[7] = Sphere_Data.mOrient.f[9];  Sphere_Entry.afCommOrient[8] = Sphere_Data.mOrient.f[10];
-
-      if (Sphere_Entry.bTextured)
-      {
-         // Scale (radius) then rotate (body frame) -- matches BuildScene.
-         const float fR = Sphere_Data.fRadius;
-         float afTransform[16] =
-         {
-            fR * Sphere_Data.mOrient.f[0], fR * Sphere_Data.mOrient.f[1], fR * Sphere_Data.mOrient.f[2],  0.0f,
-            fR * Sphere_Data.mOrient.f[4], fR * Sphere_Data.mOrient.f[5], fR * Sphere_Data.mOrient.f[6],  0.0f,
-            fR * Sphere_Data.mOrient.f[8], fR * Sphere_Data.mOrient.f[9], fR * Sphere_Data.mOrient.f[10], 0.0f,
-            static_cast<float> (Sphere_Data.vPosition.dX), static_cast<float> (Sphere_Data.vPosition.dY), static_cast<float> (Sphere_Data.vPosition.dZ), 1.0f,
-         };
-         anariSetParameter (m_pDevice, Sphere_Entry.pInstance, "transform", ANARI_FLOAT32_MAT4, afTransform);
-         anariCommitParameters (m_pDevice, Sphere_Entry.pInstance);
-
-      }
-      else
-      {
-         float afPosition[3] = { static_cast<float> (Sphere_Data.vPosition.dX), static_cast<float> (Sphere_Data.vPosition.dY), static_cast<float> (Sphere_Data.vPosition.dZ) };
-         ANARIArray1D pPositionArray = anariNewArray1D (m_pDevice, &afPosition, nullptr, nullptr, ANARI_FLOAT32_VEC3, 1);
-         anariSetParameter (m_pDevice, Sphere_Entry.pGeometry, "vertex.position", ANARI_ARRAY1D, &pPositionArray);
-         anariSetParameter (m_pDevice, Sphere_Entry.pGeometry, "radius", ANARI_FLOAT32, &Sphere_Data.fRadius);
-         anariCommitParameters (m_pDevice, Sphere_Entry.pGeometry);
-         anariRelease (m_pDevice, pPositionArray);
-      }
-   }
-
-   size_t nCurveIndex = 0;
-   for (const CURVE_DATA& Curve_Data : aCurve_Data)
-   {
-      if (Curve_Data.aPoints.empty ()) continue;
-      if (nCurveIndex >= S.aCurve_Entry.size ()) break;
-
-      SCENE_STATE::CURVE_ENTRY& Curve_Entry = S.aCurve_Entry[nCurveIndex];
-      nCurveIndex++;
-
-      // Re-tessellate (commitCurve: Catmull-Rom + parallel-transport frames +
-      // fresh GPU buffers) only when the control points actually change.
-      const uint64_t nHash = Hash_Points (Curve_Data.aPoints);
-      if (Curve_Data.aPoints.size () == Curve_Entry.nPointCount  &&  nHash == Curve_Entry.nPointHash)
-         continue;
-
-      Curve_Entry.nPointCount = Curve_Data.aPoints.size ();
-      Curve_Entry.nPointHash  = nHash;
-
-
-      std::vector<float> aPosition;
-      std::vector<float> aRadius;
-      aPosition.reserve (Curve_Data.aPoints.size () * 3);
-      aRadius.reserve (Curve_Data.aPoints.size ());
-      for (const CURVE_POINT& Point : Curve_Data.aPoints)
-      {
-         aPosition.push_back (static_cast<float> (Point.vPosition.dX));
-         aPosition.push_back (static_cast<float> (Point.vPosition.dY));
-         aPosition.push_back (static_cast<float> (Point.vPosition.dZ));
-         aRadius.push_back (Point.fRadius);
-      }
-
-      // Radius must be re-uploaded with position: the compositor derives each
-      // point's tube radius from the live camera distance every frame, so a
-      // radius uploaded only at BuildScene freezes the on-screen thickness.
-      ANARIArray1D pPositionArray = anariNewArray1D (m_pDevice, aPosition.data (), nullptr, nullptr, ANARI_FLOAT32_VEC3, Curve_Data.aPoints.size ());
-      ANARIArray1D pRadiusArray   = anariNewArray1D (m_pDevice, aRadius.data (),   nullptr, nullptr, ANARI_FLOAT32,      Curve_Data.aPoints.size ());
-      anariSetParameter (m_pDevice, Curve_Entry.pGeometry, "vertex.position", ANARI_ARRAY1D, &pPositionArray);
-      anariSetParameter (m_pDevice, Curve_Entry.pGeometry, "vertex.radius", ANARI_ARRAY1D, &pRadiusArray);
-      anariCommitParameters (m_pDevice, Curve_Entry.pGeometry);
-      anariRelease (m_pDevice, pPositionArray);
-      anariRelease (m_pDevice, pRadiusArray);
-
-   }
-
-   // Star field: re-upload the batched arrays whenever the fingerprint moves.
-   // This covers BOTH cases without a rebuild: (1) the points shift or resize
-   // because the camera or the render scale moved (radii are re-derived from
-   // the live camera distance every frame), and (2) the point count changed
-   // because systems streamed in/out -- the sphere geometry simply takes a
-   // longer/shorter vertex array. Only the field appearing/disappearing goes
-   // down the rebuild path (SceneNeedsRebuild). Holding the on-screen size
-   // constant as the camera moves is the same reason curves re-upload their
-   // radius here.
-   if (S.pStarGeometry  &&  !m_aStarfield_Data.empty ())
-   {
-      const uint64_t nHash = Hash_Starfield (m_aStarfield_Data);
-      if (nHash != S.nStarHash)
-      {
-         S.nStarHash  = nHash;
-         S.nStarCount = m_aStarfield_Data.size ();
-
-         std::vector<float> aPosition;
-         aPosition.reserve (m_aStarfield_Data.size () * 3);
-
-         float fMaxRadius = 0.0f;
-
-         for (const STARFIELD_POINT& Star : m_aStarfield_Data)
-         {
-            aPosition.push_back (static_cast<float> (Star.vPosition.dX));
-            aPosition.push_back (static_cast<float> (Star.vPosition.dY));
-            aPosition.push_back (static_cast<float> (Star.vPosition.dZ));
-            if (Star.fRadius > fMaxRadius)
-               fMaxRadius = Star.fRadius;
-         }
-
-         ANARIArray1D pPositionArray = anariNewArray1D (m_pDevice, aPosition.data (), nullptr, nullptr, ANARI_FLOAT32_VEC3, m_aStarfield_Data.size ());
-
-         anariSetParameter (m_pDevice, S.pStarGeometry, "vertex.position", ANARI_ARRAY1D, &pPositionArray);
-         anariSetParameter (m_pDevice, S.pStarGeometry, "radius", ANARI_FLOAT32, &fMaxRadius);
-         anariCommitParameters (m_pDevice, S.pStarGeometry);
-
-         anariRelease (m_pDevice, pPositionArray);
-      }
-   }
+   // Filament entities World::finalize created, so placement and pose changes
+   // commit the instance only. Spheres, curves and the star field are updated
+   // by SyncDrawables; a direct surface whose geometry is re-uploaded
+   // rebuilds its own renderable.
 
    for (size_t i = 0; i < aBox_Data.size ()  &&  i < S.aBox_Entry.size (); i++)
    {
@@ -4018,14 +4047,14 @@ void RENDERER::ANARI::UpdateScene (const std::vector<SPHERE_DATA>& aSphere_Data,
       }
    }
 
-   // Placed (point / spot) lights move every frame -- their render-space
-   // position and compensated intensity ride the per-scene render scale and
-   // any orbit they sit on -- yet BuildScene only runs on a light-COUNT change,
-   // freezing those values. Patch each positional light in place here (no
-   // rebuild) so it stays glued to the geometry it lights. S.aLight is laid out
-   // as [optional directional] ++ (point/spot in m_aLight order), so the
-   // positional block starts at base = |aLight| - |m_aLight| (m_aLight is
-   // point/spot only).
+   // Placed (point / spot) lights change every frame -- their position moves
+   // with any orbit they sit on and with each submit-origin snap, and the
+   // star's intensity follows the camera's distance -- yet BuildScene only runs
+   // on a light-COUNT change, freezing those values. Patch each positional light
+   // in place here (no rebuild) so it stays glued to the geometry it lights.
+   // S.aLight is laid out as [optional directional] ++ (point/spot in m_aLight
+   // order), so the positional block starts at base = |aLight| - |m_aLight|
+   // (m_aLight is point/spot only).
    bool bLightDirty = false;
    if (S.aLight.size () >= m_aLight.size ())
    {

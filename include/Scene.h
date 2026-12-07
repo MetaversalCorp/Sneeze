@@ -13,8 +13,8 @@
 // limitations under the License.
 
 #include "sneeze/Types.h"
-#include "CameraFrame.h"
 #include <cstdint>
+#include <string>
 
 #ifndef SNEEZE_SCENE_H
 #define SNEEZE_SCENE_H
@@ -222,7 +222,6 @@ namespace SNEEZE
       RGBA               Background         () const;
       SCENE_LIGHT        Ambient            () const;
       SCENE_LIGHT        Directional        () const;
-      CAMERA_FRAME       CameraFrame        () const;
 
       // Mutators
       bool               Url                (const std::string& sUrl);

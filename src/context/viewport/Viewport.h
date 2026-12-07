@@ -38,16 +38,20 @@ void GenerateUnitBox (UV_SPHERE& box);
 
 namespace SNEEZE
 {
+   // qwKey is the sphere's identity across frames (the emitting node), so the
+   // renderer can keep, add and drop individual spheres instead of rebuilding
+   // the scene whenever the set changes.
    struct SPHERE_DATA
    {
+      uint64_t                                              qwKey           = 0;
       RMAP::MAP::MAP_OBJECT::VEC3                           vPosition;
       float                                                 fRadius;
       RGB                                                   rgbColor;
 
-      // The body's own orientation in render space (rotation only, unit
+      // The body's own orientation in the render frame (rotation only, unit
       // columns; identity = axis-aligned). A textured sphere's surface texture
       // is mapped to the unit sphere's local axes, so without this the texture
-      // stays pinned to render-space axes instead of turning with the body.
+      // stays pinned to render-frame axes instead of turning with the body.
       MAT4F                                                 mOrient         = { { 1.0f, 0.0f, 0.0f, 0.0f,  0.0f, 1.0f, 0.0f, 0.0f,  0.0f, 0.0f, 1.0f, 0.0f,  0.0f, 0.0f, 0.0f, 1.0f } };
 
       const uint8_t*                                        pbTexturePixels = nullptr;
@@ -61,20 +65,22 @@ namespace SNEEZE
       float                                                 fRadius;
    };
 
+   // qwKey is the curve's identity across frames, unique among the submitted
+   // curves (see SPHERE_DATA).
    struct CURVE_DATA
    {
+      uint64_t                                              qwKey           = 0;
       std::vector<CURVE_POINT>                              aPoints;
       RGB                                                   rgbColor;
    };
 
-   // One point in the batched star field. Distant celestial frames (star
-   // systems) that are too small to render as true-scale geometry are drawn as
-   // self-luminous impostor points -- the ENTIRE field is one ANARI sphere
-   // geometry (position/radius/color arrays), so a galaxy of thousands of
-   // systems costs a constant handful of GPU handles instead of one geometry
-   // per point (which exhausts Filament's handle pool). vPosition is in render
-   // space; fRadius is render-space and is sized by the compositor to a
-   // constant on-screen angle so a point never shrinks below a pixel.
+   // One point in the batched star field (the compositor currently submits
+   // none). Each point is self-luminous -- the ENTIRE field is
+   // one ANARI sphere geometry (position/radius/color arrays), so a galaxy of
+   // thousands of stars costs a constant handful of GPU handles instead of one
+   // geometry per point (which exhausts Filament's handle pool). vPosition is
+   // in render space; fRadius is render-space and is sized by the compositor to
+   // a constant on-screen angle so a point never shrinks below a pixel.
    struct STARFIELD_POINT
    {
       RMAP::MAP::MAP_OBJECT::VEC3                           vPosition;
@@ -291,7 +297,7 @@ namespace SNEEZE
       float                                                 fIntensity      = 4.0f;                   // point/spot intensity, ambient radiance, directional irradiance
       float                                                 fOpeningAngle   = 0.0f;                   // spot cone opening, radians (full half-angle)
       float                                                 fFalloffAngle   = 0.0f;                   // spot cone penumbra, radians
-      float                                                 fRadius         = 0.0f;                   // point/spot influence radius (render space); sizes the shadow-map far plane. 0 = let the device pick
+      float                                                 fRadius         = 0.0f;                   // point/spot influence radius (metres); sizes the shadow-map far plane. 0 = let the device pick
       bool                                                  bGlobal         = false;                 // bypass froxel culling: evaluate on every fragment (stars, far-placed lights)
    };
 
@@ -342,21 +348,74 @@ namespace SNEEZE
 
    // Persistent compositor state (forward-declared on VIEWPORT in the public
    // header). JOB_COMPOSITOR is destroyed on VIEWPORT::Deactivate and recreated
-   // on Activate, so state held on the job reset on every tab switch: the render
-   // scale dropped to zero (the next frame's proximity eye was computed at the
-   // wrong scale), the learned node extents were forgotten (the render scale
-   // could snap as streamed-out nodes fell back to their declared bounds), and
-   // the camera-held latch re-armed. The SCENE and the camera VIEW both survive
-   // a tab switch, so the state that describes them must too. A real scene load
-   // (new SCENE object on navigate / F5) still resets it, because
-   // m_pScene_Last then differs from the live scene.
+   // on Activate, so state held on the job would reset on every tab switch: the
+   // compositor would mistake the reactivation for a fresh scene load and
+   // re-run its one-shot camera placement. The SCENE and the camera VIEW both
+   // survive a tab switch, so the state that describes them must too. Held
+   // here, a recreated job inherits the framing latch, scene-swap latch, last
+   // reach, and learned extents, so a reactivation leaves the camera exactly
+   // where the user left it. A real scene load (new SCENE object on navigate /
+   // F5) still resets it, because m_pScene_Last then differs from the live
+   // scene.
+   //
+   // The trail and surface caches let an orbit trail or a body's guides be
+   // re-emitted unchanged from frame to frame, and rebuilt only once the drawn
+   // result would be visibly stale. Entries are keyed like the renderer's
+   // (see SPHERE_DATA) and dropped the first frame their node is not traversed.
    struct VIEWPORT::COMPOSITOR_STATE
    {
-      SCENE*                               m_pScene_Last         = nullptr;
-      float                                m_dRenderScale        = 0.0f;
-      bool                                 m_bCameraHeld         = false;    // fabric asked the orbit re-seed to stop
+      // One orbit trail as last built. Points are world metres; the rest is the
+      // state the build saw, against which the live state is measured.
+      struct TRAIL_CACHE
+      {
+         uint64_t                          nFrame                = 0;        // last frame the trail's node was traversed
+         bool                              bBuilt                = false;
+         std::vector<CURVE_POINT>          aPoints;                          // metres; fRadius in metres
+         RMAP::MAP::MAP_OBJECT::VEC3       vOrigin               = { 0.0, 0.0, 0.0 };   // parent frame origin, metres
+         RMAP::MAP::MAP_OBJECT::VEC3       vHead                 = { 0.0, 0.0, 0.0 };   // body position relative to vOrigin, metres
+         double                            adBasis[9]            = {};       // parent frame rotation (upper 3x3 over its scale)
+         double                            dReach                = 0.0;      // farthest trail point from vOrigin, metres
+         RMAP::MAP::MAP_OBJECT::VEC3       vEye                  = { 0.0, 0.0, 0.0 };   // camera position the build saw, metres
+         double                            dEyeNear              = 0.0;      // nearest trail point to vEye, metres
+         double                            dFactor               = 0.0;      // spread factor on the orbit points
+         double                            dTrailLength          = 0.0;      // share of a full orbit it covers
+      };
 
-      std::unordered_map<uint64_t, double> m_mapExtent;
+      // One surface: the pixel-gate latches for its sphere and guides, and the
+      // guides as last built. Guide points are world metres.
+      struct SURFACE_CACHE
+      {
+         uint64_t                          nFrame                = 0;        // last frame the surface's node was traversed
+         bool                              bSphere               = false;    // sphere drawn (pixel-gate latch; a star always is)
+         bool                              bGuide                = false;    // guides drawn (pixel-gate latch)
+         std::vector<CURVE_DATA>           aGuide;                           // metres
+         RMAP::MAP::MAP_OBJECT::VEC3       vCenter               = { 0.0, 0.0, 0.0 };   // metres
+         double                            adAxis[12]            = {};       // X, Y, Z and barycenter directions
+         double                            dRadius               = 0.0;      // drawn radius, metres
+         double                            dEye                  = 0.0;      // camera distance to the centre, metres
+      };
+
+      double                               m_dReach              = 0.0;      // scene reach last frame, metres
+      bool                                 m_bFramed             = false;    // camera placed once for this scene
+
+      // Submitted positions are relative to this point (see Submit_Origin): the
+      // eye as of its last snap, in the frame m_pOrigin_Frame names.
+      RMAP::MAP::MAP_OBJECT::VEC3          m_vOrigin_Submit      = { 0.0, 0.0, 0.0 };   // metres
+      const NODE*                          m_pOrigin_Frame       = nullptr;  // compared, never dereferenced
+      bool                                 m_bOrigin_Submit      = false;    // origin set
+
+      // The SCENE object seen last frame. A new SCENE pointer means the tree was
+      // torn down and rebuilt (initial load or F5/URL navigation), which re-arms
+      // one-shot camera placement -- distinct from an incidental
+      // Scene_Invalidate, which only means "a body streamed in, rebuild the
+      // renderer scene."
+      SCENE*                               m_pScene_Last         = nullptr;
+
+      uint64_t                             m_nFrame              = 0;
+
+      std::unordered_map<uint64_t, double>        m_mapExtent;
+      std::unordered_map<uint64_t, TRAIL_CACHE>   m_mapTrail;
+      std::unordered_map<uint64_t, SURFACE_CACHE> m_mapSurface;
    };
 }
 

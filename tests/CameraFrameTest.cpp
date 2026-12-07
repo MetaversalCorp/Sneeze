@@ -54,8 +54,6 @@ int RunCameraFrameTests (int nArgc, char** aArgv)
    {
       SNEEZE::CAMERA_FRAME Frame = Read ("{}", "");
 
-      Check (Frame.bBounds, "default bounds stay dynamic");
-      Check (Frame.bScale && !Frame.bScaleSet, "default scale stays dynamic");
       Check (!Frame.bPosition && !Frame.bRotation, "default pose is unset");
    }
 
@@ -64,8 +62,6 @@ int RunCameraFrameTests (int nArgc, char** aArgv)
          "{"
          "\"Data\":{"
          "\"Camera\":{"
-         "\"Bounds\":false,"
-         "\"Scale\":0.02,"
          "\"Position\":[1,2,3],"
          "\"Rotation\":[0,0,0,1]"
          "}"
@@ -74,8 +70,6 @@ int RunCameraFrameTests (int nArgc, char** aArgv)
 
       SNEEZE::CAMERA_FRAME Frame = Read (sPayload, "https://h.com/atc.msf");
 
-      Check (!Frame.bBounds, "Data bounds held");
-      Check (Frame.bScaleSet && Frame.dScale > 0.019 && Frame.dScale < 0.021, "Data scale number");
       Check (Frame.bPosition && Frame.aPosition[0] == 1.0 && Frame.aPosition[1] == 2.0 && Frame.aPosition[2] == 3.0, "Data position");
       Check (Frame.bRotation && Frame.aRotation[3] == 1.0, "Data rotation");
    }
@@ -85,26 +79,15 @@ int RunCameraFrameTests (int nArgc, char** aArgv)
          "{"
          "\"Data\":{"
          "\"camera\":{"
-         "\"bBounds\":true,"
-         "\"dScale\":false,"
          "\"Position\":[9,9,9]"
          "}"
          "}"
          "}";
 
-      SNEEZE::CAMERA_FRAME Frame = Read (sPayload, "https://h.com/atc.msf?Bounds=false&Scale=1&Position=4,5,6&Rotation=0,0,0,1");
+      SNEEZE::CAMERA_FRAME Frame = Read (sPayload, "https://h.com/atc.msf?Position=4,5,6&Rotation=0,0,0,1");
 
-      Check (!Frame.bBounds, "query bounds overrides Data");
-      Check (Frame.bScaleSet && Frame.dScale == 1.0, "query scale number overrides Data false");
       Check (Frame.bPosition && Frame.aPosition[0] == 4.0 && Frame.aPosition[1] == 5.0 && Frame.aPosition[2] == 6.0, "query position overrides Data");
       Check (Frame.bRotation && Frame.aRotation[3] == 1.0, "query rotation");
-   }
-
-   {
-      SNEEZE::CAMERA_FRAME Frame = Read ("{}", "https://h.com/atc.msf?bounds=off&scale=off");
-
-      Check (!Frame.bBounds, "query bounds off");
-      Check (!Frame.bScale && !Frame.bScaleSet && Frame.dScale == 1.0, "query scale off is unit scale");
    }
 
    {
@@ -119,26 +102,6 @@ int RunCameraFrameTests (int nArgc, char** aArgv)
 
       Check (!Frame.bPosition, "short position is ignored");
       Check (!Frame.bRotation, "short rotation is ignored");
-   }
-
-   {
-      double dScale = SNEEZE::CameraFrame_Scale (SNEEZE::CAMERA_FRAME (), 10.0, 5.0, 1e-6);
-
-      Check (dScale > 0.49 && dScale < 0.51, "dynamic scale is target over reach");
-   }
-
-   {
-      SNEEZE::CAMERA_FRAME Frame;
-
-      Frame.bScale    = false;
-      Frame.bScaleSet = false;
-
-      Check (SNEEZE::CameraFrame_Scale (Frame, 10.0, 5.0, 1e-6) == 1.0, "held scale is 1");
-
-      Frame.bScaleSet = true;
-      Frame.dScale    = 0.25;
-
-      Check (SNEEZE::CameraFrame_Scale (Frame, 10.0, 5.0, 1e-6) == 0.25, "explicit scale wins over reach");
    }
 
    printf ("\n========================================\n");

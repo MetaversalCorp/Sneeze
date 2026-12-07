@@ -17,7 +17,9 @@
 #include "stb/stb_image.h"
 #include "ui/Ui_Panel.h"
 
+#include <atomic>
 #include <chrono>
+#include <cstdio>
 
 using namespace SNEEZE;
 
@@ -356,8 +358,12 @@ if (strncmp (Pod.Resource.sReference, "action:", 7) != 0) // TODO: REMOVE THIS T
       // Resource_Load / Vrma_Load (use-after-free).
       if (m_pMap_Object)
       {
+         auto tpDbg_0 = std::chrono::steady_clock::now ();   // TEMPORARY LOADDBG
+
          pFile->ReadData (aData);
          sUrl = pFile->Url ();
+
+         auto tpDbg_1 = std::chrono::steady_clock::now ();   // TEMPORARY LOADDBG
 
          if (!aData.empty ())
          {
@@ -365,6 +371,21 @@ if (strncmp (Pod.Resource.sReference, "action:", 7) != 0) // TODO: REMOVE THIS T
                Vrma_Load (aData, sUrl);
             else
                Resource_Load (aData, sUrl);
+         }
+
+         // TEMPORARY LOADDBG -- read and decode time of one resource.
+         {
+            static std::atomic<int> s_nDbg_Ready { 0 };
+            auto   tpDbg_2 = std::chrono::steady_clock::now ();
+            double dRead   = std::chrono::duration<double, std::milli> (tpDbg_1 - tpDbg_0).count ();
+            double dLoad   = std::chrono::duration<double, std::milli> (tpDbg_2 - tpDbg_1).count ();
+
+            if (s_nDbg_Ready.fetch_add (1) < 30  &&  m_pFabric  &&  m_pFabric->Scene ()  &&  m_pFabric->Scene ()->Engine ())
+            {
+               char szDbg[400];
+               std::snprintf (szDbg, sizeof (szDbg), "file ready: read %.1f ms, decode %.1f ms, %zu bytes, %s", dRead, dLoad, aData.size (), sUrl.c_str ());
+               m_pFabric->Scene ()->Engine ()->Log (IENGINE::kLOGLEVEL_Info, "LOADDBG", std::string (szDbg));
+            }
          }
       }
 

@@ -21,12 +21,18 @@
 using namespace SNEEZE;
 
 static constexpr float MOUSE_SENSITIVITY = 0.002f;
-static constexpr float SCROLL_FACTOR = 1.05f;
-static constexpr float MIN_DISTANCE = 0.001f;
-static constexpr float MAX_DISTANCE = 1e14f;
+static constexpr float  SCROLL_FRACTION = 0.10f;   // fraction of the travel altitude per wheel notch
+static constexpr double SCROLL_MIN_M    = 10.0;    // least altitude a notch is a fraction of, so the wheel can lift off a surface
 static constexpr float PI_F = 3.14159265358979f;
-static constexpr float KEY_PAN_FRACTION = 0.02f;   // fraction of orbit distance per held frame at 60 Hz
-static constexpr float KEY_PAN_REFERENCE_HZ = 60.0f;
+// Navigation speed vs altitude (height above the body's surface). A fixed crawl at
+// the surface plus a term proportional to altitude: speed covers a constant
+// fraction of the remaining distance each second, so the approach takes about the
+// same time however far out you start (fast far, easing near). The crawl is a true
+// speed independent of move-scale (touchdown is always ~2 m/s); the proportional
+// term scales with move-scale. The slope is tuned so that at the hosts' default
+// move-scale (about 0.1625), the Moon's height above Earth (3.78e8 m) -> 25e6 m/s.
+static constexpr double NAV_SURFACE_CRAWL_MPS = 2.0;    // fixed touchdown speed at the surface (ignores move-scale)
+static constexpr double NAV_SPEED_SLOPE       = 0.407;  // m/s per metre of altitude at move-scale 1.0
 
 // ===========================================================================
 // Impl
@@ -391,12 +397,22 @@ public:
    CAMERA                  m_Camera;
    bool                    m_bCamera_Active = false;
 
-   // Host-owned scene-ambient override (set from the host thread, read by the
-   // compositor). m_fAmbient is only meaningful once m_bAmbient_Set is true;
-   // the default below is a placeholder, overwritten on the first host push.
-   std::mutex              m_mxAmbient;
-   float                   m_fAmbient     = 0.2f;
-   bool                    m_bAmbient_Set = false;
+   // Presentation (set from any thread, read by the compositor). The clock
+   // read m_tmBase at m_tpBase and advances at m_fTimeScale from there.
+   mutable std::mutex                    m_mxPresent;
+   float                                 m_fAmbient     = 0.0f;
+   float                                 m_fSpread      = 1.0f;
+   float                                 m_fTimeScale   = 1.0f;
+   float                                 m_fTrailLength = 1.0f / 3.0f;
+   int64_t                               m_tmBase       = 0;
+   std::chrono::steady_clock::time_point m_tpBase;
+
+   int64_t Time_Locked () const
+   {
+      double dElapsed = std::chrono::duration<double> (std::chrono::steady_clock::now () - m_tpBase).count ();
+
+      return m_tmBase + std::llround (dElapsed * m_fTimeScale * 64.0);
+   }
 
    // Set once the primary fabric's presentation block has been applied (with or
    // without an authored camera). Gates all camera placement in the compositor.
@@ -420,6 +436,7 @@ VIEWPORT::VIEWPORT (CONTEXT* pContext) :
    m_dAccumRender  (0.0),
    m_dAccumPublish (0.0)
 {
+   Time_Reset ();
 }
 
 bool VIEWPORT::Initialize ()
@@ -501,22 +518,117 @@ void VIEWPORT::Camera_Deactivate ()
    m_pImpl->m_bCamera_Active = false;
 }
 
-void VIEWPORT::Ambient (float fIntensity)
-{
-   std::lock_guard<std::mutex> guard (m_pImpl->m_mxAmbient);
+// ---------------------------------------------------------------------------
+// Presentation
+// ---------------------------------------------------------------------------
 
-   m_pImpl->m_fAmbient     = std::clamp (fIntensity, 0.0f, 1.0f);
-   m_pImpl->m_bAmbient_Set = true;
+void VIEWPORT::Ambient (float fAmbient)
+{
+   std::lock_guard<std::mutex> guard (m_pImpl->m_mxPresent);
+
+   if (std::isfinite (fAmbient))
+      m_pImpl->m_fAmbient = std::clamp (fAmbient, AMBIENT_MIN, AMBIENT_MAX);
 }
 
-bool VIEWPORT::Ambient_Override (float& fIntensity) const
+float VIEWPORT::Ambient () const
 {
-   std::lock_guard<std::mutex> guard (m_pImpl->m_mxAmbient);
+   std::lock_guard<std::mutex> guard (m_pImpl->m_mxPresent);
 
-   if (m_pImpl->m_bAmbient_Set)
-      fIntensity = m_pImpl->m_fAmbient;
+   return m_pImpl->m_fAmbient;
+}
 
-   return m_pImpl->m_bAmbient_Set;
+void VIEWPORT::Spread (float fSpread)
+{
+   std::lock_guard<std::mutex> guard (m_pImpl->m_mxPresent);
+
+   if (std::isfinite (fSpread))
+      m_pImpl->m_fSpread = std::clamp (fSpread, SPREAD_MIN, SPREAD_MAX);
+}
+
+float VIEWPORT::Spread () const
+{
+   std::lock_guard<std::mutex> guard (m_pImpl->m_mxPresent);
+
+   return m_pImpl->m_fSpread;
+}
+
+void VIEWPORT::TimeScale (float fTimeScale)
+{
+   std::lock_guard<std::mutex> guard (m_pImpl->m_mxPresent);
+
+   if (std::isfinite (fTimeScale))
+   {
+      m_pImpl->m_tmBase     = m_pImpl->Time_Locked ();
+      m_pImpl->m_tpBase     = std::chrono::steady_clock::now ();
+      m_pImpl->m_fTimeScale = fTimeScale;
+   }
+}
+
+float VIEWPORT::TimeScale () const
+{
+   std::lock_guard<std::mutex> guard (m_pImpl->m_mxPresent);
+
+   return m_pImpl->m_fTimeScale;
+}
+
+void VIEWPORT::TrailLength (float fTrailLength)
+{
+   std::lock_guard<std::mutex> guard (m_pImpl->m_mxPresent);
+
+   if (std::isfinite (fTrailLength))
+      m_pImpl->m_fTrailLength = std::clamp (fTrailLength, TRAIL_LENGTH_MIN, TRAIL_LENGTH_MAX);
+}
+
+float VIEWPORT::TrailLength () const
+{
+   std::lock_guard<std::mutex> guard (m_pImpl->m_mxPresent);
+
+   return m_pImpl->m_fTrailLength;
+}
+
+// tm is 1/64 s of TT since J2000.0 (2000-01-01 12:00:00 TT), the timeline the
+// celestial data is stated on. system_clock is Unix time: ms since 1970 UTC with
+// leap seconds left out. J2000.0 fell at 2000-01-01 11:58:55.816 UTC (TT - UTC
+// was 64.184 s then), and every leap second since is a real second Unix time
+// skips, so each one passed is added back. Add an entry when IERS announces one.
+static const int64_t s_anLeap_Unix[] =
+{
+   1136073600LL,   // 2006-01-01
+   1230768000LL,   // 2009-01-01
+   1341100800LL,   // 2012-07-01
+   1435708800LL,   // 2015-07-01
+   1483228800LL,   // 2017-01-01
+};
+
+static int64_t Tick_J2000 (int64_t nMsUnix)
+{
+   const int64_t kMsUnix_J2000 = 946727935816LL;
+
+   int64_t nLeap = 0;
+   for (int64_t nLeap_Unix : s_anLeap_Unix)
+   {
+      if (nMsUnix >= nLeap_Unix * 1000LL)
+         nLeap++;
+   }
+
+   return ((nMsUnix - kMsUnix_J2000 + nLeap * 1000LL) * 64LL + 500LL) / 1000LL;
+}
+
+void VIEWPORT::Time_Reset ()
+{
+   int64_t nMsUnix = std::chrono::duration_cast<std::chrono::milliseconds> (std::chrono::system_clock::now ().time_since_epoch ()).count ();
+
+   std::lock_guard<std::mutex> guard (m_pImpl->m_mxPresent);
+
+   m_pImpl->m_tmBase = Tick_J2000 (nMsUnix);
+   m_pImpl->m_tpBase = std::chrono::steady_clock::now ();
+}
+
+int64_t VIEWPORT::Time () const
+{
+   std::lock_guard<std::mutex> guard (m_pImpl->m_mxPresent);
+
+   return m_pImpl->Time_Locked ();
 }
 
 void VIEWPORT::Primary_Resolved ()
@@ -812,70 +924,243 @@ void VIEWPORT::Diagnostics (bool bPresented)
 }
 
 // ---------------------------------------------------------------------------
-// VIEW (camera orbit)
+// VIEW (free-fly camera)
 // ---------------------------------------------------------------------------
+
+// Rotate a vector out of the frame whose up is world +Z into the frame whose up is
+// the given unit reference, by the shortest arc (Rodrigues). Re-bases the yaw/pitch
+// look and movement basis onto a body's surface normal. Identity when up is +Z.
+static void RebaseToUp (double dUpX, double dUpY, double dUpZ, float& dX, float& dY, float& dZ)
+{
+   double dCos   = dUpZ;                                   // dot(+Z, up)
+   double dSinXY = std::sqrt (dUpX * dUpX + dUpY * dUpY);  // sin(angle) = |cross(+Z, up)|
+
+   if (dSinXY < 1e-9)
+   {
+      if (dCos < 0.0)   // up is -Z: 180-degree flip about world +X
+      {
+         dY = -dY;
+         dZ = -dZ;
+      }
+   }
+   else
+   {
+      double dKx = -dUpY / dSinXY;   // axis = normalize(cross(+Z, up))
+      double dKy =  dUpX / dSinXY;
+      double dVx = dX, dVy = dY, dVz = dZ;
+      double dCrossX =  dKy * dVz;
+      double dCrossY = -dKx * dVz;
+      double dCrossZ =  dKx * dVy - dKy * dVx;
+      double dKdotV  =  dKx * dVx + dKy * dVy;
+
+      dX = static_cast<float> (dVx * dCos + dCrossX * dSinXY + dKx * dKdotV * (1.0 - dCos));
+      dY = static_cast<float> (dVy * dCos + dCrossY * dSinXY + dKy * dKdotV * (1.0 - dCos));
+      dZ = static_cast<float> (dVz * dCos + dCrossZ * dSinXY);
+   }
+}
 
 void VIEWPORT::VIEW::Update (int nDX, int nDY, float dScrollY, bool bMouseLeft, bool bMouseRight,
                              bool bKeyA, bool bKeyS, bool bKeyD, bool bKeyW,
                              bool bKeySpace, bool bKeyCtrl, float dMoveScale, float dDeltaSeconds)
 {
-   if (bMouseLeft)
-   {
-      // First-person look: hold the eye fixed and swing the view direction, so
-      // the target orbits the eye (not the eye orbiting the target). Mouse-left
-      // looks left, mouse-right looks right; a full sweep returns to the start.
-      float dCosPhi = std::cos (m_dPhi);
-      RMAP::MAP::MAP_OBJECT::VEC3  vEye;
-      vEye.dX = m_vTarget.dX + m_dDistance * dCosPhi * std::cos (m_dTheta);
-      vEye.dY = m_vTarget.dY + m_dDistance * dCosPhi * std::sin (m_dTheta);
-      vEye.dZ = m_vTarget.dZ + m_dDistance * std::sin (m_dPhi);
+   // Free-fly camera. The eye (m_vPosition) is the state; the facing is yaw
+   // (m_dTheta, about world +Z) and pitch (m_dPhi), with up locked to world +Z
+   // so the horizon never rolls. Dragging turns the head in place; the wheel and
+   // the keys slide the eye. Everything here is world-oriented and Root-centred.
 
+   // Mouse-left drag turns the view in place -- no positional change. Left/right
+   // yaws, up/down pitches; pitch is clamped just shy of the poles so the look
+   // never flips through straight up / straight down.
+   if (bMouseLeft  &&  (nDX != 0  ||  nDY != 0))
+   {
       m_dTheta -= nDX * MOUSE_SENSITIVITY;
       m_dPhi   += nDY * MOUSE_SENSITIVITY;
       m_dPhi = std::max (-PI_F * 0.49f, std::min (PI_F * 0.49f, m_dPhi));
-
-      dCosPhi = std::cos (m_dPhi);
-      m_vTarget.dX = vEye.dX - m_dDistance * dCosPhi * std::cos (m_dTheta);
-      m_vTarget.dY = vEye.dY - m_dDistance * dCosPhi * std::sin (m_dTheta);
-      m_vTarget.dZ = vEye.dZ - m_dDistance * std::sin (m_dPhi);
    }
 
+   // Facing basis from yaw/pitch. Forward is the full look ray (carries pitch) and
+   // drives both the wheel and W/S, so forward always goes where you look -- face
+   // the ground and W dives toward it, same as Ctrl. Right stays level (strafe).
+   float dCosT = std::cos (m_dTheta);
+   float dSinT = std::sin (m_dTheta);
+   float dCosP = std::cos (m_dPhi);
+   float dSinP = std::sin (m_dPhi);
+
+   float dFwdX  = -dCosP * dCosT;
+   float dFwdY  = -dCosP * dSinT;
+   float dFwdZ  = -dSinP;
+
+   float dRightX = -dSinT;
+   float dRightY =  dCosT;
+   float dRightZ =  0.0f;
+
+   // Planetary up-alignment: near a terrestrial root, re-base the look + movement
+   // frame so "up" follows the surface normal (radial from Root's centre to the
+   // eye) rather than world +Z.
+   //
+   // ATMOSPHERE BOUNDARY: the atmosphere is the root body's BOUNDING SPHERE --
+   // m_dRootRadius. You are "in the atmosphere" at or below it. The change is a
+   // hard SNAP, never a gradual blend: up is either fully world +Z (outside) or
+   // fully the surface normal (inside). This boundary governs ONLY the
+   // up-alignment snap; the speed crawl and the hard floor key off the SURFACE
+   // sphere (m_dRootSurfaceRadius) below, so you descend through the atmosphere
+   // down to the surface.
+   float  dUpX = 0.0f, dUpY = 0.0f, dUpZ = 1.0f;
+   double dEyeLenPre = std::sqrt (m_vPosition.dX * m_vPosition.dX
+                                + m_vPosition.dY * m_vPosition.dY
+                                + m_vPosition.dZ * m_vPosition.dZ);
+   if (m_bRootTerrestrial  &&  m_dRootRadius > 0.0  &&  dEyeLenPre > 0.0
+   &&  dEyeLenPre <= m_dRootRadius)
+   {
+      // Snap fully onto the surface normal (already unit -- divided by its length).
+      double dUpRefX = m_vPosition.dX / dEyeLenPre;
+      double dUpRefY = m_vPosition.dY / dEyeLenPre;
+      double dUpRefZ = m_vPosition.dZ / dEyeLenPre;
+
+      RebaseToUp (dUpRefX, dUpRefY, dUpRefZ, dFwdX,   dFwdY,   dFwdZ);
+      RebaseToUp (dUpRefX, dUpRefY, dUpRefZ, dRightX, dRightY, dRightZ);
+
+      dUpX = static_cast<float> (dUpRefX);
+      dUpY = static_cast<float> (dUpRefY);
+      dUpZ = static_cast<float> (dUpRefZ);
+   }
+
+   // Navigation speed is a pure function of the eye's height above the nearest
+   // body's surface (m_dAltitude, fed by the compositor): fast out in the gulfs,
+   // easing down as you approach any body, whatever the eye is anchored to. The
+   // same law applies everywhere --
+   // there is no separate "atmosphere" slow-down. The eye eases to the crawl
+   // speed at, and is stopped by the hard floor at, the body's SURFACE sphere
+   // (m_dRootSurfaceRadius), NOT the atmosphere (m_dRootRadius). The atmosphere
+   // sphere only gates the up-alignment snap above; you descend THROUGH it,
+   // slowing as you near the surface, and never sink past the surface.
+   double dRootDist = (m_dRootDistance      > 0.0) ? m_dRootDistance      : 1.0;
+   double dSurface  = (m_dRootSurfaceRadius > 0.0) ? m_dRootSurfaceRadius : 0.0;
+   double dAltitude = (m_dAltitude >= 0.0) ? m_dAltitude : std::max (0.0, dRootDist - dSurface);
+   double dSpeedMps = NAV_SURFACE_CRAWL_MPS
+                    + NAV_SPEED_SLOPE * static_cast<double> (dMoveScale) * dAltitude;
+
+   // The pre-move eye: the surface floor below needs it for the skim normal.
+   double dStartX = m_vPosition.dX;
+   double dStartY = m_vPosition.dY;
+   double dStartZ = m_vPosition.dZ;
+
+   // Wheel glides the eye along the full facing ray toward screen centre; each notch
+   // covers a fixed fraction of the same altitude that sets the travel speed, so
+   // it eases in on whatever is nearest. Positive scroll moves closer.
    if (dScrollY != 0.0f)
    {
-      float dFactor = (dScrollY > 0.0f) ? (1.0f / SCROLL_FACTOR) : SCROLL_FACTOR;
-      m_dDistance *= dFactor;
-      m_dDistance = std::max (MIN_DISTANCE, std::min (MAX_DISTANCE, m_dDistance));
+      double dGlide = static_cast<double> (dScrollY) * std::max (dAltitude, SCROLL_MIN_M) * SCROLL_FRACTION;
+
+      m_vPosition.dX += static_cast<double> (dFwdX) * dGlide;
+      m_vPosition.dY += static_cast<double> (dFwdY) * dGlide;
+      m_vPosition.dZ += static_cast<double> (dFwdZ) * dGlide;
    }
 
-   // WASD pans the orbit target on the XY ground plane, relative to camera
-   // facing (azimuth). Space / Ctrl move along +Z / -Z. Speed scales with
-   // orbit distance.
+   // WASD slides on the level plane relative to facing; Space / Ctrl lift along
+   // world +Z. A diagonal combination is normalised so it is not faster.
    if (bKeyA  ||  bKeyS  ||  bKeyD  ||  bKeyW  ||  bKeySpace  ||  bKeyCtrl)
    {
-      float dCos = std::cos (m_dTheta);
-      float dSin = std::sin (m_dTheta);
-      float dFwdX = -dCos;
-      float dFwdY = -dSin;
-      float dRightX = -dSin;
-      float dRightY =  dCos;
-      float dStep = m_dDistance * KEY_PAN_FRACTION * dMoveScale * dDeltaSeconds * KEY_PAN_REFERENCE_HZ;
+      float dStep  = static_cast<float> (dSpeedMps * dDeltaSeconds);
       float dMoveX = 0.0f;
       float dMoveY = 0.0f;
       float dMoveZ = 0.0f;
 
-      if (bKeyW)     { dMoveX += dFwdX;   dMoveY += dFwdY; }
-      if (bKeyS)     { dMoveX -= dFwdX;   dMoveY -= dFwdY; }
-      if (bKeyD)     { dMoveX += dRightX; dMoveY += dRightY; }
-      if (bKeyA)     { dMoveX -= dRightX; dMoveY -= dRightY; }
-      if (bKeySpace) { dMoveZ += 1.0f; }
-      if (bKeyCtrl)  { dMoveZ -= 1.0f; }
+      if (bKeyW)     { dMoveX += dFwdX;  dMoveY += dFwdY;  dMoveZ += dFwdZ; }
+      if (bKeyS)     { dMoveX -= dFwdX;  dMoveY -= dFwdY;  dMoveZ -= dFwdZ; }
+      if (bKeyD)     { dMoveX += dRightX; dMoveY += dRightY; dMoveZ += dRightZ; }
+      if (bKeyA)     { dMoveX -= dRightX; dMoveY -= dRightY; dMoveZ -= dRightZ; }
+      if (bKeySpace) { dMoveX += dUpX;    dMoveY += dUpY;    dMoveZ += dUpZ; }
+      if (bKeyCtrl)  { dMoveX -= dUpX;    dMoveY -= dUpY;    dMoveZ -= dUpZ; }
 
       float dLen = std::sqrt (dMoveX * dMoveX + dMoveY * dMoveY + dMoveZ * dMoveZ);
       if (dLen > 1e-6f)
       {
-         m_vTarget.dX += static_cast<double> (dMoveX / dLen * dStep);
-         m_vTarget.dY += static_cast<double> (dMoveY / dLen * dStep);
-         m_vTarget.dZ += static_cast<double> (dMoveZ / dLen * dStep);
+         m_vPosition.dX += static_cast<double> (dMoveX / dLen * dStep);
+         m_vPosition.dY += static_cast<double> (dMoveY / dLen * dStep);
+         m_vPosition.dZ += static_cast<double> (dMoveZ / dLen * dStep);
       }
    }
+
+   // Hard floor at the surface, with a skim: the eye may approach but never sink
+   // below the visible radius. If this frame's slide would cross in, strip the
+   // inward (radial) part of the step and keep its full magnitude as tangential
+   // travel, so the eye glides ALONG the surface at the navigation speed instead
+   // of stalling against it. The surface normal is the pre-move eye direction
+   // (the eye sat on or above the sphere before this frame's slide).
+   if (dSurface > 0.0)
+   {
+      double dEyeDist = std::sqrt (m_vPosition.dX * m_vPosition.dX
+                                 + m_vPosition.dY * m_vPosition.dY
+                                 + m_vPosition.dZ * m_vPosition.dZ);
+      if (dEyeDist > 0.0  &&  dEyeDist < dSurface)
+      {
+         double dStartLength = std::sqrt (dStartX * dStartX + dStartY * dStartY + dStartZ * dStartZ);
+         double dNormalX     = (dStartLength > 0.0) ? dStartX / dStartLength : 0.0;
+         double dNormalY     = (dStartLength > 0.0) ? dStartY / dStartLength : 0.0;
+         double dNormalZ     = (dStartLength > 0.0) ? dStartZ / dStartLength : 0.0;
+
+         double dStepX      = m_vPosition.dX - dStartX;
+         double dStepY      = m_vPosition.dY - dStartY;
+         double dStepZ      = m_vPosition.dZ - dStartZ;
+         double dStepLength = std::sqrt (dStepX * dStepX + dStepY * dStepY + dStepZ * dStepZ);
+
+         double dRadialDot  = dStepX * dNormalX + dStepY * dNormalY + dStepZ * dNormalZ;
+         double dTangentX   = dStepX - dRadialDot * dNormalX;
+         double dTangentY   = dStepY - dRadialDot * dNormalY;
+         double dTangentZ   = dStepZ - dRadialDot * dNormalZ;
+         double dTangentLen = std::sqrt (dTangentX * dTangentX + dTangentY * dTangentY + dTangentZ * dTangentZ);
+
+         if (dTangentLen > 1e-9)
+         {
+            double dBoost  = dStepLength / dTangentLen;
+            m_vPosition.dX = dStartX + dTangentX * dBoost;
+            m_vPosition.dY = dStartY + dTangentY * dBoost;
+            m_vPosition.dZ = dStartZ + dTangentZ * dBoost;
+         }
+         else
+         {
+            m_vPosition.dX = dStartX;
+            m_vPosition.dY = dStartY;
+            m_vPosition.dZ = dStartZ;
+         }
+
+         double dLengthNow = std::sqrt (m_vPosition.dX * m_vPosition.dX
+                                      + m_vPosition.dY * m_vPosition.dY
+                                      + m_vPosition.dZ * m_vPosition.dZ);
+         if (dLengthNow > 0.0)
+         {
+            double dPin    = dSurface / dLengthNow;
+            m_vPosition.dX *= dPin;
+            m_vPosition.dY *= dPin;
+            m_vPosition.dZ *= dPin;
+         }
+      }
+   }
+
+   // Hand the final world-axis look basis to the compositor (it builds the camera
+   // from these, not from yaw/pitch, so the rendered view matches the movement frame).
+   m_vLookForward = { static_cast<double> (dFwdX), static_cast<double> (dFwdY), static_cast<double> (dFwdZ) };
+   m_vLookUp      = { static_cast<double> (dUpX),  static_cast<double> (dUpY),  static_cast<double> (dUpZ) };
+
+   // TEMPORARY -- report the ACTUAL motion: real eye displacement this frame over
+   // frame time (captures move-scale, diagonal normalisation, scroll and the surface
+   // clamp), paired with the CURRENT post-move altitude. Remove when settled.
+   double dEyeDistNow = std::sqrt (m_vPosition.dX * m_vPosition.dX
+                                 + m_vPosition.dY * m_vPosition.dY
+                                 + m_vPosition.dZ * m_vPosition.dZ);
+   double dMovedX     = m_vPosition.dX - dStartX;
+   double dMovedY     = m_vPosition.dY - dStartY;
+   double dMovedZ     = m_vPosition.dZ - dStartZ;
+   double dMovedDist  = std::sqrt (dMovedX * dMovedX + dMovedY * dMovedY + dMovedZ * dMovedZ);
+
+   // alt-planet = above the ATMOSPHERE sphere (planet object's radius); alt-surface
+   // = above the SURFACE sphere (surface child's radius). Both radii and the eye
+   // distance are measured from the same object origin (which sits below the
+   // surface for a terrestrial anchor), so the origin depth cancels out.
+   m_dDiag_SpeedMps   = (dDeltaSeconds > 0.0f) ? dMovedDist / static_cast<double> (dDeltaSeconds) : 0.0;
+   m_dDiag_AltPlanet  = dEyeDistNow - m_dRootRadius;
+   m_dDiag_AltSurface = dEyeDistNow - m_dRootSurfaceRadius;
+   m_dDiag_RootDist   = dEyeDistNow;
+   m_bDiag_Moving   = (bKeyA  ||  bKeyS  ||  bKeyD  ||  bKeyW  ||  bKeySpace  ||  bKeyCtrl  ||  dScrollY != 0.0f);
 }
