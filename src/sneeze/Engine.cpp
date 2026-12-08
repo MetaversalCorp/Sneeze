@@ -19,6 +19,7 @@
 #include "xr/XrRuntime.h"
 #include "camera/Capture.h"
 #include "ui/Ui_Context.h"
+#include "resource/Resource.h"
 
 #include <curl/curl.h>
 
@@ -63,6 +64,7 @@ public:
       m_pConsole      (nullptr),
       m_pNetwork      (nullptr),
       m_pStorage      (nullptr),
+      m_pResource_Manager (nullptr),
       m_pPersona      (nullptr)
    {
    }
@@ -120,9 +122,15 @@ public:
 
                                        if (m_pStorage->Initialize ())
                                        {
-                                          m_bInitialized = true;
+                                          m_pResource_Manager = new RESOURCE_MANAGER (m_pEngine);
 
-                                          m_pEngine->Log (IENGINE::kLOGLEVEL_Info, "SNEEZE", "Initialized (1 engine thread + " + std::to_string (nAgentCount) + " agents)");
+                                          if (m_pResource_Manager->Initialize ())
+                                          {
+                                             m_bInitialized = true;
+
+                                             m_pEngine->Log (IENGINE::kLOGLEVEL_Info, "SNEEZE", "Initialized (1 engine thread + " + std::to_string (nAgentCount) + " agents)");
+                                          }
+                                          else m_pEngine->Log (IENGINE::kLOGLEVEL_Error, "SNEEZE", "Failed to initialize resource manager");
                                        }
                                        else m_pEngine->Log (IENGINE::kLOGLEVEL_Error, "SNEEZE", "Failed to initialize storage");
                                     }
@@ -163,7 +171,11 @@ public:
 
       // Network outlives the contexts that use it but is torn down before
       // CONTROL, whose fetch agents must still be alive to drain in-flight
-      // assets in ~NETWORK.
+      // assets in ~NETWORK. The resource manager goes first: it closes the
+      // files it holds and waits for its jobs on the RESOURCE agents.
+
+      delete m_pResource_Manager;
+      m_pResource_Manager = nullptr;
 
       delete m_pStorage;
       m_pStorage = nullptr;
@@ -346,6 +358,11 @@ public:
       m_pControl->Queue_Post_Fetch (pJob_Fetch);
    }
 
+   void Queue_Post_Resource (JOB_RESOURCE* pJob_Resource)
+   {
+      m_pControl->Queue_Post_Resource (pJob_Resource);
+   }
+
    void Queue_Post_Compositor (JOB_COMPOSITOR* pJob_Compositor)
    {
       m_pControl->Queue_Post_Compositor (pJob_Compositor);
@@ -497,6 +514,7 @@ public:
    CONSOLE*                   m_pConsole;
    NETWORK*                   m_pNetwork;
    STORAGE*                   m_pStorage;
+   RESOURCE_MANAGER*          m_pResource_Manager;
 
    // Contexts
    std::mutex                 m_mxContext;
@@ -576,10 +594,16 @@ SNEEZE::DEP::CAPTURE*      SNEEZE::ENGINE::Capture         () const { return m_p
 SNEEZE::CONSOLE*           SNEEZE::ENGINE::Console         () const { return m_pImpl->m_pConsole; }
 SNEEZE::NETWORK*           SNEEZE::ENGINE::Network         () const { return m_pImpl->m_pNetwork; }
 SNEEZE::STORAGE*           SNEEZE::ENGINE::Storage         () const { return m_pImpl->m_pStorage; }
+SNEEZE::RESOURCE_MANAGER*  SNEEZE::ENGINE::Resource_Manager () const { return m_pImpl->m_pResource_Manager; }
 
 void SNEEZE::ENGINE::Queue_Post_Fetch (JOB_FETCH* pJob_Fetch)
 {
    m_pImpl->Queue_Post_Fetch (pJob_Fetch);
+}
+
+void SNEEZE::ENGINE::Queue_Post_Resource (JOB_RESOURCE* pJob_Resource)
+{
+   m_pImpl->Queue_Post_Resource (pJob_Resource);
 }
 
 void SNEEZE::ENGINE::Queue_Post_Compositor (JOB_COMPOSITOR* pJob_Compositor)

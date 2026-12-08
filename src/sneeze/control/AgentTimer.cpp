@@ -35,10 +35,9 @@ void AGENT::TIMER::Main ()
 }
 
 // Drains every timer that is currently due, then reports shutdown to end the
-// wait until the next metronome signal. Claim hands each agent a distinct
-// in-flight entry, so several agents share the drain and never fire the same
-// timer twice; the per-store lock inside Notify_Timer serializes same-store
-// deliveries while different stores proceed in parallel.
+// wait until the next metronome signal. Claim hands each agent a distinct due
+// entry from a store no other agent is firing into, so several agents share the
+// drain, never fire the same timer twice, and never wait on each other's store.
 bool AGENT::TIMER::Tick ()
 {
    DEP::WASM_TIMERS* pTimers  = Engine ()->Wasm_Runtime ()->Timers ();

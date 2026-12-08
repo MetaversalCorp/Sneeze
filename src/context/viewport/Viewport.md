@@ -293,15 +293,16 @@ model, decoded textures, rest transforms, bind palettes, and any concatenated
 skinned streams; its `aMesh` entries borrow into that storage, so the model
 must outlive any frame that submits its meshes.
 
-A built model is stored on the **NODE** (`Gltf_Render_Model` get/set). Nodes that
-load the same resolved URL share one CPU model via a process-wide refcounted
-cache (`Gltf_Render_Model_Acquire` / `Publish` / `Release`). Each node copies
-`aBonePalette` at attach so two instances of the same URL can pose independently,
-and keeps a working `GLTF_NODE` tree plus posed rigid `MeshWorld` slots for pose
-(TRS reset each tick, children copied once).
+A built model belongs to the `RESOURCE_MANAGER` (see
+`src/sneeze/resource/Resource.md`), which shares one CPU model across nodes
+whose files match (same URL, asset index, creation time and size). The
+compositor binds it to each node that draws it (`NODE::Model_Bind`). Each node
+copies `aBonePalette` at bind so two instances of the same model can pose
+independently, and keeps a working `GLTF_NODE` tree plus posed rigid
+`MeshWorld` slots for pose (TRS reset each tick, children copied once).
 `NODE::Animation_Tick` loops clip 0 of that node's model (internal clock, dt
-clamped to 0.25 s) into the node's palettes and rigid worlds, or a retargeted
-VRMA clip when `Resource.aSupplementary` `"vrma"` has loaded; it is a no-op when
+clamped to 0.25 s) into the node's palettes and rigid worlds, or the bound
+retargeted VRMA clip; it is a no-op when
 the model has no clip, and the compositor skips it while unique GPU geometry is
 still streaming in so pose CPU does not share those hitchy first frames. The compositor calls it before emitting `aMesh`, stamps
 `pInstanceOwner` + `nDrawIx` so two nodes sharing CPU buffers still get two
@@ -475,18 +476,26 @@ VIEWPORT::VIEW& view = pViewport->View ();
 
 The camera is a free-fly model. Its state is an eye position plus a facing:
 
-- `m_vPosition` -- the eye offset from Root (the root body: the star, planet or
-  moon the eye rides with, see Control.md "Camera root") in WORLD axes, metres.
-  The eye in world metres is `m_vRoot + m_vPosition`.
-- `m_qwRoot` / `m_vRoot` -- the root's identity key (0 = none) and its centre in
-  world metres as of the last frame. The compositor keeps both current (see
-  Control.md "Camera root").
-- `m_dTheta` / `m_dPhi` -- yaw (azimuth about world +Z) and pitch. The look
-  direction derives from these; the eye never derives from a pivot + distance.
-- `m_dRootDistance`, `m_dRootRadius` (atmosphere = bounding sphere),
-  `m_dRootSurfaceRadius` (drawn sphere), `m_bRootTerrestrial` -- fed by the
-  compositor each frame; they govern the surface floor and the
-  up-alignment.
+- `m_vPosition` -- the eye offset from Root (the root node: the node the eye
+  rides with, see Control.md "Camera root") in WORLD axes, metres. The eye in
+  world metres is `m_vRoot + m_vPosition`.
+- `m_qwRoot` / `m_vRoot` -- the root node's identity key (0 = none) and its
+  origin in world metres as of the last frame. The compositor keeps both
+  current (see Control.md "Camera root").
+- `m_adFrame` -- the up frame in WORLD axes: unit columns X, Y, Z (Z is up),
+  set by the compositor from the node that says which way is up (see
+  Control.md "Which way is up"). Identity until then.
+- `m_dTheta` / `m_dPhi` -- yaw (azimuth about the up frame's +Z) and pitch
+  from its XY plane. The look direction derives from these; the eye never
+  derives from a pivot + distance.
+- `m_bHalted` -- set while the eye has crossed into a region whose up differs
+  and the user has not yet accepted it (`VIEWPORT::Reorient`): the wheel and
+  keys do nothing; looking around still works.
+- `m_vRootBody` (the centre of Root's body as an offset from Root, world
+  axes), `m_dRootDistance` (the eye's distance from it), `m_dRootRadius`
+  (atmosphere = bounding sphere), `m_dRootSurfaceRadius` (surface sphere) --
+  fed by the compositor each frame; they govern the surface floor. Root's body
+  is Root when Root is a body, else the nearest body above it.
 - `m_dAltitude` -- the eye's height above the nearest star, planet or moon
   surface, or above the bounding sphere of a celestial node whose contents have
   not streamed in (never more than above Root's surface), fed by the compositor
@@ -509,10 +518,18 @@ The camera is a free-fly model. Its state is an eye position plus a facing:
 second (`2.0` and `0.407`), where altitude is `m_dAltitude`, the height above the
 nearest body's surface or unloaded system's bounding sphere, so travel is fast in the gulfs between bodies and eases
 to a crawl at any surface, whatever the eye is anchored to. A
-hard floor stops the eye at the surface sphere, keeping the step's full length as
-travel along the surface. Inside a terrestrial root's atmosphere, up snaps to the
-surface normal and the look and movement basis are re-based onto it.
+hard floor stops the eye at the surface sphere of Root's body, keeping the
+step's full length as travel along the surface. Forward and right come from
+yaw and pitch in the up frame; Space and Ctrl move along its +Z.
 `MOUSE_SENSITIVITY` is `0.002`.
+
+`Frame (adFrame, bKeepLook)` sets the up frame. With `bKeepLook` the look keeps
+pointing where it was in the world (used when the user accepts a new up, and
+at placement); without it the look turns by the shortest arc that carries the
+old up onto the new, as someone standing on the ground tilts with it (used
+when the nearest terrestrial object changes). Yaw and pitch are re-derived in
+the new frame, pitch held short of the poles. `Forward ()` is the look in world
+axes.
 
 The compositor consumes this state: the eye in world metres
 (`m_vRoot + m_vPosition`) is the camera position, the camera and every position
@@ -522,7 +539,14 @@ change of root re-expresses the offset against the new root, so the eye does not
 move and the hand-off is invisible. The initial placement (authored pose, else a
 whole-scene frame) happens once, after the primary fabric resolves
 (`IsPrimaryResolved()`); thereafter the state is the user's and is never
-overridden.
+overridden, except that inside a body the eye rides its spin and the up follows
+the ground (see `Control.md` "Which way is up").
+
+When the view halts at a boundary the compositor calls
+`IVIEWPORT::OnReorient (true, sFrom, sTo)` on the compositor thread; the host
+tells the user their orientation will change from `sFrom` to `sTo` and calls
+`VIEWPORT::Reorient ()` on their click. `OnReorient (false, ...)` means the
+halt ended on its own (the eye is back in the region it came from).
 
 ## INPUT
 

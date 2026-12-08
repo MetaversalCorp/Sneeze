@@ -58,7 +58,8 @@ Sneeze/
 │   │   ├── control/    Engine thread, agent pools, metronome, job queues (CONTROL, AGENT, POOL)
 │   │   ├── console/    Developer console (CONSOLE, STREAM, ENTRY, BLOCK)
 │   │   ├── network/    HTTP fetch + disk cache (NETWORK, CACHE, ASSET, FILE)
-│   │   └── storage/    Persistent JSON storage (STORAGE, SILO, UNIT)
+│   │   ├── storage/    Persistent JSON storage (STORAGE, SILO, UNIT)
+│   │   └── resource/   Resource manager: files -> textures/models (RESOURCE_MANAGER, RESOURCE, RESOURCE_HOLD)
 │   ├── context/        Per-context subsystems
 │   │   ├── Context.cpp CONTEXT (per-tab session; forwards Console/Network/Storage to ENGINE)
 │   │   ├── Container.cpp CONTAINER (runtime MSF manifestation, CID identity)
@@ -93,6 +94,7 @@ Each module has a `*.md` file with its own documentation. **Read these when you 
 | `src/sneeze/console/` | `Console.md` | Engine-singleton developer console (CONSOLE, STREAM, ENTRY, BLOCK) |
 | `src/sneeze/network/` | `Network.md` | Engine-singleton HTTP fetch + disk cache (NETWORK, CACHE, ASSET, FILE) |
 | `src/sneeze/storage/` | `Storage.md` | Engine-singleton persistent JSON document storage (STORAGE, SILO, UNIT) |
+| `src/sneeze/resource/` | `Resource.md` | Engine-singleton resource manager: the compositor asks per frame, files become shared textures/models (RESOURCE_MANAGER, RESOURCE, RESOURCE_HOLD) |
 | `src/context/scene/` | `Scene.md` | Scene Object Model (SCENE, FABRIC, NODE, MAP_OBJECT) |
 | `src/context/viewport/` | `Viewport.md` | Rendering pipeline + camera (VIEWPORT, RENDERER, ANARI, VIEW) |
 | `src/context/msf/` | `MsfFile.md` | MSF/JWS signing, verification, trust model (MSF, CHAIN) |
@@ -348,6 +350,7 @@ Refs below are copied from `deps/dependencies.json` (the authoritative source �
 | socket.io-client-cpp | 3b7be7e… (commit) | Socket.IO client (dep of RMAP) |
 | RMAP | main (branch, Metaversal) | Realtime model-access/networking (`RMAP::RMAP`) |
 | Map | phase2-celestial (branch, Metaversal; temporary until Phase 2 merges it to main) | C++ library on RMAP (`Map::Map`) |
+| XYZRP | main (branch, Metaversal; Gezundheit only, see "Gezundheit-only differences") | Map-service login protocol on RMAP (`RMAP::XYZRP`) |
 
 Build-time tools required: CMake 3.20+, C++17 compiler, Rust/Cargo (Wasmtime), Python 3 (**required by the build scripts themselves** — the manifest/`depgraph.py` tooling runs on every invocation — and by glslang codegen), Go + NASM (BoringSSL on Windows), Git.
 
@@ -505,8 +508,8 @@ A new WASM guest-facing API for wall time, monotonic time, calendar values, and 
 - `m_mutex` is **non-recursive** → a host function must never synchronously re-enter a locked store method on the same thread (would self-deadlock). This is why guest-triggered fabric spawns are deferred through an async fetch, not called inline. Keep the "post it, don't call it inline" discipline for any new guest-triggered store op.
 - `AGENT::TIMER::Tick`'s `Engine()->Wasm_Runtime()` / `->Timers()` null checks are **defensive only, never hit in practice**: the runtime is created (Engine.cpp:78) *before* CONTROL (Engine.cpp:98, which owns the TIMER agents), and CONTROL is deleted (~Impl:168) *before* the runtime (~Impl:184) — so an agent only exists while the runtime exists. If engine `Initialize()` succeeds, both `m_pWasm_Runtime` and `m_pTimers` are non-null for the whole initialized lifetime (a runtime `Initialize()` that returns true has already allocated `m_pTimers`). In the no-app-data-path / WASM-disabled config, CONTROL is never created, so no TIMER agent runs at all.
 
-### KNOWN ISSUE — TIMER-pool head-of-line blocking (PERF ONLY, DEFERRED — Dean: "fix that later")
-`Claim` picks the earliest-due entry **regardless of store**, and an agent marks its entry in-flight **before** it calls `Notify_Timer`. So if two due timers belong to the **same** store, two agents can claim them and the second **parks on that store's lock** — committed to its claimed fire, unable to help other stores — until the first delivery finishes. With the 4-agent pool that is **~25%** of timer-drain capacity lost per blocked agent (**up to ~75%** if three pile on one store). It is transient (clears when `Complete` runs), **same-store only** (different stores never contend), and **never a correctness bug or a stall**. **Fix (deferred):** give `Claim` **per-store single-flight** — skip any store that already has an in-flight entry, so a second agent finds other work (or returns to the metronome) instead of blocking. No lock-side change; purely a smarter `Claim`. Recorded in `src/deps/wasm/Wasm.md` ("Known limitation" para) and a `TODO(perf)` block on `WASM_TIMERS::Claim` in `Wasm_Timers.cpp`.
+### Per-store single-flight (TIMER and NETWORK pools, both engines)
+`Claim` skips any store that already has a fire in flight, so two due timers of one store never take two agents: the second agent finds another store's work or goes back to the metronome instead of parking on that store's lock. It also keeps one store's fires in order. `WASM_NETWORK` does the same (`m_apStore_InFlight`: `Claim` takes the oldest event whose store is idle, `Complete` frees the store, `Store_Close` waits only on its own store). What remains is cross-pool: a TIMER agent and a NETWORK agent can still meet on one store's lock. `--chrono` Test 10 covers the timer side. See `src/deps/wasm/Wasm.md`.
 
 ### The three SDKs (each a separate GitHub repo, git submodule of the `SneezeSDK` superproject)
 Remotes: `MetaversalCorp/SneezeSDK_Rust`, `MetaversalCorp/SneezeSDK_C`, `MetaversalCorp/SneezeSDK_CPP` (**note the remote is uppercase `_CPP`** even though the working dir is `Cpp/`). Checked out under `deps/repos/SneezeSDK/{Rust,C,Cpp}`.
@@ -700,8 +703,8 @@ packets it decodes and dispatches, not new exports.
   `src/sneeze/control/AgentNetwork.cpp`. `Tick()` is the timer pool's shape against a
   different service: `Claim` -> `WASM_STORE::Notify_Network` -> `Complete`. The
   per-store lock inside `Notify_Network` serializes same-store deliveries while
-  different stores proceed in parallel - and it inherits the TIMER pool's known
-  head-of-line blocking characteristic (see that section; same deferred fix applies).
+  different stores proceed in parallel; `Claim` is single-flight per store, like the
+  timer pool's (see "Per-store single-flight").
 - `m_mxNetwork` (the table lock) is a **leaf lock**: never held while calling into a
   `FILE`, a `CACHE`, a `SOCKET`, or a store's wasmtime context.
 - **Requests are snapshotted, not read live.** Status, headers, and body are copied
@@ -880,9 +883,6 @@ left behind by the earlier HOST/SERVICES/FABRIC work:
   the RMAP/socket.io path, not about `NETWORK`. Worth raising with whoever owns RMAP.
 - **`REQUEST_PROGRESS` (method 19) is reserved but never emitted.** The number is
   allocated so adding progress later does not renumber anything.
-- **The NETWORK agent pool inherits the TIMER pool's head-of-line blocking.** `Claim`
-  picks the earliest event regardless of store, so two events for one store can park
-  two agents. Same deferred fix: per-store single-flight in `Claim`.
 - **Sneeze's own `VERSION` file still reads `0.0.0`.** It is tracked but nothing in
   this release touched it - an open question whether the engine gets a version number
   of its own at this point.
@@ -982,19 +982,29 @@ MapSvc `Terrestrial_Override` (until terrestrial data is fixed, expected within 
 a week of 2026-12-06) are in both engines.
 
 Sneeze's code is Gezundheit's with the inversion pieces removed, comments included.
-In `Compositor.cpp` the shared helpers (`Mat4_Inverse`, `Node_CelestialType`,
-`Node_LocalTRS`, `Barycenter_Owner`, `Root_Apparent`, `View_Root`), the structs
-and the `TraverseNode` body are identical; Gezundheit adds `Mat4_Dir`,
+In `Compositor.cpp` the shared helpers (`Mat4_Inverse`, `Mat4_Dir`,
+`Node_CelestialType`, `Node_LocalTRS`, `Barycenter_Owner`, `Root_Apparent`,
+`View_Root`, `View_Up`, `Region_Key`, `Region_Name`, `Model_Emit`), the
+structs and the `TraverseNode` body are identical; Gezundheit adds
 `Node_WorldTrue`, `Node_RelativeTransform`, `Node_Closest`, `Cache_Rebase`,
-`View_Root_Radii`, the ascent and inverted-frame blocks in `TraverseNode`, and
-in `Execute_Render` the use-after-free guard, Root' seating, ray carry and hop.
-`View_Root` only chooses the anchor (the current root's sphere in, the chosen
-sphere out). How the current root is held and how a change is applied differ:
-Sneeze keeps a sphere key and re-expresses the eye's world offset; Gezundheit
-keeps Root' as a node and hops the render frame. The renderer and the bounding-box
-code are identical apart from two comments about the inversion hop; the box
-overlay is off by default in both. Sneeze-only: the temporary `LOADDBG` timing
-(slow-load investigation). CI files differ and are left alone.
+the ascent and inverted-frame blocks in `TraverseNode`, and in `Execute_Render`
+the use-after-free guard, Root' seating, ray carry and hop. `View_Root` only
+chooses the anchor (the current root's sphere in, the chosen sphere out). How
+the current root is held and how a change is applied differ: Sneeze keeps the
+root node's key, finds it among the walk's `FRAME_BUILD`s (`Frame_Find`) and
+re-expresses the eye's world offset, re-rooting before the frame is drawn;
+Gezundheit keeps Root' as a node and hops the render frame after it is drawn.
+So the ride and `View_Root_Radii` (Sneeze measures from the walk's frames) and
+`Up_Frame` (no root transform in Sneeze) differ too. The renderer and the
+bounding-box code are identical apart from two comments about the inversion
+hop; the box overlay is off by default in both. CI files differ and are left
+alone.
+
+Gezundheit-only for now (Dave, 2026-12-08): the XYZRP dependency
+(`deps/xyzrp.cmake`, the manifest, `src/CMakeLists.txt`, the msvc projects) and the
+`MAPAUTH` map-service login in `MapSvc.cpp`, which nothing instantiates yet and
+which carries a hardcoded login string. Whether XYZRP belongs in Sneeze (login
+is an Artemis-type feature) is Dean's call.
 
 Artemis is Rubidium plus Artemis-private items only: branding (`branding/`,
 NOTICE, README, RELEASE, VERSION, `pkg/` logos, licenses, manifest, signing
@@ -1540,12 +1550,15 @@ Inspector diagnostics page:
 
 The anchor file log (`anchor_diag.log`) was deleted from Gezundheit on 2026-12-06.
 
-### Commit state (2026-12-07 evening)
+### Commit state (2026-12-08)
 
-- **Everything is committed and pushed (2026-12-07):** Halogen `v1.1.28` (`9abac49`
-  on `master`; both manifests pin it), Map `phase2-celestial` `7d7a4e1`, and
-  Sneeze, Gezundheit, Rubidium and Artemis on `main`. Both checkouts of Map and of
-  Halogen sit on those commits.
+- **Pushed (2026-12-07):** Halogen `v1.1.28` (`9abac49` on `master`; both
+  manifests pin it) and Map `phase2-celestial` `7d7a4e1`. Both checkouts of Map
+  and of Halogen sit on those commits.
+- **Committed 2026-12-08, not pushed:** the build-break fix (`<mutex>`), the
+  resource manager, per-store single-flight and which way is up, in Sneeze,
+  Gezundheit (on top of Dave's XYZRP commits), Rubidium and Artemis (on top of
+  Dave's commits).
 - Debug Map and Debug Halogen were built before `7d7a4e1` and `v1.1.28`; only
   Release has been rebuilt since. A `-Sync` will not see them (the checkouts
   were moved by hand and already match the pins), so rebuild those two deps in
@@ -1574,17 +1587,13 @@ Gezundheit carries all of Sneeze's Phase 2 work; both apps run and look right.
 - **Anchor rule, as implemented in both engines.** After each frame, `View_Root`
   picks the body the eye rides with from the walk's `bRoot` spheres. Inside a body's
   bounding sphere (its atmosphere), the smallest body the eye is inside of wins,
-  with immediate handoff. Otherwise the largest-looking body wins (`Root_Apparent`,
+  with immediate handoff (in Gezundheit, being tested: the node that says which
+  way is up there; see "Which way is up"). Otherwise the largest-looking body wins (`Root_Apparent`,
   `ROOT_HANDOFF 1.25`). In Gezundheit the anchor is Root' itself. A change is a hop:
   the eye is re-expressed through `Node_RelativeTransform`, and the trail/surface
   caches are rebased (`Cache_Rebase`). The pre-traversal `Node_Closest` now runs only
   when there is no Root' (first frames, or after a freed root). Placement frames
   (pose consumed, one-shot framing) skip the hop.
-- **Terrestrial anchoring is deferred.** The decided design: inside a body's bound,
-  anchor to the nearest terrestrial object by distance to its bounding box (deepest
-  wins ties), with immediate handoff, falling back to the body itself; the anchor
-  eventually refines to parcel (sometimes sector) level for mm precision within
-  10 km of the camera. Today the anchor inside a bound is the body.
 - **Docs:** Gezundheit `Control.md`, `Viewport.md` and `Scene.md` reconciled with
   Sneeze; the remaining differences describe the inverted graph. The `BODY_*` / `BODY_SYSTEM_*` load ratios, the zero-radius surface
   skip and the dropped-ray capture release are now in both engines (2026-12-06).
@@ -1704,7 +1713,55 @@ Gezundheit carries all of Sneeze's Phase 2 work; both apps run and look right.
 - **Behaviour changes:** a Sneeze fabric with no pose is framed from the world
   origin; fabrics using `Bounds`/`Scale` lose them.
 
-### Remaining work (2026-12-07 evening)
+### Which way is up (Dean, 2026-12-08)
+
+The design, settled in conversation. Built in both engines and both apps
+(2026-12-08); Dean ran it in Artemis: "works well enough". Two known bugs,
+deferred by Dean: dismissing the reorientation message does not change the
+camera's orientation, and on the way back from Alpha Centauri the camera got
+stuck half way and could not move. The message boxes are to be discussed.
+How it is built is in `Control.md` "Which way is up" and
+`Viewport.md` "VIEW" (`VIEW::m_adFrame`, `m_bHalted`, `IVIEWPORT::OnReorient`,
+`VIEWPORT::Reorient`; the apps show a message box). Choices made while building
+it: an attached fabric's root and its attachment point count as one region; a
+change before the user first moves after a placement is taken without a halt
+(the scene streaming in); a ring is not a body. In the test fabrics no body has
+terrestrial objects, so inside one, up is its surface's +Z (its spin axis).
+
+- **A body's bound is its atmosphere.** A body is a star, planet, moon, debris,
+  satellite or transport; its bound (the node's `Bound` semi-axes, an ellipsoid in
+  its own frame) is the top of its atmosphere. Crossing into it attaches you to the
+  surface: you ride its spin (and, once it exists, its gravity), things seen only
+  from space are hidden (today the orbit trails and guides), and visual differences
+  between space and atmosphere may follow.
+- **Inside a body.** The anchor is the terrestrial object whose origin is nearest
+  the camera (the straight distance to its origin; bounding boxes play no part).
+  Up is that object's plane normal (its local +Z), down the opposite. It snaps
+  whenever the nearest object changes, with no smoothing (Dean: "We can jump for
+  now. It's easy to create more subsurfaces"). Subsurfaces are planes, never
+  radial: a body's shape is whatever its subsurfaces add up to. The database has
+  spherical, cylindrical and cartesian helpers (a planet; Elysium, whose planes
+  face its axis so you walk its ring head-in; a Star Destroyer, one up everywhere
+  on board), but any shape is allowed, so the engine never infers up from a
+  radius. A surface with no subsurfaces has no shape: the anchor is the surface
+  and up is its +Z, garbage in, garbage out.
+- **Outside every body.** Inside a star system's bound, up is the star system's
+  +Z; outside any star system but inside a galaxy, the galaxy's +Z; outside any
+  galaxy, the universe's +Z. Planet and moon systems never set up. Nebulae and
+  clusters are ignored for now. Up is forced in space (no free roll): avatars will
+  not free-fly through space but travel in ships with their own controls, and an
+  avatar on board is inside the ship's bound, a cartesian body.
+- **Crossing a boundary** - any body's bound or a star system's or galaxy's, in
+  either direction, even straight back over the one just crossed: movement stops,
+  the host is told the orientation will change, and the new up is applied when
+  the user clicks. Until then the old up stays. This is the old system's answer:
+  the reorientation happens when the user expects it, interrupts the movement, and
+  lets them find their bearings before moving again. Dean: good enough until
+  someone finds better.
+- Not yet: an avatar choosing another orientation inside an atmosphere (flying) is
+  a separate upgrade.
+
+### Remaining work (2026-12-08)
 
 Commits, pushes and the Debug Map/Halogen rebuilds are handled at commit time and are
 not listed.
@@ -1718,14 +1775,15 @@ not listed.
 4. Confirm `fColor` arrives correctly from the live map service.
 
 *Camera*
-5. Which way is up, and terrestrial anchoring (one discussion): surface up always,
- system up optional; the nearest terrestrial object as anchor, eventually parcel
- level for mm precision.
+5. Which way is up (see there): built in both engines; the two deferred bugs
+ (no reorientation on dismiss; stuck on the way back from Alpha Centauri) and
+ the message boxes.
 
 *Engine*
-6. Slow cached load: the deferred decode (below). Removes `LOADDBG`; probably fixes
- the Karona scroll limit.
-7. Timer and network pools: per-store single-flight in `Claim`.
+6. Slow cached load: the compositor-driven resource manager (below), built in
+ both engines; Dean to test further.
+7. Whether XYZRP and `MAPAUTH` go into Sneeze (Dean), and the hardcoded login
+ string in `MAPAUTH` (Dave).
 8. `.gltf` files whose buffers and images are separate files.
 9. Sneeze precision at galaxy scale: Rubidium jitters far from the world origin
  (~2,000 km at 1e22 m); Gezundheit avoids it with inversion.
@@ -1770,53 +1828,91 @@ anchoring the camera to a system's barycentre. Settled: surfaces never declare
 sphere-ness; the star-field path and the dead box code stay; the trail key is
 `Primary.Celestial.fTrailLength`.
 
+**No placeholders (Dean, repeated several times - do not propose them).** A body
+or model is drawn only once its resource has arrived; nothing stands in for it
+while it loads. A star is the one exception: its colour comes from its
+temperature, not from a resource.
+
 Direction (Dean, 2026-12-07, not scheduled): nodes may evolve toward HTML-like
 elements, where a property such as an orbit can attach to any node (a toothbrush
 orbiting a coffee maker), applied by stylesheet selectors, with presentation
 properties alongside: `solarsystem { orbit: <dA>,<dB>,<dtxPeriod>,<dtxOrigin>;
 orbit-length: 0.33 }`, `solarsystem#earth { orbit-color: blue }`.
 
-### Slow cached load (diagnosed 2026-12-07; fix designed, DEFERRED by Dean - "a huge chunk of the day")
+### Slow cached load -> a compositor-driven resource manager (item 6, both engines)
 
-- **Symptom.** From the cache `solarsystem.msf` builds in about 12.5 s
-  (`CONTAINER::Branch_Add`); from the network, about 82 ms. Dean: "The cache is
+- **Symptom.** From the cache `solarsystem.msf` builds in seconds
+  (`CONTAINER::Branch_Add`); from the network, under 100 ms. Dean: "The cache is
   there for a reason -- to make things faster. This, imho, is a big bug."
-- **Root cause (by LOADDBG logs).** `NODE::Impl::OnFileReady` does the heavy work
-  inside the network's completion callback: `ReadData` (disk, 1-2 ms), the
-  resource decode (`stbi_load_from_memory`, 20-65 ms per 2048x1024 PNG; glTF and
-  VRMA parse here too) and the pixel copy into Map. `ASSET::Fetch_Complete` holds
-  the asset's `m_mxAsset` while calling listeners. On a cache hit, the build
-  thread's next `File_Open` of the same texture waits on that lock while holding
-  its container's `CACHE::m_mxCache` and the engine-wide
-  `NETWORK::m_mxNetwork_Asset`, so every file open/close in the engine waits too.
-  Unique assets never stall the build; any shared asset does. Uncached loads look
-  fast because the same decodes run after the build, once downloads finish.
-- **Decided (Dean): do NOT change the network locks** ("the locks were extremely,
-  extremely difficult"). The fix is a deferral: the callback only notes "ready";
-  the decode happens later, on another thread, when needed.
-- **Design agreed.** A naive deferral fails: keeping files open means every later
-  attach re-notifies all of them (see the TODO in `ASSET::Attach`) and reads can
-  hit the transient FETCHING state; per-node byte copies cost memory and still
-  read under the lock; reading the cache file directly breaks the module boundary.
-  So: one shared, reference-counted entry per URL. The first ready callback for a
-  URL reads its bytes into the entry (once per URL); later callbacks just
-  reference it. A new decode agent pool (shaped like the fetch pool) decodes the
-  entry, not the node, so a node closed mid-decode just drops its reference.
-  Covers every resource kind (image, glTF, VRMA; later tiles, splats) and absorbs
-  the existing glTF URL cache (`Gltf_Render_Model_Acquire/Publish/Release`).
-- **Order.** (1) the deferral on the per-URL entry; (2) Map objects share one
-  pixel copy instead of `SetTexture` copying ~8 MB per object (check renderer
-  per-sphere uploads too); (3) lazy loading: the compositor asks for a resource
-  when its body first passes the pixel gate. Dean's asteroid-belt case
-  (thousands of visible rocks sharing a handful of resources) is the target.
-- Sneeze carries TEMPORARY `LOADDBG` timing (`Container.cpp`, `Node.cpp`,
-  `File.cpp`, `Cache.cpp`, `Asset.cpp`, `Compositor.cpp`); remove when done.
-
-### Karona scroll limit (DEFERRED by Dean)
-
-Approaching Karona
-(Alpha Centauri) the wheel stopped advancing short of the planet; after about
-15 s plus a nudge with W it zoomed in normally. Go and Simetra were fine. Likely
-the slow load: the wheel step comes from `View_Altitude`, which sees only bodies
-and bounds already streamed in. Dean: come back to it when everything else is
-done.
+- **Root cause (Dean).** Every node opens its resource file at build time just
+  because it has a URL, with no intent to use it; hundreds of moons are never big
+  enough to see. Opening a file carries the intent to use it: the caller is told
+  when it is ready, reads it, and closes it at once. After the close there is no
+  guarantee it can be read again ("use-it-or-lose-it"). A node must never hold a
+  file open. Logs also showed every cached open runs the full asset round trip
+  under the asset lock (meta save when the attach count reaches 0, meta load on
+  the next open) and that `Fetch_Complete` re-notifies every file ever attached
+  to an asset (kept for the inspector's history), growing with the square of the
+  file count. Those are a future network job (fast concurrent cached hits), not
+  part of item 6; today only one or two bodies become visible at a time.
+- **The design (Dean's).** The node only carries its resource reference. The
+  compositor, once a node's object is big enough to render (size only, not view
+  direction), asks a resource manager for it every frame. Not ready -> the manager
+  starts producing it and returns nothing, and the compositor carries on (20-30
+  frames of nothing is fine; no placeholders). The manager fetches the file once
+  through the node's own container cache (URL resolved by its fabric), converts it
+  into one in-memory representation, hands out pointers (one copy), tracks users,
+  and frees it when unused - after a retention time or when a memory cap forces
+  out the oldest unused (both tunable `#define`s). Reuse only when byte-for-byte
+  identical: request the file each time and reuse the built resource if the file
+  that comes back has the same metadata (asset index, creation time, size); never
+  share by URL alone, since the same URL can map to different cached copies by
+  container (persona, organization, namespace). Attachment points (subtype 255)
+  are not in scope and stay as they are.
+- **As built (both engines).** Names (Dean:
+  "We can always change them later"): `RESOURCE_MANAGER` (engine singleton,
+  `src/sneeze/resource/`, `ENGINE::Resource_Manager`), `RESOURCE` (one built,
+  immutable texture / model / VRMA animation / retarget, with a never-reused
+  serial), `RESOURCE_HOLD` (one user's claim). Full description in
+  `Resource.md`; the compositor side under "Resources" in `Control.md`.
+  - The node keeps only `Resource_Url` (resolved at construction; empty for
+    subtype 255 and `action:`). All node file code (`IFILE`, `Resource_Request`,
+    `Gltf_Load`, `Texture_Load`, `Vrma_*`) and the URL-keyed glTF cache are gone,
+    and nothing calls Map's `SetTexture`/`GetTexture` now.
+  - The compositor keeps holds in `COMPOSITOR_STATE::m_mapHold` (slot 0
+    resource, 1 VRMA, 2 retarget), asks each frame for what is big enough,
+    releases unasked holds after `EndFrame`, then `Frame_End` frees. Spheres and
+    rings ask for textures at flatten; other nodes are gathered as `MODEL_BUILD`
+    and `Model_Emit` gates, asks, binds (`NODE::Model_Bind`, serial compare),
+    animates and emits. Model gate `MODEL_MIN_PX` 1 with
+    `PIXEL_GATE_HYSTERESIS`; no bound -> nearest bounded ancestor *
+    `RESOURCE_GUESS_FILL` 0.5 / cbrt (its child count), none -> always asked.
+  - Loads: a `JOB_RESOURCE` pool (pool 6, 4 agents) opens through the node's
+    container cache; the ready callback reuses a resource whose (read, URL,
+    asset index, creation time, size) match without reading, else reads,
+    closes, and posts the build. Concurrent asks join a load; finished loads are
+    not joined. Retain 60 s, cap 1024 MB unused, retry a failure after 30 s
+    (`#define`s in `Resource.h`). `CONTAINER::Release` calls
+    `RESOURCE_MANAGER::Cache_Close` before the network's.
+  - Node-owned models (`NODE::Model`, `Scene::Gltf_Preview`) go through
+    `NODE::Model_Own` -> `RESOURCE_MANAGER::Own`, so they draw and animate like
+    loaded ones. VRMA retarget logic (`Gltf_Vrma_Retarget`) is unchanged; it
+    runs as a RESOURCE job (Yinch to review).
+  - Deviation from the design: no renderer keys by serial. The renderer copies
+    what it draws at `EndFrame`, and a hold is released only in a frame that did
+    not submit its resource, so a freed buffer is never still in the renderer.
+  - A sphere surface or ring whose resource turns out to be a model draws
+    nothing (a node's resource has one use).
+- **Dean's condition:** no workarounds for this bug's specific behaviour in the
+  subsystems. A first attempt (nodes open at build, a deferred decode pool, files
+  held open, pixels kept per entry) was abandoned; it is saved, unpushed, on the
+  local Gezundheit branch `wip/deferred-decode` for reference only (its control
+  plumbing was reused, renamed).
+- `SneezeTest --storage` fails 4 meta-sidecar checks (Test 10, "Meta contains
+  container/organization/createdAt/sizeBytes") with no storage change in the
+  tree; not investigated. `--gltf` fails Tests 3 and 4 because
+  `tests/data/model.glb` was deleted in "Test Reorg".
+- `include/Sneeze.h` includes `<mutex>`: Map's headers include nothing, and
+  Map's counterweight cache added a `std::mutex`, so a translation unit
+  without the PCH (`SneezeTest`, GCC/Clang builds) stopped compiling. This was
+  the build break Dave reported on 2026-12-08.

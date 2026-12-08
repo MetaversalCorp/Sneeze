@@ -14,37 +14,33 @@
 
 #include "context/viewport/Viewport.h"
 #include "Context.h"
-#include "stb/stb_image.h"
 #include "ui/Ui_Panel.h"
 
-#include <atomic>
 #include <chrono>
-#include <cstdio>
 
 using namespace SNEEZE;
 
 using CONTAINER = SNEEZE::CONTAINER;
 
-// A fetched resource is identified by its content, not its URL: a binary GLB
-// begins with the ASCII magic "glTF", and a glTF JSON document begins (after any
-// leading whitespace) with '{'. Image textures are binary and match neither, so
-// anything else is decoded as a texture.
-static bool IsGltf (const std::vector<uint8_t>& aData)
+// The node's resource, resolved against its fabric. An attachment point's
+// reference names a fabric (spawned instead), and action: references are
+// skipped for now.
+static std::string Resource_Url_Resolve (FABRIC* pFabric, RMAP::MAP::MAP_OBJECT* pMap_Object)
 {
-   bool bGltf = false;
+   std::string sUrl;
 
-   if (aData.size () >= 4  &&  aData[0] == 'g'  &&  aData[1] == 'l'  &&  aData[2] == 'T'  &&  aData[3] == 'F')
-      bGltf = true;
-   else
+   if (pMap_Object)
    {
-      size_t nFirst = 0;
-      while (nFirst < aData.size ()  &&  std::isspace (static_cast<unsigned char> (aData[nFirst])))
-         nFirst++;
+      RMAP::MAP::MAP_OBJECT_POD Pod;
 
-      bGltf = (nFirst < aData.size ()  &&  aData[nFirst] == '{');
+      pMap_Object->GetPOD (Pod);
+
+      if (Pod.Resource.sReference[0] != '\0'  &&  Pod.Type.bSubtype != 255)
+if (strncmp (Pod.Resource.sReference, "action:", 7) != 0) // TODO: REMOVE THIS TEMPORARY!!!
+         sUrl = pFabric->Resolve (Pod.Resource.sReference);
    }
 
-   return bGltf;
+   return sUrl;
 }
 
 static MAT4 Mat4_Identity ()
@@ -115,7 +111,7 @@ void SEQLOCK::EndWrite ()
 // NODE::Impl
 // ---------------------------------------------------------------------------
 
-class NODE::Impl : public IFILE
+class NODE::Impl
 {
 public:
    Impl (NODE* pNode, FABRIC* pFabric, NODE* pNode_Parent, RMAP::MAP::MAP_OBJECT* pMap_Object) :
@@ -124,15 +120,16 @@ public:
       m_pNode_Parent       (pNode_Parent),
       m_pMap_Object        (pMap_Object),
       m_pFabric_Attachment (nullptr),
-      m_pFile              (nullptr),
+      m_sUrl_Resource      (Resource_Url_Resolve (pFabric, pMap_Object)),
       m_bPrivate           (false),
-      m_pRenderModel       (nullptr),
-      m_bRenderModelReady  (false),
+      m_pModel_Own         (nullptr),
+      m_pModel             (nullptr),
+      m_pAnimation         (nullptr),
+      m_qwSerial_Model     (0),
+      m_qwSerial_Retarget  (0),
       m_dTime_Anim         (0.0),
       m_nClip_Anim         (0),
       m_bAnim_Clock        (false),
-      m_bVrma_Fetch        (false),
-      m_bAnim_Vrma         (false),
       m_pPanel             (nullptr)
    {
       if (m_pNode_Parent)
@@ -154,19 +151,14 @@ public:
          if (m_pMap_Object->m_wClass == RMAP::MAP::MAP_OBJECT_CLASS_PANEL)
             EnsurePanel ();
 
-         if (Pod.Resource.sReference[0] != '\0')
+         if (Pod.Resource.sReference[0] != '\0'  &&  Pod.Type.bSubtype == 255)
          {
-            if (Pod.Type.bSubtype == 255)
-            {
-               std::string sUrl = m_pFabric->Resolve (Pod.Resource.sReference);
+            std::string sUrl = m_pFabric->Resolve (Pod.Resource.sReference);
 
-               if (!sUrl.empty ())
-               {
-                  m_pFabric->Scene ()->Fabric_Spawn (m_pNode, sUrl);
-               }
+            if (!sUrl.empty ())
+            {
+               m_pFabric->Scene ()->Fabric_Spawn (m_pNode, sUrl);
             }
-            else
-               Resource_Request ();
          }
       }
       else bResult = false;
@@ -185,228 +177,12 @@ public:
          m_pFabric_Attachment = nullptr;
       }
 
-      Resource_Release ();
-
       if (m_pNode_Parent)
          m_pNode_Parent->Node_Remove (m_pNode);
       else m_pFabric->Node_Root (nullptr);
 
-      Gltf_Render_Model_Release (m_pRenderModel);
-      m_pRenderModel = nullptr;
+      Model_Own (nullptr);
       delete m_pPanel;
-   }
-
-// -----------------------------------------------------------------------
-// Resource management (fetch by URL, dispatch by content)
-// -----------------------------------------------------------------------
-
-   void Resource_Request ()
-   {
-      RMAP::MAP::MAP_OBJECT_POD Pod;
-
-      m_pMap_Object->GetPOD (Pod);
-      if (m_pMap_Object  && Pod.Resource.sReference[0] != '\0')
-if (strncmp (Pod.Resource.sReference, "action:", 7) != 0) // TODO: REMOVE THIS TEMPORARY!!!
-         m_pFile = m_pFabric->Container ()->Cache ()->File_Open (m_pFabric->Resolve (Pod.Resource.sReference), this);
-   }
-
-   void Resource_Release ()
-   {
-      if (m_pFile)
-      {
-         m_pFile->Close ();
-         m_pFile = nullptr;
-      }
-   }
-
-   // A fetched resource is sniffed by content: a glTF model (binary GLB or glTF
-   // JSON) becomes this node's render model; anything else is decoded as an
-   // image texture on the map object.
-   void Resource_Load (const std::vector<uint8_t>& aData, const std::string& sUrl)
-   {
-      if (IsGltf (aData))
-         Gltf_Load (aData, sUrl);
-      else Texture_Load (aData);
-   }
-
-   bool Gltf_Load (const std::vector<uint8_t>& aData, const std::string& sUrl)
-   {
-      bool bResult = false;
-      GLTF_RENDER_MODEL* pModel = nullptr;
-
-      if (Gltf_Render_Model_Acquire (sUrl, pModel))
-      {
-         Gltf_Render_Model (pModel);
-         Vrma_Request ();
-         bResult = true;
-      }
-      else
-      {
-         DEP::GLTF_MODEL model;
-         std::string     sError;
-
-         if (DEP::GLTF::Load (aData.data (), aData.size (), model, sError))
-         {
-            // Built in place -- MESH_DATA borrows into the model's own storage
-            // -- then published into the process-wide URL cache and stored on
-            // this node for the compositor.
-            pModel = new GLTF_RENDER_MODEL ();
-
-            if (Gltf_Render_Model_Build (std::move (model), Mat4_Identity (), *pModel))
-            {
-               Gltf_Render_Model_Publish (pModel, sUrl, pModel);
-               Gltf_Render_Model (pModel);
-
-               if (m_pFabric  &&  m_pFabric->Scene ()  &&  m_pFabric->Scene ()->Engine ())
-               {
-                  uint32_t nVertex = 0;
-                  for (const MESH_DATA& mesh : pModel->aMesh)
-                     nVertex += mesh.uCount_Vertex;
-                  m_pFabric->Scene ()->Engine ()->Log (IENGINE::kLOGLEVEL_Info, "GLTF",
-                     "loaded " + std::to_string (pModel->aMesh.size ()) + " draws, "
-                     + std::to_string (nVertex) + " vertices (" + std::to_string (aData.size ()) + " bytes) " + sUrl);
-               }
-
-               Vrma_Request ();
-               bResult = true;
-            }
-            else
-            {
-               delete pModel;
-               if (m_pFabric  &&  m_pFabric->Scene ()  &&  m_pFabric->Scene ()->Engine ())
-                  m_pFabric->Scene ()->Engine ()->Log (IENGINE::kLOGLEVEL_Error, "GLTF",
-                     "glTF produced no drawable primitives (" + std::to_string (aData.size ()) + " bytes) " + sUrl);
-            }
-         }
-         else if (m_pFabric  &&  m_pFabric->Scene ()  &&  m_pFabric->Scene ()->Engine ())
-         {
-            m_pFabric->Scene ()->Engine ()->Log (IENGINE::kLOGLEVEL_Error, "GLTF",
-               "glTF load failed (" + std::to_string (aData.size ()) + " bytes): " + sError + " " + sUrl);
-         }
-      }
-
-      return bResult;
-   }
-
-   void Texture_Load (const std::vector<uint8_t>& aData)
-   {
-      int nW = 0, nH = 0, nChannels = 0;
-      unsigned char* pPixels = stbi_load_from_memory (aData.data (), static_cast<int> (aData.size ()), &nW, &nH, &nChannels, 4);
-
-      if (pPixels)
-      {
-         m_pMap_Object->SetTexture (pPixels, nW, nH);
-
-         stbi_image_free (pPixels);
-      }
-   }
-
-   void Vrma_Request ()
-   {
-      const std::string& sVrma = Resource_Supplementary ("vrma");
-      if (!sVrma.empty ()  &&  m_pFabric  &&  m_pFabric->Container ()  &&  m_pFabric->Container ()->Cache ())
-      {
-         m_bVrma_Fetch = true;
-         m_pFile = m_pFabric->Container ()->Cache ()->File_Open (m_pFabric->Resolve (sVrma), this);
-         if (!m_pFile)
-            m_bVrma_Fetch = false;
-      }
-   }
-
-   void Vrma_Load (const std::vector<uint8_t>& aData, const std::string& sUrl)
-   {
-      const GLTF_RENDER_MODEL* pModel = Gltf_Render_Model ();
-      if (pModel)
-      {
-         DEP::GLTF_MODEL modelVrma;
-         std::string     sError;
-
-         if (DEP::GLTF::Load (aData.data (), aData.size (), modelVrma, sError))
-         {
-            DEP::GLTF_ANIMATION anim;
-            if (Gltf_Vrma_Retarget (modelVrma, pModel->model, anim))
-            {
-               m_Anim_Vrma = std::move (anim);
-               m_dTime_Anim  = 0.0;
-               m_bAnim_Clock = false;
-               m_bAnim_Vrma.store (true, std::memory_order_release);
-               if (m_pFabric  &&  m_pFabric->Scene ()  &&  m_pFabric->Scene ()->Engine ())
-                  m_pFabric->Scene ()->Engine ()->Log (IENGINE::kLOGLEVEL_Info, "GLTF",
-                     "VRMA retargeted " + std::to_string (m_Anim_Vrma.aChannel.size ()) + " channels (" + std::to_string (aData.size ()) + " bytes) " + sUrl);
-            }
-            else if (m_pFabric  &&  m_pFabric->Scene ()  &&  m_pFabric->Scene ()->Engine ())
-               m_pFabric->Scene ()->Engine ()->Log (IENGINE::kLOGLEVEL_Error, "GLTF",
-                  "VRMA retarget produced no humanoid channels " + sUrl);
-         }
-         else if (m_pFabric  &&  m_pFabric->Scene ()  &&  m_pFabric->Scene ()->Engine ())
-            m_pFabric->Scene ()->Engine ()->Log (IENGINE::kLOGLEVEL_Error, "GLTF",
-               "VRMA load failed (" + std::to_string (aData.size ()) + " bytes): " + sError + " " + sUrl);
-      }
-   }
-
-   void OnFileReady (FILE* pFile) override
-   {
-      std::vector<uint8_t> aData;
-      std::string          sUrl;
-      const bool           bVrma = m_bVrma_Fetch;
-
-      // Load the resource BEFORE relinquishing the file handle. m_pFile is the
-      // barrier a concurrent teardown uses to synchronize -- while it is
-      // non-null and the fetch-completion lock is held, ~Impl blocks in
-      // Resource_Release (FILE::Close) until this callback returns. Nulling it
-      // before the load would let the node be freed out from under
-      // Resource_Load / Vrma_Load (use-after-free).
-      if (m_pMap_Object)
-      {
-         auto tpDbg_0 = std::chrono::steady_clock::now ();   // TEMPORARY LOADDBG
-
-         pFile->ReadData (aData);
-         sUrl = pFile->Url ();
-
-         auto tpDbg_1 = std::chrono::steady_clock::now ();   // TEMPORARY LOADDBG
-
-         if (!aData.empty ())
-         {
-            if (bVrma)
-               Vrma_Load (aData, sUrl);
-            else
-               Resource_Load (aData, sUrl);
-         }
-
-         // TEMPORARY LOADDBG -- read and decode time of one resource.
-         {
-            static std::atomic<int> s_nDbg_Ready { 0 };
-            auto   tpDbg_2 = std::chrono::steady_clock::now ();
-            double dRead   = std::chrono::duration<double, std::milli> (tpDbg_1 - tpDbg_0).count ();
-            double dLoad   = std::chrono::duration<double, std::milli> (tpDbg_2 - tpDbg_1).count ();
-
-            if (s_nDbg_Ready.fetch_add (1) < 30  &&  m_pFabric  &&  m_pFabric->Scene ()  &&  m_pFabric->Scene ()->Engine ())
-            {
-               char szDbg[400];
-               std::snprintf (szDbg, sizeof (szDbg), "file ready: read %.1f ms, decode %.1f ms, %zu bytes, %s", dRead, dLoad, aData.size (), sUrl.c_str ());
-               m_pFabric->Scene ()->Engine ()->Log (IENGINE::kLOGLEVEL_Info, "LOADDBG", std::string (szDbg));
-            }
-         }
-      }
-
-      // Loading a model may have started its VRMA fetch (Vrma_Request), which
-      // replaced m_pFile and set m_bVrma_Fetch; those belong to that fetch.
-      pFile->Close ();
-      if (m_pFile == pFile)
-      {
-         m_pFile = nullptr;
-         m_bVrma_Fetch = false;
-      }
-   }
-
-   void OnFileFailed (FILE* pFile) override
-   {
-      const bool bVrma = m_bVrma_Fetch;
-      pFile->Close ();
-      m_pFile = nullptr;
-      m_bVrma_Fetch = false;
-      if (bVrma  &&  m_pFabric  &&  m_pFabric->Scene ()  &&  m_pFabric->Scene ()->Engine ())
-         m_pFabric->Scene ()->Engine ()->Log (IENGINE::kLOGLEVEL_Error, "GLTF", "VRMA fetch failed");
    }
 
 // -----------------------------------------------------------------------
@@ -467,41 +243,51 @@ if (strncmp (Pod.Resource.sReference, "action:", 7) != 0) // TODO: REMOVE THIS T
       }
    }
 
-   // glTF/GLB model: built on the network thread, published via
-   // m_bRenderModelReady, and read on the compositor thread. Cached models are
-   // refcounted by URL (Acquire/Release); the pointer is immutable once
-   // published, so the acquire/release pair alone makes it safe to read
-   // without a lock.
-   const GLTF_RENDER_MODEL* Gltf_Render_Model () const
+   // Compositor thread. Bindings are compared by serial, which is never
+   // reused, so a model freed while the node was not drawn can never be
+   // mistaken for the one that replaced it; the pointers are only read after
+   // a bind in the same frame.
+   bool Model_Bind (const RESOURCE* pModel, const RESOURCE* pRetarget)
    {
-      const GLTF_RENDER_MODEL* pResult = nullptr;
+      uint64_t qwSerial_Model    = pModel    ? pModel->qwSerial    : 0;
+      uint64_t qwSerial_Retarget = pRetarget ? pRetarget->qwSerial : 0;
+      bool     bChanged          = (qwSerial_Model != m_qwSerial_Model);
 
-      if (m_bRenderModelReady.load (std::memory_order_acquire))
-         pResult = m_pRenderModel;
+      m_pModel     = pModel    ? pModel->pModel        : nullptr;
+      m_pAnimation = pRetarget ? pRetarget->pAnimation : nullptr;
 
-      return pResult;
-   }
-
-   void Gltf_Render_Model (GLTF_RENDER_MODEL* pModel)
-   {
-      if (m_pRenderModel != pModel)
+      if (bChanged)
       {
-         Gltf_Render_Model_Release (m_pRenderModel);
-         m_pRenderModel = pModel;
+         m_qwSerial_Model = qwSerial_Model;
          m_aBonePalette.clear ();
          m_aNode_Pose.clear ();
          m_aMeshWorld.clear ();
-         if (pModel)
-            m_aBonePalette = pModel->aBonePalette;
-         m_dTime_Anim  = 0.0;
+         if (m_pModel)
+            m_aBonePalette = m_pModel->aBonePalette;
          m_nClip_Anim  = 0;
-         m_bAnim_Clock = false;
-         m_Anim_Vrma   = DEP::GLTF_ANIMATION ();
-         m_bAnim_Vrma.store (false, std::memory_order_release);
-         m_bRenderModelReady.store (pModel != nullptr, std::memory_order_release);
-         if (pModel  &&  m_pFabric  &&  m_pFabric->Scene ()  &&  m_pFabric->Scene ()->Context ()  &&  m_pFabric->Scene ()->Context ()->Viewport ())
-            m_pFabric->Scene ()->Context ()->Viewport ()->Mesh_Notify ();
       }
+
+      if (bChanged  ||  qwSerial_Retarget != m_qwSerial_Retarget)
+      {
+         m_qwSerial_Retarget = qwSerial_Retarget;
+         m_dTime_Anim  = 0.0;
+         m_bAnim_Clock = false;
+      }
+
+      return bChanged;
+   }
+
+   const RESOURCE* Model_Own () const
+   {
+      return m_pModel_Own.load (std::memory_order_acquire);
+   }
+
+   void Model_Own (GLTF_RENDER_MODEL* pModel)
+   {
+      RESOURCE_MANAGER* pResource_Manager = m_pFabric->Scene ()->Engine ()->Resource_Manager ();
+      const RESOURCE*   pModel_Own        = pModel ? pResource_Manager->Own (pModel) : nullptr;
+
+      pResource_Manager->Own_Release (m_pModel_Own.exchange (pModel_Own, std::memory_order_acq_rel));
    }
 
    const std::string& Resource_Supplementary (const std::string& sKey) const
@@ -572,13 +358,13 @@ if (strncmp (Pod.Resource.sReference, "action:", 7) != 0) // TODO: REMOVE THIS T
 
    void Animation_Tick ()
    {
-      const GLTF_RENDER_MODEL* pModel = Gltf_Render_Model ();
+      const GLTF_RENDER_MODEL* pModel = m_pModel;
       if (pModel)
       {
          const DEP::GLTF_MODEL& model = pModel->model;
          const DEP::GLTF_ANIMATION* pAnim = nullptr;
-         if (m_bAnim_Vrma.load (std::memory_order_acquire))
-            pAnim = &m_Anim_Vrma;
+         if (m_pAnimation)
+            pAnim = m_pAnimation;
          else if (m_nClip_Anim < model.aAnimation.size ())
             pAnim = &model.aAnimation[m_nClip_Anim];
 
@@ -700,7 +486,7 @@ public:
    NODE*                               m_pNode_Parent;
    RMAP::MAP::MAP_OBJECT*              m_pMap_Object;
    FABRIC*                             m_pFabric_Attachment;
-   FILE*                               m_pFile;
+   const std::string                   m_sUrl_Resource;
    SEQLOCK                             m_Seqlock;
 
    bool                                m_bPrivate;
@@ -708,8 +494,11 @@ public:
    std::vector<NODE*>                  m_apNode;
    mutable std::mutex                  m_mutex_pNode;
 
-   GLTF_RENDER_MODEL*                  m_pRenderModel;
-   std::atomic<bool>                   m_bRenderModelReady;
+   std::atomic<const RESOURCE*>        m_pModel_Own;
+   const GLTF_RENDER_MODEL*            m_pModel;                 // bound by the compositor (Model_Bind)
+   const DEP::GLTF_ANIMATION*          m_pAnimation;
+   uint64_t                            m_qwSerial_Model;
+   uint64_t                            m_qwSerial_Retarget;
    std::vector<std::vector<float>>     m_aBonePalette;
    std::vector<DEP::GLTF_NODE>         m_aNode_Pose;
    std::vector<MAT4F>                  m_aMeshWorld;
@@ -718,9 +507,6 @@ public:
    uint32_t                            m_nClip_Anim;
    std::chrono::steady_clock::time_point m_tpAnim;
    bool                                m_bAnim_Clock;
-   bool                                m_bVrma_Fetch;
-   DEP::GLTF_ANIMATION                 m_Anim_Vrma;
-   std::atomic<bool>                   m_bAnim_Vrma;
 
    DEP::UI_PANEL*                      m_pPanel;
 };
@@ -863,8 +649,10 @@ void        NODE::Fabric_Remove     (FABRIC* pFabric_Child)
 void        NODE::Node_Add          (NODE* pNode_Child)         {        m_pImpl->Node_Add    (pNode_Child); }
 void        NODE::Node_Remove       (NODE* pNode_Child)         {        m_pImpl->Node_Remove (pNode_Child); }
 
-const GLTF_RENDER_MODEL* NODE::Gltf_Render_Model () const                     { return m_pImpl->Gltf_Render_Model (); }
-void                     NODE::Gltf_Render_Model (GLTF_RENDER_MODEL* pModel)  { m_pImpl->Gltf_Render_Model (pModel);  }
+const std::string& NODE::Resource_Url () const                                          { return m_pImpl->m_sUrl_Resource; }
+bool               NODE::Model_Bind   (const RESOURCE* pModel, const RESOURCE* pRetarget) { return m_pImpl->Model_Bind (pModel, pRetarget); }
+const RESOURCE*    NODE::Model_Own    () const                                          { return m_pImpl->Model_Own (); }
+void               NODE::Model_Own    (GLTF_RENDER_MODEL* pModel)                       {        m_pImpl->Model_Own (pModel); }
 
 const std::string& NODE::Resource_Supplementary (const std::string& sKey) const
 {
@@ -902,12 +690,25 @@ bool NODE::Model (const uint8_t* pData, size_t nSize)
 
    if (pData != nullptr  &&  nSize > 0)
    {
-      // Every load needs its own cache key; stores on different threads can
-      // call this at once.
-      static std::atomic<uint32_t> s_nModel (0);
-      std::vector<uint8_t> aData (pData, pData + nSize);
+      DEP::GLTF_MODEL model;
+      std::string     sError;
 
-      bResult = m_pImpl->Gltf_Load (aData, "memory:model/" + std::to_string (++s_nModel));
+      if (DEP::GLTF::Load (pData, nSize, model, sError))
+      {
+         GLTF_RENDER_MODEL* pModel = new GLTF_RENDER_MODEL ();
+
+         if (Gltf_Render_Model_Build (std::move (model), Mat4_Identity (), *pModel))
+         {
+            m_pImpl->Model_Own (pModel);
+            bResult = true;
+         }
+         else
+         {
+            delete pModel;
+            m_pImpl->m_pFabric->Scene ()->Engine ()->Log (IENGINE::kLOGLEVEL_Error, "GLTF", "glTF produced no drawable primitives (" + std::to_string (nSize) + " bytes)");
+         }
+      }
+      else m_pImpl->m_pFabric->Scene ()->Engine ()->Log (IENGINE::kLOGLEVEL_Error, "GLTF", "glTF load failed (" + std::to_string (nSize) + " bytes): " + sError);
    }
 
    return bResult;

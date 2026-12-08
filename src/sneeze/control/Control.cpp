@@ -26,6 +26,7 @@ enum ePOOL
    kPOOL_TIMER      = 3,
    kPOOL_NETWORK    = 4,
    kPOOL_C          = 5,
+   kPOOL_RESOURCE   = 6,
 };
 
 struct AGENT_INIT
@@ -44,6 +45,7 @@ static const std::vector<AGENT_INIT> aAgent_Init =
    { 1000,  4, [] (SNEEZE::CONTROL* pControl)->SNEEZE::POOL* { return new SNEEZE::POOL                           (pControl); }, [] (SNEEZE::POOL* pPool, int nAgentIz)->SNEEZE::AGENT* { return new SNEEZE::AGENT::TIMER      (pPool, nAgentIz); } },
    { 1000,  4, [] (SNEEZE::CONTROL* pControl)->SNEEZE::POOL* { return new SNEEZE::POOL                           (pControl); }, [] (SNEEZE::POOL* pPool, int nAgentIz)->SNEEZE::AGENT* { return new SNEEZE::AGENT::NETWORK    (pPool, nAgentIz); } },
    {   30,  1, [] (SNEEZE::CONTROL* pControl)->SNEEZE::POOL* { return new SNEEZE::POOL                           (pControl); }, [] (SNEEZE::POOL* pPool, int nAgentIz)->SNEEZE::AGENT* { return new SNEEZE::AGENT::C          (pPool, nAgentIz); } },
+   {    0,  4, [] (SNEEZE::CONTROL* pControl)->SNEEZE::POOL* { return new SNEEZE::POOL_QUEUE<SNEEZE::JOB_RESOURCE*> (pControl); }, [] (SNEEZE::POOL* pPool, int nAgentIz)->SNEEZE::AGENT* { return new SNEEZE::AGENT::RESOURCE   (pPool, nAgentIz); } },
 };
 
 /***********************************************************************************************************************************
@@ -96,6 +98,11 @@ SNEEZE::POOL_QUEUE<SNEEZE::JOB_FETCH*>& SNEEZE::CONTROL::Pool_Fetch ()
    return static_cast<POOL_QUEUE<JOB_FETCH*>&> (*m_apPool[kPOOL_FETCH]);
 }
 
+SNEEZE::POOL_QUEUE<SNEEZE::JOB_RESOURCE*>& SNEEZE::CONTROL::Pool_Resource ()
+{
+   return static_cast<POOL_QUEUE<JOB_RESOURCE*>&> (*m_apPool[kPOOL_RESOURCE]);
+}
+
 void SNEEZE::CONTROL::Queue_Post_Compositor (JOB_COMPOSITOR* pJob_Compositor)
 {
    Pool_Compositor ().Post (pJob_Compositor);
@@ -109,6 +116,11 @@ void SNEEZE::CONTROL::Queue_Post_Scrub (JOB_SCRUB* pJob_Scrub)
 void SNEEZE::CONTROL::Queue_Post_Fetch (JOB_FETCH* pJob_Fetch)
 {
    Pool_Fetch ().Post (pJob_Fetch);
+}
+
+void SNEEZE::CONTROL::Queue_Post_Resource (JOB_RESOURCE* pJob_Resource)
+{
+   Pool_Resource ().Post (pJob_Resource);
 }
 
 // ---------------------------------------------------------------------------

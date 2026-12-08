@@ -41,31 +41,46 @@ namespace SNEEZE
       class VIEW
       {
       public:
-         // Free-fly camera state, all relative to Root (the body the eye rides
-         // with -- inside a body's bounding sphere, the smallest body the eye is
-         // inside of; otherwise the star, planet or moon that looks largest from
+         // Free-fly camera state, all relative to Root (the node the eye rides
+         // with -- inside a body's bound, the node that says which way is up
+         // there; otherwise the star, planet or moon that looks largest from
          // the eye):
-         //   m_vPosition  the eye offset from Root's centre, in WORLD axes
+         //   m_vPosition  the eye offset from Root's origin, in WORLD axes
          //                (metres). The compositor re-roots as the eye moves,
          //                so the eye travels with its body while it orbits.
-         //   m_dTheta     yaw (azimuth about world +Z); m_dPhi pitch. Up is
-         //                world +Z (or the surface normal near a terrestrial
-         //                root), so the view has no roll and the horizon never
-         //                tips. The look direction derives from these; the eye
-         //                never derives from a pivot + distance.
-         float m_dTheta    = 0.3f;
-         float m_dPhi      = 0.4f;
+         //   m_adFrame    the up frame, in WORLD axes: unit columns X, Y and Z
+         //                (Z is up), three doubles each. The compositor sets it
+         //                from the node that says which way is up (see "Which
+         //                way is up" in Viewport.md). Identity until then.
+         //   m_dTheta     yaw (azimuth about the frame's +Z); m_dPhi pitch from
+         //                its XY plane. The view has no roll, so the horizon
+         //                never tips. The look direction derives from these; the
+         //                eye never derives from a pivot + distance.
+         float  m_dTheta     = 0.3f;
+         float  m_dPhi       = 0.4f;
          RMAP::MAP::MAP_OBJECT::VEC3  m_vPosition = { 0.0, 0.0, 0.0 };
+         double m_adFrame[9] = { 1.0, 0.0, 0.0,  0.0, 1.0, 0.0,  0.0, 0.0, 1.0, };
 
-         // Root: the compositor's identity key for the root body's surface (0 =
-         // none; m_vPosition is then relative to m_vRoot as it last stood), and
-         // the root's centre in world metres as of the last frame. The eye in
+         // Set when the eye has crossed into a region whose up differs: the
+         // wheel and keys do nothing until the user accepts the new up
+         // (VIEWPORT::Reorient). Looking around still works.
+         bool m_bHalted = false;
+
+         // Root: the compositor's identity key for the root node (0 = none;
+         // m_vPosition is then relative to m_vRoot as it last stood), and the
+         // root's origin in world metres as of the last frame. The eye in
          // world metres is m_vRoot + m_vPosition.
          uint64_t                     m_qwRoot = 0;
          RMAP::MAP::MAP_OBJECT::VEC3  m_vRoot  = { 0.0, 0.0, 0.0 };
 
-         // The distance (metres) from the eye to Root's centre. The surface floor
-         // measures from it. -1 = not yet measured.
+         // The centre of Root's body as an offset from Root's origin (WORLD
+         // axes, metres): the body Root is or belongs to (a terrestrial
+         // object's or a surface's). The surface floor and the speed measure
+         // from it. Zero when Root is a body or belongs to none.
+         RMAP::MAP::MAP_OBJECT::VEC3 m_vRootBody = { 0.0, 0.0, 0.0 };
+
+         // The distance (real metres) from the eye to the centre of Root's
+         // body (see m_vRootBody). -1 = not yet measured.
          double m_dRootDistance = -1.0;
 
          // Navigation speed governor: the eye's height (metres) above the
@@ -79,26 +94,20 @@ namespace SNEEZE
          double m_dAltitude = -1.0;
 
          // The root body's ATMOSPHERE radius (metres) -- its bounding sphere.
-         // Gates the planetary up-alignment. 0 = no root body.
-         // Both radii are measured from the root's origin. A star, planet or
-         // moon's origin is its centre, but a terrestrial object's origin can
-         // sit below its surface (more than 100 km in some cases), so a future
-         // terrestrial root must not treat its origin as the centre.
+         // Read by the movement diagnostic. 0 = no root body.
+         // Both radii are measured from the body's centre (m_vRootBody), which
+         // is not Root's origin when Root is a terrestrial object (whose origin
+         // can sit more than 100 km below the surface) or another body's node.
          double m_dRootRadius = 0.0;
 
          // The root body's SURFACE radius (metres) -- its drawn sphere. The
          // travel speed eases to a crawl here and the hard floor stops the eye
-         // here. 0 = no root body.
+         // here. 0 = no root body, or one not drawn as a sphere.
          double m_dRootSurfaceRadius = 0.0;
 
-         // True when Root is a terrestrial body (PLANET or MOON). Gates the
-         // planetary up-alignment.
-         bool m_bRootTerrestrial = false;
-
-         // Final look basis in WORLD axes, recomputed every Update. Normally
-         // straight from yaw/pitch (up = world +Z); near a terrestrial root it is
-         // re-based onto the surface-normal frame. The compositor builds the camera
-         // from THESE (not from yaw/pitch) so the view and WASD share one frame.
+         // Final look basis in WORLD axes, recomputed every Update from yaw,
+         // pitch and the up frame. The compositor builds the camera from THESE
+         // (not from yaw/pitch) so the view and WASD share one frame.
          RMAP::MAP::MAP_OBJECT::VEC3 m_vLookForward = { 0.0, 0.0, -1.0 };
          RMAP::MAP::MAP_OBJECT::VEC3 m_vLookUp      = { 0.0, 0.0,  1.0 };
 
@@ -118,6 +127,16 @@ namespace SNEEZE
          void Update (int nDX, int nDY, float dScrollY, bool bMouseLeft, bool bMouseRight,
                       bool bKeyA, bool bKeyS, bool bKeyD, bool bKeyW,
                       bool bKeySpace, bool bKeyCtrl, float dMoveScale, float dDeltaSeconds);
+
+         // Sets the up frame (see m_adFrame). bKeepLook keeps the look pointing
+         // where it was in the world; otherwise the look turns by the shortest
+         // arc that carries the old up onto the new, as a body standing on the
+         // ground tilts with it. Either way yaw and pitch are re-derived in the
+         // new frame, pitch held short of the poles.
+         void Frame (const double adFrame[9], bool bKeepLook);
+
+         // The look direction in WORLD axes, from yaw, pitch and the up frame.
+         RMAP::MAP::MAP_OBJECT::VEC3 Forward () const;
       };
 
       // --- Camera absolute world pose ---
@@ -329,6 +348,13 @@ namespace SNEEZE
       // Time_Format writes whole seconds.
       static bool        Time_Parse  (const std::string& sTime, int64_t& ttTime);
       static std::string Time_Format (int64_t ttTime);
+
+      // The user accepts the new up after crossing a boundary (see
+      // IVIEWPORT::OnReorient). The compositor applies it on its next frame
+      // and movement resumes; a call while nothing is waiting does nothing.
+      // Any thread.
+      void   Reorient             ();
+      bool   Reorient_Consume     ();
 
       // Primary-fabric gate. The compositor makes no attempt to place or frame
       // the camera until the primary fabric has been resolved -- i.e. its

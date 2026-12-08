@@ -12,9 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include <atomic>
-#include <chrono>
-#include <cstdio>
 #include <openssl/sha.h>
 #include "Network.h"
 
@@ -74,44 +71,17 @@ public:
    {
       bool bClear = false;
 
-      // TEMPORARY LOADDBG -- stage timing for a slow open.
-      auto tpDbg_0 = std::chrono::steady_clock::now ();
-      auto tpDbg_1 = tpDbg_0;
-      auto tpDbg_2 = tpDbg_0;
-      auto tpDbg_3 = tpDbg_0;
-
       {
          std::lock_guard<std::recursive_mutex> guard (m_mxFile);
 
          if ((m_pAsset = m_pICache_Impl->Asset_Open (m_pFile)) != nullptr)
          {
-            tpDbg_1 = std::chrono::steady_clock::now ();
-
             m_pListener = pListener;
 
             if (m_pListener)
                Attach (true);
 
-            tpDbg_2 = std::chrono::steady_clock::now ();
-
             bClear = !m_pICache_Impl->Host ()->OnNetworkFileCreated (m_pFile);
-
-            tpDbg_3 = std::chrono::steady_clock::now ();
-         }
-      }
-
-      // TEMPORARY LOADDBG
-      {
-         static std::atomic<int> s_nDbg_Slow { 0 };
-         double dOpen    = std::chrono::duration<double, std::milli> (tpDbg_1 - tpDbg_0).count ();
-         double dAttach  = std::chrono::duration<double, std::milli> (tpDbg_2 - tpDbg_1).count ();
-         double dCreated = std::chrono::duration<double, std::milli> (tpDbg_3 - tpDbg_2).count ();
-
-         if (dOpen + dAttach + dCreated > 5.0  &&  s_nDbg_Slow.fetch_add (1) < 20  &&  m_pICache_Impl->Container ())
-         {
-            char szDbg[200];
-            std::snprintf (szDbg, sizeof (szDbg), "slow file open: asset open %.1f ms, attach %.1f ms, host file-created callback %.1f ms", dOpen, dAttach, dCreated);
-            m_pICache_Impl->Container ()->Context ()->Engine ()->Log (IENGINE::kLOGLEVEL_Info, "LOADDBG", std::string (szDbg));
          }
       }
 

@@ -649,8 +649,6 @@ public:
       {
          std::lock_guard<std::recursive_mutex> guard (m_mxAsset);
 
-         bool bDbg_Notify = (bState != kASSET_STATE_FETCHING); // TEMPORARY LOADDBG
-
          if (bState == kASSET_STATE_FETCHING)
          {
             m_dFetchEndTime   = m_pINetwork_Impl->SecondsSinceEpoch ();
@@ -673,10 +671,6 @@ public:
 
          m_bState = bState;
 
-         // TEMPORARY LOADDBG -- how many files a completion notifies, and how long that takes.
-         auto   tpDbg_0     = std::chrono::steady_clock::now ();
-         size_t nDbg_File   = m_apFile.size ();
-
          for (auto* pFile : m_apFile)
          {
             pFile->Guard (true); // the guard defers closure and deletion of a file in the middle of processing a fetch completion
@@ -694,19 +688,6 @@ public:
 
             if (!pFile->Guard (false))
                apDelete.push_back (pFile);
-         }
-
-         // TEMPORARY LOADDBG
-         {
-            static std::atomic<int> s_nDbg_Slow { 0 };
-            double dNotify = std::chrono::duration<double, std::milli> (std::chrono::steady_clock::now () - tpDbg_0).count ();
-
-            if (dNotify > 20.0  &&  s_nDbg_Slow.fetch_add (1) < 40)
-            {
-               char szDbg[300];
-               std::snprintf (szDbg, sizeof (szDbg), "completion (%s, http %ld) notified %zu file(s) in %.1f ms: %s", bDbg_Notify ? "notify-only" : "fetch", Fetch_Result.nHttpStatus, nDbg_File, dNotify, m_sUrl.c_str ());
-               m_pINetwork_Impl->Log (IENGINE::kLOGLEVEL_Info, "LOADDBG", std::string (szDbg));
-            }
          }
 
          m_pAsset_Fetch = nullptr;

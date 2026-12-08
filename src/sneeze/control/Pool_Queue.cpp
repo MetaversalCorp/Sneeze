@@ -17,7 +17,7 @@
 namespace SNEEZE
 {
    // =========================================================================
-   // POOL_QUEUE (explicit instantiation: JOB_FETCH*, JOB_SCRUB* only)
+   // POOL_QUEUE (explicit instantiation: JOB_FETCH*, JOB_SCRUB*, JOB_RESOURCE* only)
    // =========================================================================
 
    template <typename JOB_PTR>
@@ -56,4 +56,5 @@ namespace SNEEZE
 
    template class POOL_QUEUE<JOB_SCRUB*>;
    template class POOL_QUEUE<JOB_FETCH*>;
+   template class POOL_QUEUE<JOB_RESOURCE*>;
 }

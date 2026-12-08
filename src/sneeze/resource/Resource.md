@@ -1,0 +1,107 @@
+# Resource - Resource Manager (RESOURCE_MANAGER, RESOURCE, RESOURCE_HOLD)
+
+The resource manager turns the files nodes refer to (`Resource.sReference`,
+and a `"vrma"` supplementary) into in-memory resources the compositor draws: a
+decoded texture, a glTF/GLB render model, a parsed VRMA animation, or a VRMA
+animation retargeted onto one model. It is an engine singleton
+(`ENGINE::Resource_Manager ()`), shared by every context.
+
+Nothing else opens resource files. A node only carries its resolved URL
+(`NODE::Resource_Url`); the compositor decides, each frame, which nodes are big
+enough to draw and asks the manager for theirs (see "Resources" in
+`src/sneeze/control/Control.md`).
+
+## Asking
+
+```cpp
+RESOURCE_HOLD&  Hold      = rState.m_mapHold[Node_Key (pNode, 0)];
+const RESOURCE* pResource = pResource_Manager->Want (Hold, pCache, sUrl, kRESOURCE_READ_CONTENT);
+```
+
+- `Want (Hold, pCache, sUrl, eRead)` is called every frame the resource is
+  wanted. It returns null until the resource is built, then the resource. The
+  caller carries on either way; nothing stands in for a resource that is not
+  ready. `pCache` is the asking node's container cache, so the file resolves
+  under that container's identity (persona, organization, namespace).
+- `eRead` says how the file is read: `kRESOURCE_READ_CONTENT` decides by
+  content (glTF/GLB/VRM bytes become a `kRESOURCE_KIND_MODEL`, anything else
+  is decoded by stb_image into a `kRESOURCE_KIND_TEXTURE`, RGBA8);
+  `kRESOURCE_READ_ANIMATION` parses a VRMA file (`kRESOURCE_KIND_ANIMATION`).
+- `Want_Retarget (Hold, pModel, pAnimation)` returns the animation retargeted
+  onto the model (`Gltf_Vrma_Retarget`, `kRESOURCE_KIND_RETARGET`), built once
+  per (model, animation) pair, null until built or when the retarget fails.
+- `Release (Hold)` gives the hold up. The compositor releases each hold the
+  first frame it does not ask for it (after `EndFrame`), and all of them on
+  `VIEWPORT::Deactivate`.
+- `Frame_End ()` frees what has gone unused long enough. Resources are freed
+  only here (compositor thread, between frames) and at shutdown, so a frame
+  that drew a resource is never left holding freed memory.
+
+A `RESOURCE_HOLD` is one user's claim: the load it waits on, then the resource
+(one reference). A `RESOURCE` is immutable once built and read through a const
+pointer, valid while the hold has it. `qwSerial` is engine-wide and never
+reused; `NODE::Model_Bind` compares serials, so a model freed while its node
+was not drawn is never mistaken for one built later at the same address.
+
+## Loading
+
+The first ask creates a load and posts a `JOB_RESOURCE` to the RESOURCE agent
+pool (pool 6, 4 agents):
+
+1. **Open.** The agent opens the file through the cache (`CACHE::File_Open`).
+2. **Read.** In the file's ready callback the manager reads its metadata. If a
+   resource built from an identical file exists (same read, URL, asset index,
+   creation time and size), the load takes that resource and the file is not
+   read. Otherwise it reads the bytes. Either way the file is closed at once;
+   the manager never keeps a file open past its callback.
+3. **Build.** The bytes are parsed and built on a RESOURCE agent, off the
+   compositor and off the network threads. glTF models are built with
+   `Gltf_Render_Model_Build`; build failures are logged (`GLTF`, `RESOURCE`).
+
+Asks for the same cache, URL and read that arrive while a load is in progress
+join it. A finished load is no longer joined: a later ask opens the file again
+and reuses the resource if the file matches, so a changed file (a refetch after
+a reset, a different cached copy) builds a new resource. Resources are never
+shared by URL alone.
+
+A failed load is tried again after `RESOURCE_RETRY_SEC` (30). A load whose
+cache closed is tried again at once, through whatever cache is asked for next.
+
+## Keeping and freeing
+
+A resource no hold has is kept for reuse for `RESOURCE_RETAIN_SEC` (60). When
+the unused resources' estimated memory passes `RESOURCE_MEMORY_MAX_MB` (1024),
+the longest-unused are freed early. All three are `#define`s in `Resource.h`.
+
+## Models a node holds itself
+
+`Own (pModel)` wraps a model built outside the manager (an in-memory glTF
+handed to `NODE::Model`, or a preview) as a resource with one reference;
+`Own_Release` gives it up and it is freed at the next `Frame_End`. The node
+keeps it as `NODE::Model_Own` and the compositor draws and animates it the same
+way as a loaded model.
+
+## Closing a cache
+
+`CONTAINER` calls `Cache_Close (pCache)` before its cache closes. It cancels
+the loads using that cache, closes the files they still have open, and waits
+until no thread is using one of their files. Like the container's own
+completion wait, it must not run on a thread whose fetch completion holds the
+lock of an asset one of these loads is opening.
+
+## Threading
+
+`Want`, `Want_Retarget`, `Release` and `Frame_End` belong to the compositor
+thread. `Own`, `Own_Release` and `Cache_Close` may be called from any thread.
+The manager's lock is a leaf: it is never held while calling into the network
+(`File_Open`, `ReadData`, `Close`) or the engine log. At shutdown the engine
+deletes the manager first (CONTROL is still running); it closes the files it
+has open and waits for its jobs, which see the shutdown and do nothing.
+
+## Files
+
+| File | Contents |
+|------|----------|
+| `Resource.h` | RESOURCE, RESOURCE_HOLD, RESOURCE_MANAGER, the tuning `#define`s |
+| `Resource.cpp` | RESOURCE_MANAGER::Impl, RESOURCE_LOAD (the file listener), the open/build/retarget jobs |
+| `../control/AgentResource.cpp` | AGENT::RESOURCE, which runs the jobs |

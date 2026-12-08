@@ -171,8 +171,7 @@ WASM_NETWORK::WASM_NETWORK (ENGINE* pEngine) :
    m_pEngine          (pEngine),
    m_twRequest_Next   (1),
    m_twSocket_Next    (1),
-   m_twSocketIO_Next  (1),
-   m_nInFlight        (0)
+   m_twSocketIO_Next  (1)
 {
 }
 
@@ -1677,7 +1676,7 @@ void WASM_NETWORK::Store_Close (WASM_STORE* pStore)
             i++;
       }
 
-      while (m_nInFlight > 0)
+      while (std::find (m_apStore_InFlight.begin (), m_apStore_InFlight.end (), pStore) != m_apStore_InFlight.end ())
          m_cvNetwork.wait (lock);
    }
 
@@ -1692,13 +1691,13 @@ void WASM_NETWORK::Store_Close (WASM_STORE* pStore)
 }
 
 // ---------------------------------------------------------------------------
-// Claim - hand the oldest queued event to an agent. Events are delivered in the
-// order they were produced, so a guest sees its completions in the order the
-// network answered.
-//
-// The in-flight count is deliberately whole-service rather than per-store: it
-// exists only so Store_Close can wait out a delivery that might name its store,
-// and the queue is short-lived enough that the coarser wait costs nothing.
+// Claim - hand the oldest queued event whose store has no delivery in flight to
+// an agent, and mark that store in flight. A store has at most one delivery in
+// flight, so its events are delivered one at a time in the order they were
+// produced, and a guest sees its completions in the order the network answered.
+// Notify_Network serializes on the store lock, so a second agent taking the same
+// store would only park behind the first; skipping it leaves the agent free for
+// other stores.
 // ---------------------------------------------------------------------------
 
 bool WASM_NETWORK::Claim (EVENT& event)
@@ -1707,32 +1706,35 @@ bool WASM_NETWORK::Claim (EVENT& event)
 
    std::lock_guard<std::mutex> guard (m_mxNetwork);
 
-   if (!m_aEvent.empty ())
+   for (size_t i = 0; i < m_aEvent.size ()  &&  !bResult; i++)
    {
-      event = m_aEvent.front ();
+      if (std::find (m_apStore_InFlight.begin (), m_apStore_InFlight.end (), m_aEvent[i].pStore) == m_apStore_InFlight.end ())
+      {
+         event = m_aEvent[i];
 
-      m_aEvent.erase (m_aEvent.begin ());
+         m_aEvent.erase (m_aEvent.begin () + i);
 
-      m_nInFlight++;
+         m_apStore_InFlight.push_back (event.pStore);
 
-      bResult = true;
+         bResult = true;
+      }
    }
 
    return bResult;
 }
 
 // ---------------------------------------------------------------------------
-// Complete - the delivery is done. Wakes Store_Close, which may be waiting it
-// out.
+// Complete - the delivery is done; its store may be claimed again. Wakes
+// Store_Close, which may be waiting it out.
 // ---------------------------------------------------------------------------
 
 void WASM_NETWORK::Complete (const EVENT& event)
 {
-   (void) event;
-
    std::lock_guard<std::mutex> guard (m_mxNetwork);
 
-   m_nInFlight--;
+   auto it = std::find (m_apStore_InFlight.begin (), m_apStore_InFlight.end (), event.pStore);
+   if (it != m_apStore_InFlight.end ())
+      m_apStore_InFlight.erase (it);
 
    m_cvNetwork.notify_all ();
 }

@@ -246,31 +246,29 @@ attachment point holds the orbit data and renders an orbit trail, while also
 spawning the child fabric. This lets the same system be either an attachment
 (orbiting its parent) or a standalone primary fabric (at the origin).
 
-When a MAP_OBJECT carries a non-empty `Resource.sReference`, NODE::Impl (which
-inherits `SNEEZE::IFILE`) fetches it **by URL** and decides what it is **by
-content** on completion — there is one fetch path, not one per resource type.
-`Resource_Request()` opens the file; `OnFileReady` reads the bytes (and captures
-the file URL before `Close`) and calls `Resource_Load`, which sniffs them: a
-binary GLB or VRM 1.0 `.vrm` (ASCII `glTF` magic; VRM is a GLB) or glTF JSON (leading `{`) is parsed via
-`DEP::GLTF::Load` and built into a `GLTF_RENDER_MODEL` stored on the **NODE**
-(`Gltf_Load` / `Gltf_Render_Model`); anything else is decoded as an image
-texture via stb_image (`Texture_Load` / `MAP_OBJECT::SetTexture`). Parse and
-build failures are logged (`GLTF` module). Models for the same resolved URL
-share one CPU `GLTF_RENDER_MODEL` through a process-wide refcounted cache
-(`Gltf_Render_Model_Acquire` / `Publish` / `Release`); the node destructor
-releases rather than uniquely deleting. (A `bSubtype == 255` resource is the
-exception — it is an attachment-point URL routed to `SCENE::Fabric_Spawn`, not
-a fetched asset.)
+A node never opens its resource. When its MAP_OBJECT carries a non-empty
+`Resource.sReference`, the node records it resolved against its fabric
+(`Resource_Url`, fixed at construction) and nothing more. The compositor asks
+the engine's `RESOURCE_MANAGER` for it once the node is big enough to draw,
+through the node's container cache, and the manager decides what it is **by
+content** (a GLB, VRM or glTF JSON becomes a `GLTF_RENDER_MODEL`, anything
+else an RGBA8 texture). See `src/sneeze/resource/Resource.md`. A
+`bSubtype == 255` resource is the exception: it is an attachment-point URL
+routed to `SCENE::Fabric_Spawn` at `Initialize`, and `Resource_Url` is empty.
+An `action:` reference is a logic volume and also leaves `Resource_Url`
+empty.
 
 Optional extra files sit in fabric JSON as `Resource.aSupplementary`, an array
 of key/value pairs that do **not** enter the 128-byte `sReference` wire field.
 Each element is either `{ "sKey": "vrma", "sReference": "idle.vrma" }` or a
 single-key object `{ "vrma": "idle.vrma" }`. `CONTAINER::Branch_Add` stores
 them on the NODE (`Resource_Supplementary(sKey)` / setter). Values are fabric-
-relative URLs, same rules as `sReference`. After the primary resource is loaded
-as a glTF/VRM, a `"vrma"` entry is fetched and retargeted onto that model's
-humanoid (`Gltf_Vrma_Retarget`); `Animation_Tick` then loops the retargeted
-clip instead of embedded clip 0. Expressions and lookAt tracks are not applied.
+relative URLs, same rules as `sReference`. Once the primary resource has been
+built as a glTF/VRM model, the compositor asks the resource manager for a
+`"vrma"` entry and for its retarget onto that model's humanoid
+(`Gltf_Vrma_Retarget`), and binds both to the node (`Model_Bind`);
+`Animation_Tick` then loops the retargeted clip instead of embedded clip 0.
+Expressions and lookAt tracks are not applied.
 
 ```cpp
 NODE* pNode = new NODE (pFabric, pParentNode, qwComposed);
@@ -295,11 +293,14 @@ for (int i = 0; i < pParent->Node_Count (); ++i)
 | `Fabric_Attachment()` | Child FABRIC attached at this node (getter) |
 | `Fabric_Add(pFabric)` | Attach a child fabric and relay to owning fabric |
 | `Fabric_Remove(pFabric)` | Detach a child fabric and relay to owning fabric |
-| `Gltf_Render_Model()` | Built glTF/GLB model (null until loaded); setter takes a cache ref |
+| `Resource_Url()` | `Resource.sReference` resolved against the fabric; empty for an attachment point, an `action:` reference, or none |
+| `Model_Own()` | A model the node holds itself (WASM `Model` bytes or a preview), drawn instead of its resource; setter takes a `GLTF_RENDER_MODEL*` (null clears) and hands it to the resource manager |
+| `Model_Bind(pModel, pRetarget)` | Compositor only: the model resource drawn this frame and its VRMA retarget (or null). Compared by resource serial; a change resets palettes, pose and clock. True when the model changed. |
+| `Model(pData, nSize)` | Parse a glTF/GLB held in memory into the node's own model; false when it yields nothing drawable |
 | `Resource_Supplementary(sKey)` | Extra resource URL from fabric `Resource.aSupplementary` (empty if that key was not authored); setter records one pair |
-| `BonePalette(nSkin, nBone)` | Per-instance bone palette (16 floats/bone, column-major). Copied from the shared model at attach so two nodes can pose independently. Setter drives GPU skinning without rewriting rest-pose vertices. |
-| `MeshWorld(nDrawIx, mWorld)` | Per-instance rigid draw world (column-major, same space as `MESH_DATA::mWorld`). Filled by `Animation_Tick` so two nodes sharing a cached URL can tick independently. False when that draw has not been posed yet. |
-| `Animation_Tick()` | Loop clip 0 of the attached model, or a retargeted VRMA clip when `Resource.aSupplementary` `"vrma"` is loaded, into the node's palettes and rigid worlds using a persistent node-tree workspace. No-op when the model has no clip. The compositor skips this while unique GPU meshes are still uploading. |
+| `BonePalette(nSkin, nBone)` | Per-instance bone palette (16 floats/bone, column-major). Copied from the shared model at bind so two nodes can pose independently. Setter drives GPU skinning without rewriting rest-pose vertices. |
+| `MeshWorld(nDrawIx, mWorld)` | Per-instance rigid draw world (column-major, same space as `MESH_DATA::mWorld`). Filled by `Animation_Tick` so two nodes sharing a model can tick independently. False when that draw has not been posed yet. |
+| `Animation_Tick()` | Loop clip 0 of the bound model, or the bound retargeted VRMA clip, into the node's palettes and rigid worlds using a persistent node-tree workspace. No-op when the model has no clip. The compositor skips this while unique GPU meshes are still uploading. |
 
 ## CONTAINER
 
@@ -355,30 +356,24 @@ with orbit data).
 
 ### Visual Appearance (texture + render model)
 
-A MAP_OBJECT owns the object's **base-color texture**, fetched by its NODE (see
-NODE above) and published here for the compositor to read:
+Neither a MAP_OBJECT nor a NODE holds its resource's texture or model. The
+compositor asks the `RESOURCE_MANAGER` for them each frame it draws the node
+and uses what comes back for that frame only (see `Control.md`). A body's
+surface or a ring takes its resource as a texture; any other node takes it as
+a model. A node's own model (`Model_Own`) is wrapped as a manager resource too,
+so it is drawn and animated the same way.
 
-- **Base-color texture** — `SetTexture(pTex, w, h)` / `GetTexture(pTex, w, h)`.
-  Decoded RGBA8 pixels held under a mutex; `GetTexture` returns false until ready.
-
-The **glTF/GLB render model** lives on the **NODE**, not the map object:
-
-- **glTF/GLB render model** — `NODE::Gltf_Render_Model(GLTF_RENDER_MODEL*)`
-  (setter, takes a cache ref) / `Gltf_Render_Model()` (getter, returns null
-  until built). The pointer is published via an atomic acquire/release flag
-  (the built model is immutable, so no lock is needed to read it). Cached
-  models are freed when the last node's `Gltf_Render_Model_Release` drops the
-  ref to zero; uncached preview models are deleted immediately. `GLTF_RENDER_MODEL`
-  is defined in `Viewport.h` (see `Viewport.md`). Skinned models also copy
-  `aBonePalette` onto the NODE (`BonePalette` get/set) and keep a working node
-  tree for pose. Rigid clips write per-draw worlds onto the NODE (`MeshWorld`).
-  A pose change updates that copy and the compositor overlays it
-  onto the submitted draw so Halogen can `setBones` or patch instance transforms
-  without rebuilding vertex buffers. `NODE::Animation_Tick` (called by the
-  compositor before emit, except while unique GPU meshes are still uploading)
-  loops clip 0 of a glTF/VRM model, or a retargeted VRMA clip when
-  `Resource.aSupplementary` `"vrma"` is present, into that copy from an internal
-  clock.
+The animation state lives on the **NODE**. `Model_Bind` names the model drawn
+this frame and its retargeted VRMA clip; when the model changes, skinned models
+copy `aBonePalette` onto the NODE (`BonePalette` get/set) and keep a working
+node tree for pose, and rigid clips write per-draw worlds onto the NODE
+(`MeshWorld`). A pose change updates that copy and the compositor overlays it
+onto the submitted draw so Halogen can `setBones` or patch instance transforms
+without rebuilding vertex buffers. `NODE::Animation_Tick` (called by the
+compositor after `Model_Bind`, except while unique GPU meshes are still
+uploading) loops clip 0 of a glTF/VRM model, or the retargeted VRMA clip, into
+that copy from an internal clock. `GLTF_RENDER_MODEL` is defined in
+`Viewport.h` (see `Viewport.md`).
 
 A model can sit at **any** class level — celestial, terrestrial, or physical —
 because the compositor reads it from the node, independent of class (see

@@ -16,6 +16,9 @@
     <Filter Include="src\sneeze\storage">
       <UniqueIdentifier>{A1B2C3D4-0001-0000-0000-000000000004}</UniqueIdentifier>
     </Filter>
+    <Filter Include="src\sneeze\resource">
+      <UniqueIdentifier>{A1B2C3D4-0001-0000-0000-000000000050}</UniqueIdentifier>
+    </Filter>
     <Filter Include="src\sneeze\console">
       <UniqueIdentifier>{A1B2C3D4-0001-0000-0000-000000000012}</UniqueIdentifier>
     </Filter>
@@ -151,6 +154,9 @@
     <ClCompile Include="..\src\sneeze\control\AgentNetwork.cpp">
       <Filter>src\sneeze\control</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\sneeze\control\AgentResource.cpp">
+      <Filter>src\sneeze\control</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\sneeze\control\AgentTimer.cpp">
       <Filter>src\sneeze\control</Filter>
     </ClCompile>
@@ -183,6 +189,9 @@
     </ClCompile>
     <ClCompile Include="..\src\sneeze\storage\Silo.cpp">
       <Filter>src\sneeze\storage</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\sneeze\resource\Resource.cpp">
+      <Filter>src\sneeze\resource</Filter>
     </ClCompile>
     <ClCompile Include="..\src\sneeze\console\Console.cpp">
       <Filter>src\sneeze\console</Filter>
@@ -596,6 +605,9 @@
     </ClInclude>
     <ClInclude Include="..\src\sneeze\storage\Storage.h">
       <Filter>src\sneeze\storage</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\sneeze\resource\Resource.h">
+      <Filter>src\sneeze\resource</Filter>
     </ClInclude>
     <ClInclude Include="..\src\sneeze\console\Console.h">
       <Filter>src\sneeze\console</Filter>

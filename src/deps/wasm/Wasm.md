@@ -195,8 +195,10 @@ store, not one instance, is the timer's home.
 
 **Firing (TIMER agent pool).** The Control metronome signals the TIMER pool once
 per wake (~1000 Hz); its agents drive `Claim` -> `WASM_STORE::Notify_Timer` ->
-`Complete`. `Claim` hands each agent a distinct due, in-flight entry (parallel
-across stores). `Notify_Timer` builds the `TIMER_FIRED` packet (header +
+`Complete`. `Claim` hands each agent a distinct due entry and marks it in
+flight, skipping any store that already has a fire in flight (single-flight per
+store), so agents run in parallel across stores and never park on each other's
+store lock; a skipped entry is claimed once its store's fire completes. `Notify_Timer` builds the `TIMER_FIRED` packet (header +
 `twFabricIx`, `twTimerIx`, `qwParam`) and delivers it to every active instance
 in the store via `WASM_INSTANCE::Notify_Guest` (the `Alloc`/write/`Notify`/`Free`
 handshake, mirroring the Open snapshot push) — all under the store lock, so a
@@ -204,17 +206,8 @@ timer fire never enters a store's wasmtime context alongside an
 `Instance_Open`/`Close`. `Complete` reschedules a repeat one period on (clamped
 so a slow fire never bursts) or drops a one-shot.
 
-**Known limitation — head-of-line blocking on a hot store (perf only, deferred).**
-`Claim` picks the earliest-due entry *regardless of store*, and an agent marks its
-entry in-flight before it calls `Notify_Timer`. So if two due timers belong to the
-same store, two agents can claim them, and the second parks on that store's lock —
-committed to its claimed fire, unable to help elsewhere — until the first delivery
-finishes. With the 4-agent pool that is ~25% of timer-drain capacity lost per
-blocked agent (up to ~75% if three pile on one store). It is transient (clears when
-`Complete` runs), same-store only (different stores never contend), and never a
-correctness bug or a stall. Planned fix: give `Claim` per-store single-flight — skip
-any store that already has an in-flight entry — so a second agent finds other work
-instead of blocking. No lock-side change; purely a smarter `Claim`.
+A TIMER agent and a NETWORK agent can still meet on one store's lock: each pool
+is single-flight on its own, and the store lock serializes the two.
 
 **Teardown.** `WASM_RUNTIME::Store_Close` calls `WASM_TIMERS::Store_Close(store)`
 before deleting the store: it cancels the store's entries and blocks until any
@@ -236,6 +229,9 @@ reached via `Wasm_Runtime()->Network()`. It holds three handle tables — reques
 sockets, and Socket.IO — and one event queue that feeds the **NETWORK agent pool**
 (`src/sneeze/control/AgentNetwork.cpp`), which drains it exactly the way the TIMER
 pool drains timers: `Claim` -> `WASM_STORE::Notify_Network` -> `Complete`.
+`Claim` takes the oldest event whose store has no delivery in flight and records
+that store in `m_apStore_InFlight` until `Complete`, so one store's events are
+delivered one at a time, in the order they were queued.
 
 **Why the queue exists.** A fetch completes on a FETCH agent while the asset lock
 is held; a socket reports on the network's io thread. Calling into wasmtime from
@@ -280,7 +276,8 @@ lifetime as `SOCKET_LISTENER`: `NETWORK::SocketIO_Close` is what makes deleting
 it safe.
 
 **Teardown.** `Fabric_Close` drops everything one fabric opened; `Store_Close`
-drops everything in a store and blocks until no delivery is in flight, so
+drops everything in a store and blocks until no delivery to that store is in
+flight, so
 `WASM_RUNTIME` can then delete the store. It runs *before* the container closes its
 `CACHE`, so the FILEs are still valid. Sockets are retired the same way: the entry
 is removed first, so a callback from a socket being detached finds nothing to

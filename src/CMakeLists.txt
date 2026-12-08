@@ -666,6 +666,7 @@ set (CORE_SOURCES
    sneeze/control/Scrub.cpp
    sneeze/control/AgentC.cpp
    sneeze/control/AgentNetwork.cpp
+   sneeze/control/AgentResource.cpp
    sneeze/control/AgentTimer.cpp
    sneeze/control/Pool.cpp
    sneeze/control/Pool_Queue.cpp
@@ -728,6 +729,9 @@ set (NETWORK_HEADERS  sneeze/network/Network.h)
 
 set (STORAGE_SOURCES  sneeze/storage/Storage.cpp sneeze/storage/Silo.cpp sneeze/storage/Unit.cpp)
 set (STORAGE_HEADERS)
+
+set (RESOURCE_SOURCES sneeze/resource/Resource.cpp)
+set (RESOURCE_HEADERS sneeze/resource/Resource.h)
 
 set (PERSONA_SOURCES  persona/Persona.cpp)
 set (PERSONA_HEADERS)
@@ -895,6 +899,7 @@ add_library (Sneeze STATIC
    ${NETWORK_SOURCES}   ${NETWORK_HEADERS}
    ${CONTAINER_HEADERS}
    ${STORAGE_SOURCES}   ${STORAGE_HEADERS}
+   ${RESOURCE_SOURCES}  ${RESOURCE_HEADERS}
    ${CONSOLE_SOURCES}   ${CONSOLE_HEADERS}
    ${PERSONA_SOURCES}   ${PERSONA_HEADERS}
    ${RENDERER_SOURCES}  ${RENDERER_HEADERS}
@@ -1046,6 +1051,7 @@ source_group (TREE "${CMAKE_CURRENT_SOURCE_DIR}" FILES
    ${NETWORK_SOURCES}   ${NETWORK_HEADERS}
    ${CONTAINER_HEADERS}
    ${STORAGE_SOURCES}   ${STORAGE_HEADERS}
+   ${RESOURCE_SOURCES}  ${RESOURCE_HEADERS}
    ${CONSOLE_SOURCES}   ${CONSOLE_HEADERS}
    ${PERSONA_SOURCES}   ${PERSONA_HEADERS}
    ${RENDERER_SOURCES}  ${RENDERER_HEADERS}

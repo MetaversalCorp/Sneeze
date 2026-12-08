@@ -32,7 +32,9 @@ AGENT (inherits THREAD, abstract base)
  ├── SCRUB       (queue-driven via POOL_QUEUE, 2 agents)
  ├── FETCH       (queue-driven via POOL_QUEUE, 16 agents)
  ├── TIMER       (signal-driven, ~1000 Hz, 4 agents; drives the WASM timer service)
- └── NETWORK     (signal-driven, ~1000 Hz, 4 agents; delivers guest network events)
+ ├── NETWORK     (signal-driven, ~1000 Hz, 4 agents; delivers guest network events)
+ ├── C           (signal-driven, 30 Hz, 1 agent; placeholder, does no work)
+ └── RESOURCE    (queue-driven via POOL_QUEUE, 4 agents; RESOURCE_MANAGER opens and builds)
 ```
 
 ## Ownership Chain
@@ -54,6 +56,7 @@ heap-allocated and self-cleaning (`Release()` calls `delete this`).
 | `JOB_FETCH` | FETCH | `Url()`, `Path_Temp()`, `Path_Data()`, `Hash()`, `IsFetch()`, `Request()` |
 | `JOB_SCRUB` | SCRUB | `Path()` |
 | `JOB_COMPOSITOR` | COMPOSITOR | `Viewport()`, state machine, `m_nLastFrame` |
+| `JOB_RESOURCE` | RESOURCE | `Execute()` (abstract; the resource manager's open, build and retarget steps) |
 
 `JOB_FETCH` carries `bool m_bFetch` to distinguish real HTTP fetches from
 notify-only jobs (asynchronous notifications for cached/failed files).
@@ -76,7 +79,10 @@ a preview re-frame), the learned node extents (metres, keyed by composed
 OBJECTIX), the one-shot camera-placement latch (`m_bFramed`), the last `SCENE*`
 seen, a frame counter, and the trail, surface and ring caches (see "Orbit
 trails", "Orientation guides" and "Rings" below; an entry is dropped the first
-frame its node is not traversed). A recreated job therefore leaves the camera where the user left it.
+frame its node is not traversed), the up state (see "Which way is up"), and the
+resource holds (see "Resources"; released the first frame they are not asked
+for, and all of them on `Deactivate`). A recreated job therefore leaves the
+camera where the user left it.
 When the viewport's `SCENE*` changes, all of it resets, so a heavy fabric's
 extents cannot leak into the next load. `Scene_Invalidate` (which fires every
 time a branch streams in) only rebuilds the renderer scene; it keeps the learned
@@ -92,6 +98,8 @@ placement latch.
 | 2 | POOL_QUEUE\<JOB_FETCH*\> | FETCH | 16 | 0 | Queue-driven (HTTP downloads) |
 | 3 | POOL | TIMER | 4 | 1000 | Metronome-driven; fires due guest timers |
 | 4 | POOL | NETWORK | 4 | 1000 | Metronome-driven; delivers guest request/socket events |
+| 5 | POOL | C | 1 | 30 | Metronome-driven placeholder; does no work |
+| 6 | POOL_QUEUE\<JOB_RESOURCE*\> | RESOURCE | 4 | 0 | Queue-driven (resource opens and builds) |
 
 ## CONTROL
 
@@ -103,17 +111,21 @@ Public API:
 - `Queue_Post_Fetch(JOB_FETCH*)` — routes to fetch pool
 - `Queue_Post_Scrub(JOB_SCRUB*)` — routes to scrub pool
 - `Queue_Post_Compositor(JOB_COMPOSITOR*)` — routes to compositor pool
+- `Queue_Post_Resource(JOB_RESOURCE*)` — routes to resource pool (reached through `ENGINE::Queue_Post_Resource`)
 - `Engine()` — returns `m_pEngine`
 
 ## AGENT Patterns
 
-### Queue-Driven (SCRUB, FETCH)
+### Queue-Driven (SCRUB, FETCH, RESOURCE)
 
 ```
 Main():  Ready() → Wait([this] { return Job(); })
 ```
 
 `Job()` loops: Grab from queue, process, Release. Returns `IsShutdown()`.
+A RESOURCE agent runs `JOB_RESOURCE::Execute` unless the job was cancelled;
+at shutdown it drains the queue the same way, and the resource manager's steps
+see the shutdown and do nothing.
 
 ### Signal-Driven (TIMER, NETWORK)
 
@@ -124,18 +136,19 @@ Main():  Ready() → Wait([this] { return Tick(); })
 The metronome ticks the TIMER pool once per wake (~1000 Hz), waking all four
 agents. `Tick()` drains every currently-due timer from the engine WASM timer
 service (`WASM_TIMERS`, owned by `WASM_RUNTIME`): `Claim` hands each agent a
-distinct in-flight entry, the agent calls `WASM_STORE::Notify_Timer` (which
-takes the per-store lock, so same-store fires serialize while different stores
-run in parallel), then `Complete` reschedules a repeat or drops a one-shot.
+distinct due entry from a store with no fire in flight, the agent calls
+`WASM_STORE::Notify_Timer` (which takes the per-store lock; single-flight per
+store means no agent ever waits on it for another), then `Complete` reschedules
+a repeat or drops a one-shot.
 `Tick()` returns `IsShutdown()`, so the agent sleeps until the next signal. The
 timer queue, due math, and store-teardown drain all live in `WASM_TIMERS` — the
 control module owns only the metronome cadence, never timer state.
 
 The NETWORK pool is the same shape against a different service. `Tick()` drains
 the engine WASM network service (`WASM_NETWORK`, also owned by `WASM_RUNTIME`):
-`Claim` hands each agent a distinct queued event, the agent calls
-`WASM_STORE::Notify_Network` (per-store lock, same parallelism rule as timers),
-then `Complete` retires it. It exists because a request or socket event
+`Claim` hands each agent the oldest queued event whose store has no delivery in
+flight, the agent calls `WASM_STORE::Notify_Network` (per-store lock, same
+single-flight rule as timers), then `Complete` frees the store for the next. It exists because a request or socket event
 completes on a FETCH agent or an asio thread holding a lock that must not be
 held while entering wasmtime - the completion only queues, and these agents do
 the delivery.
@@ -258,24 +271,70 @@ body such as Mercury or Pluto streams in only when near, but its system's
 bounding sphere is there all along. A change of root leaves the speed alone.
 
 **Camera root.** The free-fly eye (see Viewport.md "VIEW") is held as an offset
-from its root body, the body it rides with. After each frame's traversal the
-root is moved to where it stands this frame, so the eye rides along while the
-body orbits, and `View_Root` chooses the body the camera should ride with next.
-Inside a body's bounding sphere (its atmosphere) that is the smallest body the
-eye is inside of, taken at once. Otherwise it is the star, planet or moon that
-looks largest from the eye (surface radius over centre distance). A challenger
-must look `ROOT_HANDOFF = 1.25` times larger than the current root to take
-over, so bodies of similar apparent size do not trade the eye back and forth.
-Inside a planet's system the planet keeps the eye until a moon outgrows it, so
-the camera is not handed from one orbiting moon to the next. The candidates are
+from its root node, the node it rides with. After each frame's traversal the
+root is found among the walk's `FRAME_BUILD`s (`Frame_Find`) and moved to where
+it stands this frame, so the eye rides along while the body orbits; inside a
+body the eye also turns with the root's spin (see "Which way is up"). The
+compositor then chooses the node the camera should ride with next. Inside a
+body's bound (see "Which way is up") that is the node that says which way is
+up there -- a terrestrial object, the body's surface, or the body -- taken at
+once. Otherwise `View_Root` chooses the star, planet or moon that looks
+largest from the eye (surface radius over centre distance). A challenger must
+look `ROOT_HANDOFF = 1.25` times larger than the current root to take over, so
+bodies of similar apparent size do not trade the eye back and forth. Inside a
+planet's system the planet keeps the eye until a moon outgrows it, so the
+camera is not handed from one orbiting moon to the next. The candidates are
 the frame's surface spheres (`SPHERE_BUILD::bRoot`, each naming its body in
 `pAnchor`), so only resident bodies can take the camera. A change of root
 re-expresses the offset against the new root, so the eye does not move. The
-compositor then feeds the view the root distance, atmosphere (bounding-sphere)
-radius, surface radius and terrestrial flag of the root, which govern the next
-frame's travel. The eye in world metres is the camera position every submitted
-position is made relative to; the facing comes straight from the view's look
-basis. The root key is a node address, so a new scene clears it.
+compositor then feeds the view (`View_Root_Radii`) the centre of Root's body
+(the root itself when it is a body, else the nearest body above it) as an
+offset from the root, the eye's distance from it, and that body's atmosphere
+(bounding-sphere) and surface radii, which govern the next frame's travel. The
+eye in world metres is the camera position every submitted position is made
+relative to; the facing comes straight from the view's look basis. The root
+key is a node address, so a new scene clears it.
+
+**Which way is up.** The walk gathers every node that can say which way is up
+(`FRAME_BUILD`: the universe, galaxies, star systems, bodies -- star, planet,
+moon, debris other than a ring, satellite, transport -- surfaces, and
+terrestrial objects), and `View_Up` picks two nodes from them: the region whose
+bound holds the eye, and the source whose +Z is up. A bound is an ellipsoid of
+the node's `Bound` semi-axes in its own frame, not scaled by spread (spread
+moves nodes, not the space inside them).
+
+- Inside a body's bound -- its atmosphere; the smallest such body -- the region
+  is the body. The source is the terrestrial object under it whose origin is
+  nearest the eye (straight distance to the origin), else its surface, else the
+  body itself. Subsurfaces are planes, so up is the object's plane normal; the
+  engine never infers up from a radius. The root is the source, so the eye
+  rides it: each frame the eye's offset is turned by how far the root has
+  turned since the last (`m_pRide_Node`, `m_adRide`), and so is the up when the
+  root gives it. Trails and guides are hidden.
+- Outside every body, the region and the source are the smallest star system
+  whose bound holds the eye, else the smallest such galaxy, else the universe,
+  else nothing (the world's axes). Planet and moon systems never set up;
+  nebulae and clusters are ignored.
+
+An attached fabric's root and its attachment point are one region
+(`Region_Key`), and a tie in size goes to the node below. At the end of each
+frame:
+
+- Within the region the view has accepted, a new source (the nearest
+  terrestrial object changed) snaps up at once, turning the look by the
+  shortest arc between the two ups; otherwise the up follows the source.
+- Crossing into another region (a body's, star system's or galaxy's bound,
+  either way, even straight back, no margin) halts the view (`VIEW::m_bHalted`:
+  wheel and keys do nothing) and calls `IVIEWPORT::OnReorient (true, sFrom,
+  sTo)` with the two regions' names ("the surface of Earth", "Solar System",
+  "open space"). The old up stays until the host calls `VIEWPORT::Reorient`
+  on the user's click; then the new up is taken with the look kept where it
+  was. Returning to the accepted region first ends the halt and calls
+  `OnReorient (false, ...)`.
+- A placement (pose, or a preview re-frame) takes whatever up it lands in, and
+  so does any change before the user first moves after it (`m_bUp_Settled`):
+  that is the scene streaming in, not a crossing. A new scene forgets the
+  regions.
 
 **Proximity-driven lazy loading (map-managed fabrics).** Deeper tiers of a
 map-managed scene stream in as the camera approaches, rather than all at once.
@@ -322,9 +381,8 @@ off their true positions, and at its default of 1 it does nothing.
 
 **Surfaces draw from their own object.** A `SURFACE` is drawn as a sphere of its
 own radius (`Radius()`, its own bound), wrapped in its own texture. Its parent
-body contributes only what is the body's: its own bound, the top of its
-atmosphere (`SPHERE_BUILD::dBoundM`), and its type (a star's surface is
-emissive; a planet's or moon's is terrestrial and may carry the camera). Only
+body contributes only its type (a star's surface is emissive; a planet's or
+moon's is terrestrial and may carry the camera). Only
 the surface of a body (star, planet, moon, debris) is a sphere; a satellite or
 transport is not spherical and draws through its 3D model. A planet's or
 moon's surface draws nothing until its resource has arrived, and nothing at all
@@ -343,11 +401,9 @@ flicker. The star light's reference distance still considers every body, drawn
 or not, so the gate never changes the lighting.
 
 **Inside an atmosphere.** A celestial body's `Bound.d3Max` holds its semi-axes
-out to the top of its atmosphere; the largest (never less than its radius) is
-its bounding sphere (the body's `WORLD_FRAME::dSize`, read by its surface into
-`SPHERE_BUILD::dBoundM`). A camera inside any body's bounding sphere, in true
-metres, is inside that body's atmosphere, and no orbit trail or guide is drawn
-at all.
+out to the top of its atmosphere. A camera inside that ellipsoid (see "Which
+way is up") is inside the body's atmosphere, and no orbit trail or guide is
+drawn at all.
 
 **Textured bodies turn with their frame.** A celestial surface's sphere carries
 `mOrient`, the rotation part of its world frame (`Mat4_OrientOnly`: the three
@@ -427,14 +483,16 @@ submits no star field; the renderer's batched star field is compiled out
 the shader work.
 
 **Rings.** A debris body sitting directly on a planet or moon body is a ring
-(`MAP_OBJECT_CELESTIAL::Ring` gives its inner and outer radii). Once its own
-texture (a radial strip) has arrived, traversal gathers a `RING_BUILD` (the
-ring node's world frame, whose XY plane is the body's equator, the radii and the
-texture). At the flatten seam a ring at least `SPHERE_MIN_PX` across becomes a
-mesh: the ring cache holds a unit annulus (`GenerateUnitRing`, `RING_SLICES =
-512`, rebuilt only when the inner/outer ratio changes), scaled to the outer
-radius in the node's frame, lit, double-sided, alpha-blended, with the texture
-clamped. It joins the model draws (`MESH_BUILD`) and is submitted with them.
+(`MAP_OBJECT_CELESTIAL::Ring` gives its inner and outer radii). Traversal
+gathers a `RING_BUILD` (the ring node, its world frame, whose XY plane is the
+body's equator, and the radii). At the flatten seam a ring at least
+`SPHERE_MIN_PX` across (held until it falls under `PIXEL_GATE_HYSTERESIS` of
+that) asks the resource manager for its texture (a radial strip), and once it
+has it becomes a mesh: the ring cache holds a unit annulus (`GenerateUnitRing`,
+`RING_SLICES = 512`, rebuilt only when the inner/outer ratio changes), scaled
+to the outer radius in the node's frame, lit, double-sided, alpha-blended, with
+the texture clamped. It joins the model draws (`MESH_BUILD`) and is submitted
+with them.
 
 **Orientation guides.** When `ENGINE::CONFIG::bLines` is set (read once per
 frame), every celestial surface also emits curves showing its body frame: the
@@ -463,13 +521,43 @@ camera's move would change them by `GUIDE_ERROR_PX = 0.5` on screen
 (`Guide_Near`: for a system's axis, the eye's distance to the line), and
 otherwise re-emitted from the cache, placed relative to the camera.
 
-**Models.** A node whose glTF/GLB has loaded (`NODE::Gltf_Render_Model`) emits
-one `MESH_BUILD` per draw, whatever the node's class, composing each draw's
-model-internal transform under the node's world frame. The model's bounding
-sphere extends `dMaxReach`. A physical node with no loaded model draws nothing.
-Nodes whose resource reference begins with `"action:"` (e.g. `action://collider`)
-never carry geometry -- they are invisible helpers, and skipping them also keeps a
-giant collider (e.g. DFW's multi-km "Sector Floor Collider") from dominating
+**Resources.** The compositor never opens a file. Each frame it asks the
+engine's `RESOURCE_MANAGER` (`src/sneeze/resource/Resource.md`) for the
+resources of the nodes big enough to draw, under one `RESOURCE_HOLD` per node
+and slot in `COMPOSITOR_STATE::m_mapHold` (keyed by `Node_Key`: slot 0 the
+node's resource, 1 its VRMA, 2 the retarget). An ask returns null until the
+resource is built, and the frame carries on without it; nothing stands in for
+it. After `EndFrame`, when the renderer has copied what it draws, the holds not
+asked for this frame are released and `Frame_End` lets the manager free what
+has gone unused long enough. `VIEWPORT::Deactivate` releases every hold.
+"Big enough" depends only on size and distance, never on view direction:
+
+- A body's surface asks for its texture once its sphere passes the sphere
+  pixel gate (a star's always). A planet's or moon's sphere is drawn only with
+  its texture; a star's is drawn at once, in its temperature's colour until the
+  texture arrives.
+- A ring asks for its texture as described under "Rings".
+- Any other node with a resource (or a model of its own) is gathered as a
+  `MODEL_BUILD` with its bound radius in metres: half its `Bound` diagonal
+  (the largest semi-axis for a celestial node). A node without a bound is
+  guessed from its nearest ancestor that has one: `RESOURCE_GUESS_FILL` (0.5)
+  of that bound divided by the cube root of the ancestor's child count; with
+  nothing above it either, it is always asked for. After the walk,
+  `Model_Emit` asks for it once it spans `MODEL_MIN_PX` (1) and keeps it until
+  it falls under `PIXEL_GATE_HYSTERESIS` of that.
+
+**Models.** Once a node's resource comes back as a model (or it has its own,
+`NODE::Model_Own`), `Model_Emit` asks for any `"vrma"` supplementary and its
+retarget, binds them with `NODE::Model_Bind` (a new model raises
+`VIEWPORT::Mesh_Notify` and is posed from the next frame), calls
+`Animation_Tick`, and emits one `MESH_BUILD` per draw, whatever the node's
+class, composing each draw's model-internal transform under the node's world
+frame. The model's bounding sphere extends `dMaxReach`, so models are emitted
+before the frame's reach is taken. A node whose resource is a texture, or
+not yet built, draws nothing. Nodes whose resource reference begins with
+`"action:"` (e.g. `action://collider`) have no `Resource_Url` and never carry
+geometry -- they are invisible helpers, and skipping them also keeps a giant
+collider (e.g. DFW's multi-km "Sector Floor Collider") from dominating
 `dMaxReach`.
 
 **Panels.** Each `MAP_OBJECT_PANEL` node rasterizes its RmlUi document to CPU
@@ -550,7 +638,7 @@ callback checks `IsCancelled()` to abort in-flight downloads.
 
 | File | Contents |
 |------|----------|
-| `Control.h` | All declarations: IJOB, JOB_FETCH, JOB_SCRUB, JOB_COMPOSITOR, POOL, POOL_QUEUE, POOL_CYCLE, CONTROL, AGENT + derived |
+| `Control.h` | All declarations: IJOB, JOB_FETCH, JOB_SCRUB, JOB_COMPOSITOR, JOB_RESOURCE, POOL, POOL_QUEUE, POOL_CYCLE, CONTROL, AGENT + derived |
 | `Control.cpp` | CONTROL implementation, pool factory table, metronome |
 | `Pool.cpp` | POOL base class |
 | `Pool_Queue.cpp` | POOL_QUEUE template + explicit instantiations |
@@ -561,5 +649,6 @@ callback checks `IsCancelled()` to abort in-flight downloads.
 | `Fetch.cpp` | AGENT::FETCH (HTTP downloads) |
 | `AgentTimer.cpp` | AGENT::TIMER (fires due guest timers via WASM_TIMERS) |
 | `AgentNetwork.cpp` | AGENT::NETWORK (delivers guest network events via WASM_NETWORK) |
-| `AgentC.cpp` | AGENT::C (retired placeholder; class retained, no longer pooled) |
+| `AgentC.cpp` | AGENT::C (placeholder; pooled at 30 Hz, does no work) |
+| `AgentResource.cpp` | AGENT::RESOURCE (runs RESOURCE_MANAGER steps) |
 | `IJob.cpp` | IJOB base (Cancel/IsCancelled/Complete) |

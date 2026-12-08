@@ -17,6 +17,7 @@
 
 #include "Types.h"
 #include "gltf/Gltf.h"
+#include "resource/Resource.h"
 #include "Scene.h"
 
 #include <unordered_map>
@@ -213,9 +214,9 @@ namespace SNEEZE
    // shared aMesh rest transforms. Each MESH_DATA holds
    // borrowed pointers into model / aTexturePixel / aMaterialEmissivePixel / aBonePalette / aMerged, so a
    // GLTF_RENDER_MODEL must outlive any frame that submits aMesh to the renderer.
-   // Process-wide cache (Acquire/Release) shares one model across nodes that
-   // load the same URL. Per-instance palettes, posed rigid worlds, and a working
-   // node tree live on the NODE.
+   // RESOURCE_MANAGER shares one model across nodes whose files match.
+   // Per-instance palettes, posed rigid worlds, and a working node tree live
+   // on the NODE.
    struct GLTF_RENDER_MODEL
    {
       DEP::GLTF_MODEL                                       model;
@@ -269,15 +270,6 @@ namespace SNEEZE
    // scaled by dest/src rest hips height. Expressions and lookAt are skipped.
    // animOut node indices refer to modelDst. Returns false when nothing mapped.
    bool Gltf_Vrma_Retarget (const DEP::GLTF_MODEL& modelSrc, const DEP::GLTF_MODEL& modelDst, DEP::GLTF_ANIMATION& animOut);
-
-   // Process-wide refcounted cache of built models, keyed by resolved URL.
-   // Acquire bumps an existing entry (skips parse). Publish inserts a newly
-   // built model, or adopts a winner if another thread published first
-   // (deletes the loser). Release drops a ref and deletes at zero; uncached
-   // models (empty key, e.g. Gltf_Preview) are deleted immediately.
-   bool Gltf_Render_Model_Acquire (const std::string& sKey, GLTF_RENDER_MODEL*& pOut);
-   void Gltf_Render_Model_Publish (GLTF_RENDER_MODEL* pModel, const std::string& sKey, GLTF_RENDER_MODEL*& pOut);
-   void Gltf_Render_Model_Release (GLTF_RENDER_MODEL* pModel);
 
    struct CAMERA_DATA
    {
@@ -438,12 +430,39 @@ namespace SNEEZE
       // renderer scene."
       SCENE*                               m_pScene_Last         = nullptr;
 
+      // Which way is up (see View_Up in Compositor.cpp). The region whose up
+      // the view has accepted, the node whose axes gave it, and its name for
+      // the host's message; while the view is halted at a boundary, the region
+      // crossed into. Nodes are compared, never dereferenced. Until the user
+      // first moves after a placement (m_bUp_Settled), a region change is
+      // taken without a halt: it comes from the scene streaming in, not from
+      // the user crossing anything.
+      bool                                 m_bUp_Known           = false;
+      bool                                 m_bUp_Settled         = false;
+      const NODE*                          m_pUp_Region          = nullptr;
+      const NODE*                          m_pUp_Source          = nullptr;
+      const NODE*                          m_pUp_Pending         = nullptr;
+      std::string                          m_sUp_Region;
+
+      // Inside a body the eye rides it: the root it rode last frame and that
+      // node's world rotation then (unit columns), so the next frame can turn
+      // the eye (and an up that the root gives) by how far it has turned since.
+      // m_pRide_Node is compared, never dereferenced; null = not riding.
+      const NODE*                          m_pRide_Node          = nullptr;
+      double                               m_adRide[9]           = {};
+
       uint64_t                             m_nFrame              = 0;
 
       std::unordered_map<uint64_t, double>        m_mapExtent;
       std::unordered_map<uint64_t, TRAIL_CACHE>   m_mapTrail;
       std::unordered_map<uint64_t, SURFACE_CACHE> m_mapSurface;
       std::unordered_map<uint64_t, RING_CACHE>    m_mapRing;
+
+      // The resources this viewport draws, one hold per node and slot (slot 0
+      // the node's resource, 1 its VRMA animation, 2 the animation retargeted
+      // onto its model), keyed like the renderer's. A hold not asked for in a
+      // frame is released at the end of that frame, after its last submit.
+      std::unordered_map<uint64_t, RESOURCE_HOLD> m_mapHold;
    };
 }
 

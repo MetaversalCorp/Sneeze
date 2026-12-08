@@ -18,13 +18,16 @@
 #include <nlohmann/json.hpp>
 #include <vector>
 #include <string>
+#include <mutex>
 
 namespace SNEEZE
 {
    class ENGINE;
    class CONTEXT;
    class JOB_FETCH;
+   class JOB_RESOURCE;
    class JOB_COMPOSITOR;
+   class RESOURCE_MANAGER;
    class ICONTEXT;
    class IVIEWPORT;
 
@@ -109,7 +112,7 @@ namespace SNEEZE
 
    // ------------------------------------------------------------------------
    // IVIEWPORT -- per-viewport rendering interface.
-   // Passed to VIEWPORT::Activate(). Rendering callbacks only.
+   // Passed to VIEWPORT::Activate(). Rendering and camera callbacks.
    // ------------------------------------------------------------------------
 
    class IVIEWPORT
@@ -121,6 +124,14 @@ namespace SNEEZE
       virtual bool  FrameSize (int& nWidth, int& nHeight) = 0;
 
       virtual void  OnFrameReady (const uint32_t* pFB, int nFbW, int nFbH) = 0;
+
+      // The eye crossed a boundary into a region whose up differs (bHalted
+      // true): movement has stopped, and the host tells the user their
+      // orientation will change from sFrom to sTo, then calls
+      // VIEWPORT::Reorient on their click. bHalted false means the halt ended
+      // without a click (the eye is back in the region it came from), so any
+      // message still waiting can be dropped. Compositor thread.
+      virtual void  OnReorient (bool bHalted, const std::string& sFrom, const std::string& sTo) {}
    };
 
    // ------------------------------------------------------------------------
@@ -224,7 +235,9 @@ namespace SNEEZE
       NETWORK*                 Network () const;
       STORAGE*                 Storage () const;
       CONSOLE*                 Console () const;
+      RESOURCE_MANAGER*        Resource_Manager () const;
       void                     Queue_Post_Fetch      (JOB_FETCH* pJob_Fetch);
+      void                     Queue_Post_Resource   (JOB_RESOURCE* pJob_Resource);
       void                     Queue_Post_Compositor (JOB_COMPOSITOR* pJob_Compositor);
 
    private:

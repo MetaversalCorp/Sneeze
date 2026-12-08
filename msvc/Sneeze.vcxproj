@@ -136,6 +136,7 @@
     <ClCompile Include="..\src\sneeze\control\Scrub.cpp" />
     <ClCompile Include="..\src\sneeze\control\AgentC.cpp" />
     <ClCompile Include="..\src\sneeze\control\AgentNetwork.cpp" />
+    <ClCompile Include="..\src\sneeze\control\AgentResource.cpp" />
     <ClCompile Include="..\src\sneeze\control\AgentTimer.cpp" />
     <ClCompile Include="..\src\sneeze\control\Pool.cpp" />
     <ClCompile Include="..\src\sneeze\control\Pool_Queue.cpp" />
@@ -171,6 +172,8 @@
     <ClCompile Include="..\src\sneeze\storage\Storage.cpp" />
     <ClCompile Include="..\src\sneeze\storage\Silo.cpp" />
     <ClCompile Include="..\src\sneeze\storage\Unit.cpp" />
+    <!-- resource -->
+    <ClCompile Include="..\src\sneeze\resource\Resource.cpp" />
     <!-- persona -->
     <ClCompile Include="..\src\persona\Persona.cpp" />
     <!-- renderer -->
@@ -449,6 +452,7 @@
     <ClInclude Include="..\src\sneeze\network\Network.h" />
     <ClInclude Include="..\src\sneeze\Pch.h" />
     <ClInclude Include="..\src\sneeze\storage\Storage.h" />
+    <ClInclude Include="..\src\sneeze\resource\Resource.h" />
     <ClInclude Include="..\src\sneeze\Types.h" />
     <ClInclude Include="..\src\sneeze\Engine.h" />
     <ClInclude Include="..\src\sneeze\control\Control.h" />

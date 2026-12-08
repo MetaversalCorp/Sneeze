@@ -1,0 +1,993 @@
+// Copyright 2026 Metaversal Corporation
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+#include "resource/Resource.h"
+#include "context/viewport/Viewport.h"
+#include "control/Control.h"
+#include "Network.h"
+#include "Sneeze.h"
+#include "stb/stb_image.h"
+
+#include <algorithm>
+#include <condition_variable>
+#include <mutex>
+#include <unordered_map>
+#include <vector>
+
+using namespace SNEEZE;
+
+// A file is identified by its content, not its URL: a binary GLB begins with
+// the ASCII magic "glTF", and a glTF JSON document begins (after any leading
+// whitespace) with '{'. Image files are binary and match neither, so anything
+// else is decoded as a texture.
+static bool IsGltf (const std::vector<uint8_t>& aData)
+{
+   bool bGltf = false;
+
+   if (aData.size () >= 4  &&  aData[0] == 'g'  &&  aData[1] == 'l'  &&  aData[2] == 'T'  &&  aData[3] == 'F')
+      bGltf = true;
+   else
+   {
+      size_t nFirst = 0;
+      while (nFirst < aData.size ()  &&  std::isspace (static_cast<unsigned char> (aData[nFirst])))
+         nFirst++;
+
+      bGltf = (nFirst < aData.size ()  &&  aData[nFirst] == '{');
+   }
+
+   return bGltf;
+}
+
+static MAT4 Mat4_Identity ()
+{
+   MAT4 m = { { 1.0, 0.0, 0.0, 0.0,  0.0, 1.0, 0.0, 0.0,  0.0, 0.0, 1.0, 0.0,  0.0, 0.0, 0.0, 1.0, } };
+   return m;
+}
+
+// The parsed source plus the render streams come to about twice the file;
+// decoded textures are counted as they are.
+static size_t Model_Bytes (const GLTF_RENDER_MODEL* pModel, size_t nFile)
+{
+   size_t nBytes = nFile * 2;
+
+   for (const std::vector<uint8_t>& aPixel : pModel->aTexturePixel)
+      nBytes += aPixel.size ();
+
+   return nBytes;
+}
+
+static void Resource_Free (RESOURCE* pResource)
+{
+   if (pResource)
+   {
+      if (pResource->pbPixel)
+         stbi_image_free (pResource->pbPixel);
+
+      delete pResource->pModel;
+      delete pResource->pGltf;
+      delete pResource->pAnimation;
+      delete pResource;
+   }
+}
+
+namespace SNEEZE
+{
+   // ---------------------------------------------------------------------------
+   // RESOURCE_LOAD -- one file on its way to becoming a resource: opened through
+   // its cache, read and closed in its ready callback, then built on a RESOURCE
+   // agent. Every field is under the manager's lock.
+   // ---------------------------------------------------------------------------
+
+   class RESOURCE_LOAD : public IFILE
+   {
+   public:
+      enum eSTATE
+      {
+         kSTATE_PENDING,
+         kSTATE_DONE,
+         kSTATE_FAILED,
+      };
+
+      RESOURCE_LOAD (RESOURCE_MANAGER::Impl* pImpl, CACHE* pCache, const std::string& sUrl, eRESOURCE_READ eRead, const std::string& sKey) :
+         m_pImpl      (pImpl),
+         m_pCache     (pCache),
+         m_sUrl       (sUrl),
+         m_eRead      (eRead),
+         m_sKey       (sKey),
+         m_pFile      (nullptr),
+         m_bFile_Done (false),
+         m_bCancelled (false),
+         m_nFile_Busy (0),
+         m_nJob       (0),
+         m_nHold      (0),
+         m_eState     (kSTATE_PENDING),
+         m_pResource  (nullptr)
+      {
+      }
+
+      void OnFileReady  (SNEEZE::FILE* pFile) override;
+      void OnFileFailed (SNEEZE::FILE* pFile) override;
+
+      RESOURCE_MANAGER::Impl*                m_pImpl;
+      CACHE*                                 m_pCache;
+      std::string                            m_sUrl;
+      eRESOURCE_READ                         m_eRead;
+      std::string                            m_sKey;          // key in the joinable-load index
+      SNEEZE::FILE*                          m_pFile;         // open, waiting for its callback
+      bool                                   m_bFile_Done;    // the file was taken (by its callback, a cancel or shutdown)
+      bool                                   m_bCancelled;    // its cache is closing
+      int                                    m_nFile_Busy;    // threads using the file outside the lock
+      int                                    m_nJob;          // jobs posted for it, not yet finished
+      int                                    m_nHold;         // holds waiting on it
+      eSTATE                                 m_eState;
+      RESOURCE*                              m_pResource;     // DONE: one reference, handed on to its holds
+      std::chrono::steady_clock::time_point  m_tpFailed;
+   };
+
+   class JOB_RESOURCE_OPEN : public JOB_RESOURCE
+   {
+   public:
+      JOB_RESOURCE_OPEN (RESOURCE_MANAGER::Impl* pImpl, RESOURCE_LOAD* pLoad) : m_pImpl (pImpl), m_pLoad (pLoad) {}
+      void Execute () override;
+
+   private:
+      RESOURCE_MANAGER::Impl*  m_pImpl;
+      RESOURCE_LOAD*           m_pLoad;
+   };
+
+   class JOB_RESOURCE_BUILD : public JOB_RESOURCE
+   {
+   public:
+      JOB_RESOURCE_BUILD (RESOURCE_MANAGER::Impl* pImpl, RESOURCE_LOAD* pLoad, const std::string& sKey, std::vector<uint8_t>&& aData) : m_pImpl (pImpl), m_pLoad (pLoad), m_sKey (sKey), m_aData (std::move (aData)) {}
+      void Execute () override;
+
+   private:
+      RESOURCE_MANAGER::Impl*  m_pImpl;
+      RESOURCE_LOAD*           m_pLoad;
+      std::string              m_sKey;
+      std::vector<uint8_t>     m_aData;
+   };
+
+   class JOB_RESOURCE_RETARGET : public JOB_RESOURCE
+   {
+   public:
+      JOB_RESOURCE_RETARGET (RESOURCE_MANAGER::Impl* pImpl, RESOURCE* pResource, RESOURCE* pModel, RESOURCE* pAnimation) : m_pImpl (pImpl), m_pResource (pResource), m_pModel (pModel), m_pAnimation (pAnimation) {}
+      void Execute () override;
+
+   private:
+      RESOURCE_MANAGER::Impl*  m_pImpl;
+      RESOURCE*                m_pResource;
+      RESOURCE*                m_pModel;
+      RESOURCE*                m_pAnimation;
+   };
+}
+
+/***********************************************************************************************************************************
+**  Impl Class
+***********************************************************************************************************************************/
+
+class SNEEZE::RESOURCE_MANAGER::Impl
+{
+public:
+   Impl (ENGINE* pEngine) :
+      m_pEngine       (pEngine),
+      m_bShutdown     (false),
+      m_qwSerial_Next (0),
+      m_nJob          (0)
+   {
+   }
+
+   // Shutdown follows the engine's contexts, so every cache is already closed
+   // and every hold released; what is left is jobs still queued and resources
+   // kept for reuse.
+   ~Impl ()
+   {
+      std::vector<RESOURCE_LOAD*> apLoad_Close;
+      std::vector<SNEEZE::FILE*>  apFile;
+
+      {
+         std::lock_guard<std::mutex> lock (m_mx);
+
+         m_bShutdown = true;
+
+         for (RESOURCE_LOAD* pLoad : m_apLoad)
+            File_Take (pLoad, apLoad_Close, apFile);
+      }
+
+      for (SNEEZE::FILE* pFile : apFile)
+         pFile->Close ();
+
+      {
+         std::unique_lock<std::mutex> lock (m_mx);
+
+         for (RESOURCE_LOAD* pLoad : apLoad_Close)
+            pLoad->m_nFile_Busy--;
+
+         m_cv.wait (lock, [this] { return m_nJob == 0  &&  std::none_of (m_apLoad.begin (), m_apLoad.end (), [] (const RESOURCE_LOAD* pLoad) { return pLoad->m_nFile_Busy > 0; }); });
+      }
+
+      for (RESOURCE_LOAD* pLoad : m_apLoad)
+         delete pLoad;
+
+      for (RESOURCE* pResource : m_apResource)
+         Resource_Free (pResource);
+   }
+
+   const RESOURCE* Want (RESOURCE_HOLD& Hold, CACHE* pCache, const std::string& sUrl, eRESOURCE_READ eRead)
+   {
+      const RESOURCE*     pResult;
+      JOB_RESOURCE_OPEN*  pJob = nullptr;
+
+      if (Hold.pCache != pCache  ||  Hold.sUrl != sUrl  ||  Hold.eRead != eRead)
+      {
+         Release (Hold);
+
+         Hold.pCache = pCache;
+         Hold.sUrl   = sUrl;
+         Hold.eRead  = eRead;
+      }
+
+      {
+         std::lock_guard<std::mutex> lock (m_mx);
+
+         if (Hold.pResource == nullptr  &&  pCache != nullptr  &&  !sUrl.empty ()  &&  !m_bShutdown)
+         {
+            std::chrono::steady_clock::time_point tpNow = std::chrono::steady_clock::now ();
+
+            if (Hold.pLoad  &&  Load_IsRetry (Hold.pLoad, tpNow))
+            {
+               Load_Detach (Hold.pLoad);
+               Hold.pLoad = nullptr;
+            }
+
+            if (Hold.pLoad == nullptr)
+            {
+               std::string sKey = Key_Load (pCache, sUrl, eRead);
+
+               std::unordered_map<std::string, RESOURCE_LOAD*>::iterator it = m_umpLoad.find (sKey);
+
+               if (it != m_umpLoad.end ()  &&  !Load_IsRetry (it->second, tpNow))
+                  Hold.pLoad = it->second;
+               else
+               {
+                  Hold.pLoad = new RESOURCE_LOAD (this, pCache, sUrl, eRead, sKey);
+
+                  m_apLoad.push_back (Hold.pLoad);
+                  m_umpLoad[sKey] = Hold.pLoad;
+
+                  Hold.pLoad->m_nJob++;
+                  m_nJob++;
+                  pJob = new JOB_RESOURCE_OPEN (this, Hold.pLoad);
+               }
+
+               Hold.pLoad->m_nHold++;
+            }
+
+            if (Hold.pLoad->m_eState == RESOURCE_LOAD::kSTATE_DONE)
+            {
+               Hold.pResource = Hold.pLoad->m_pResource;
+               Hold.pResource->nRef++;
+
+               Load_Detach (Hold.pLoad);
+               Hold.pLoad = nullptr;
+            }
+         }
+
+         pResult = Hold.pResource;
+      }
+
+      if (pJob)
+         m_pEngine->Queue_Post_Resource (pJob);
+
+      return pResult;
+   }
+
+   const RESOURCE* Want_Retarget (RESOURCE_HOLD& Hold, const RESOURCE* pModel, const RESOURCE* pAnimation)
+   {
+      const RESOURCE*         pResult = nullptr;
+      JOB_RESOURCE_RETARGET*  pJob    = nullptr;
+
+      if (Hold.pResource  &&  (Hold.pResource->qwSerial_Model != pModel->qwSerial  ||  Hold.pResource->qwSerial_Animation != pAnimation->qwSerial))
+         Release (Hold);
+
+      {
+         std::lock_guard<std::mutex> lock (m_mx);
+
+         if (Hold.pResource == nullptr  &&  !m_bShutdown  &&  pModel->eKind == kRESOURCE_KIND_MODEL  &&  pAnimation->eKind == kRESOURCE_KIND_ANIMATION)
+         {
+            std::string sKey = "retarget\n" + std::to_string (pModel->qwSerial) + "\n" + std::to_string (pAnimation->qwSerial);
+
+            std::unordered_map<std::string, RESOURCE*>::iterator it = m_umpResource.find (sKey);
+
+            if (it != m_umpResource.end ())
+               Hold.pResource = it->second;
+            else
+            {
+               // The sources are the manager's own; the job keeps them alive.
+               RESOURCE* pModel_Source     = const_cast<RESOURCE*> (pModel);
+               RESOURCE* pAnimation_Source = const_cast<RESOURCE*> (pAnimation);
+
+               Hold.pResource = new RESOURCE ();
+
+               Hold.pResource->eKind              = kRESOURCE_KIND_RETARGET;
+               Hold.pResource->qwSerial           = ++m_qwSerial_Next;
+               Hold.pResource->qwSerial_Model     = pModel->qwSerial;
+               Hold.pResource->qwSerial_Animation = pAnimation->qwSerial;
+               Hold.pResource->sKey               = sKey;
+               Hold.pResource->bReady             = false;
+               Hold.pResource->nRef               = 1;
+
+               m_apResource.push_back (Hold.pResource);
+               m_umpResource[sKey] = Hold.pResource;
+
+               pModel_Source->nRef++;
+               pAnimation_Source->nRef++;
+               m_nJob++;
+               pJob = new JOB_RESOURCE_RETARGET (this, Hold.pResource, pModel_Source, pAnimation_Source);
+            }
+
+            Hold.pResource->nRef++;
+         }
+
+         if (Hold.pResource  &&  Hold.pResource->bReady)
+            pResult = Hold.pResource;
+      }
+
+      if (pJob)
+         m_pEngine->Queue_Post_Resource (pJob);
+
+      return pResult;
+   }
+
+   void Release (RESOURCE_HOLD& Hold)
+   {
+      {
+         std::lock_guard<std::mutex> lock (m_mx);
+
+         if (Hold.pResource)
+            Ref_Release (Hold.pResource);
+
+         if (Hold.pLoad)
+            Load_Detach (Hold.pLoad);
+      }
+
+      Hold = RESOURCE_HOLD ();
+   }
+
+   void Frame_End ()
+   {
+      std::vector<RESOURCE*> apFree;
+
+      {
+         std::lock_guard<std::mutex> lock (m_mx);
+
+         std::chrono::steady_clock::time_point tpNow = std::chrono::steady_clock::now ();
+         size_t                                nBytes_Unused = 0;
+
+         for (size_t n = 0; n < m_apResource.size (); )
+         {
+            RESOURCE* pResource = m_apResource[n];
+
+            if (pResource->nRef == 0  &&  (pResource->sKey.empty ()  ||  tpNow - pResource->tpRelease >= std::chrono::seconds (RESOURCE_RETAIN_SEC)))
+               apFree.push_back (Resource_Remove (n));
+            else
+            {
+               if (pResource->nRef == 0)
+                  nBytes_Unused += pResource->nBytes;
+               n++;
+            }
+         }
+
+         bool bOver = true;
+
+         while (bOver  &&  nBytes_Unused > static_cast<size_t> (RESOURCE_MEMORY_MAX_MB) * 1024 * 1024)
+         {
+            size_t nOldest = m_apResource.size ();
+
+            for (size_t n = 0; n < m_apResource.size (); n++)
+            {
+               if (m_apResource[n]->nRef == 0  &&  (nOldest == m_apResource.size ()  ||  m_apResource[n]->tpRelease < m_apResource[nOldest]->tpRelease))
+                  nOldest = n;
+            }
+
+            if (nOldest < m_apResource.size ())
+            {
+               nBytes_Unused -= m_apResource[nOldest]->nBytes;
+               apFree.push_back (Resource_Remove (nOldest));
+            }
+            else bOver = false;
+         }
+      }
+
+      for (RESOURCE* pResource : apFree)
+         Resource_Free (pResource);
+   }
+
+   const RESOURCE* Own (GLTF_RENDER_MODEL* pModel)
+   {
+      RESOURCE* pResource = nullptr;
+
+      if (pModel)
+      {
+         std::lock_guard<std::mutex> lock (m_mx);
+
+         pResource = new RESOURCE ();
+
+         pResource->eKind    = kRESOURCE_KIND_MODEL;
+         pResource->qwSerial = ++m_qwSerial_Next;
+         pResource->pModel   = pModel;
+         pResource->nRef     = 1;
+         pResource->nBytes   = Model_Bytes (pModel, 0);
+
+         m_apResource.push_back (pResource);
+      }
+
+      return pResource;
+   }
+
+   void Own_Release (const RESOURCE* pResource)
+   {
+      if (pResource)
+      {
+         std::lock_guard<std::mutex> lock (m_mx);
+
+         Ref_Release (const_cast<RESOURCE*> (pResource));
+      }
+   }
+
+   // A load waiting on its file callback could be called back after the cache
+   // has gone, so its file is taken and closed here; a load whose file is in
+   // use on another thread (an open in progress, a callback reading it) is
+   // waited out. This wait shares the existing completion wait's limit: it
+   // must not run on a thread whose own fetch completion holds the lock of an
+   // asset one of these loads is opening.
+   void Cache_Close (CACHE* pCache)
+   {
+      std::vector<RESOURCE_LOAD*> apLoad_Close;
+      std::vector<SNEEZE::FILE*>  apFile;
+
+      {
+         std::lock_guard<std::mutex> lock (m_mx);
+
+         for (RESOURCE_LOAD* pLoad : m_apLoad)
+         {
+            if (pLoad->m_pCache == pCache)
+            {
+               pLoad->m_bCancelled = true;
+               Load_Unindex (pLoad);
+               File_Take (pLoad, apLoad_Close, apFile);
+            }
+         }
+      }
+
+      for (SNEEZE::FILE* pFile : apFile)
+         pFile->Close ();
+
+      {
+         std::unique_lock<std::mutex> lock (m_mx);
+
+         for (RESOURCE_LOAD* pLoad : apLoad_Close)
+         {
+            pLoad->m_nFile_Busy--;
+            Load_Free_Check (pLoad);
+         }
+
+         m_cv.wait (lock, [this, pCache] { return std::none_of (m_apLoad.begin (), m_apLoad.end (), [pCache] (const RESOURCE_LOAD* pLoad) { return pLoad->m_pCache == pCache  &&  pLoad->m_nFile_Busy > 0; }); });
+      }
+   }
+
+   // -----------------------------------------------------------------------
+   // Load steps (RESOURCE agents and file callbacks)
+   // -----------------------------------------------------------------------
+
+   void Load_Open (RESOURCE_LOAD* pLoad)
+   {
+      bool          bOpen;
+      bool          bFailed = false;
+      SNEEZE::FILE* pFile_Close = nullptr;
+
+      {
+         std::lock_guard<std::mutex> lock (m_mx);
+
+         bOpen = !m_bShutdown  &&  !pLoad->m_bCancelled;
+         if (bOpen)
+            pLoad->m_nFile_Busy++;
+      }
+
+      if (bOpen)
+      {
+         // The callback may run, on a fetch agent, before File_Open returns.
+         SNEEZE::FILE* pFile = pLoad->m_pCache->File_Open (pLoad->m_sUrl, pLoad);
+
+         {
+            std::lock_guard<std::mutex> lock (m_mx);
+
+            if (!pLoad->m_bFile_Done)
+            {
+               if (pFile == nullptr)
+               {
+                  pLoad->m_bFile_Done = true;
+                  bFailed = !pLoad->m_bCancelled  &&  !m_bShutdown;
+                  if (bFailed)
+                     Load_Fail (pLoad);
+               }
+               else if (pLoad->m_bCancelled  ||  m_bShutdown)
+               {
+                  pLoad->m_bFile_Done = true;
+                  pFile_Close = pFile;
+               }
+               else pLoad->m_pFile = pFile;
+            }
+         }
+
+         if (pFile_Close)
+            pFile_Close->Close ();
+
+         if (bFailed)
+            m_pEngine->Log (IENGINE::kLOGLEVEL_Error, "RESOURCE", "open failed " + pLoad->m_sUrl);
+      }
+
+      {
+         std::lock_guard<std::mutex> lock (m_mx);
+
+         if (bOpen)
+            pLoad->m_nFile_Busy--;
+
+         pLoad->m_nJob--;
+         m_nJob--;
+         Load_Free_Check (pLoad);
+      }
+
+      m_cv.notify_all ();
+   }
+
+   // The file is read and closed here, at once, and nothing else keeps it. A
+   // file matching a resource already built (same asset index, creation time
+   // and size) is not read at all.
+   void Load_File (RESOURCE_LOAD* pLoad, SNEEZE::FILE* pFile, bool bReady)
+   {
+      bool bTake;
+
+      {
+         std::lock_guard<std::mutex> lock (m_mx);
+
+         bTake = !pLoad->m_bFile_Done;
+         if (bTake)
+         {
+            pLoad->m_bFile_Done = true;
+            pLoad->m_pFile      = nullptr;
+            pLoad->m_nFile_Busy++;
+         }
+      }
+
+      if (bTake)
+      {
+         std::string           sUrl = pLoad->m_sUrl;
+         std::string           sKey;
+         std::vector<uint8_t>  aData;
+         bool                  bRead   = false;
+         bool                  bFailed = false;
+         JOB_RESOURCE_BUILD*   pJob    = nullptr;
+
+         if (bReady)
+            sKey = Key_Resource (pLoad->m_eRead, sUrl, pFile->AssetIx (), pFile->CreatedTime (), pFile->SizeBytes ());
+
+         {
+            std::lock_guard<std::mutex> lock (m_mx);
+
+            if (!pLoad->m_bCancelled  &&  !m_bShutdown)
+            {
+               if (bReady)
+               {
+                  std::unordered_map<std::string, RESOURCE*>::iterator it = m_umpResource.find (sKey);
+
+                  if (it != m_umpResource.end ())
+                     Load_Done (pLoad, it->second);
+                  else bRead = true;
+               }
+               else
+               {
+                  Load_Fail (pLoad);
+                  bFailed = true;
+               }
+            }
+         }
+
+         if (bRead)
+            pFile->ReadData (aData);
+
+         pFile->Close ();
+
+         {
+            std::lock_guard<std::mutex> lock (m_mx);
+
+            if (bRead  &&  !pLoad->m_bCancelled  &&  !m_bShutdown)
+            {
+               if (!aData.empty ())
+               {
+                  pLoad->m_nJob++;
+                  m_nJob++;
+                  pJob = new JOB_RESOURCE_BUILD (this, pLoad, sKey, std::move (aData));
+               }
+               else
+               {
+                  Load_Fail (pLoad);
+                  bFailed = true;
+               }
+            }
+
+            pLoad->m_nFile_Busy--;
+            Load_Free_Check (pLoad);
+         }
+
+         m_cv.notify_all ();
+
+         if (pJob)
+            m_pEngine->Queue_Post_Resource (pJob);
+
+         if (bFailed)
+            m_pEngine->Log (IENGINE::kLOGLEVEL_Error, "RESOURCE", "fetch failed " + sUrl);
+      }
+   }
+
+   void Load_Build (RESOURCE_LOAD* pLoad, const std::string& sKey, const std::vector<uint8_t>& aData)
+   {
+      bool      bBuild;
+      RESOURCE* pResource = nullptr;
+      RESOURCE* pFree     = nullptr;
+
+      {
+         std::lock_guard<std::mutex> lock (m_mx);
+
+         bBuild = !m_bShutdown  &&  !pLoad->m_bCancelled;
+      }
+
+      if (bBuild)
+         pResource = Build (pLoad->m_eRead, pLoad->m_sUrl, aData);
+
+      {
+         std::lock_guard<std::mutex> lock (m_mx);
+
+         if (pResource  &&  m_bShutdown)
+            pFree = pResource;
+         else if (pResource)
+         {
+            std::unordered_map<std::string, RESOURCE*>::iterator it = m_umpResource.find (sKey);
+
+            if (it != m_umpResource.end ())
+            {
+               pFree     = pResource;
+               pResource = it->second;
+            }
+            else
+            {
+               pResource->qwSerial  = ++m_qwSerial_Next;
+               pResource->sKey      = sKey;
+               pResource->tpRelease = std::chrono::steady_clock::now ();
+
+               m_apResource.push_back (pResource);
+               m_umpResource[sKey] = pResource;
+            }
+
+            Load_Done (pLoad, pResource);
+         }
+         else if (bBuild)
+            Load_Fail (pLoad);
+
+         pLoad->m_nJob--;
+         m_nJob--;
+         Load_Free_Check (pLoad);
+      }
+
+      m_cv.notify_all ();
+
+      Resource_Free (pFree);
+   }
+
+   void Retarget_Build (RESOURCE* pResource, RESOURCE* pModel, RESOURCE* pAnimation)
+   {
+      bool                 bBuild;
+      DEP::GLTF_ANIMATION* pRetarget = nullptr;
+
+      {
+         std::lock_guard<std::mutex> lock (m_mx);
+
+         bBuild = !m_bShutdown;
+      }
+
+      if (bBuild)
+      {
+         pRetarget = new DEP::GLTF_ANIMATION ();
+
+         if (Gltf_Vrma_Retarget (*pAnimation->pGltf, pModel->pModel->model, *pRetarget))
+            m_pEngine->Log (IENGINE::kLOGLEVEL_Info, "GLTF", "VRMA retargeted " + std::to_string (pRetarget->aChannel.size ()) + " channels");
+         else
+         {
+            delete pRetarget;
+            pRetarget = nullptr;
+
+            m_pEngine->Log (IENGINE::kLOGLEVEL_Error, "GLTF", "VRMA retarget produced no humanoid channels");
+         }
+      }
+
+      {
+         std::lock_guard<std::mutex> lock (m_mx);
+
+         pResource->pAnimation = pRetarget;
+         pResource->bReady     = (pRetarget != nullptr);
+
+         Ref_Release (pResource);
+         Ref_Release (pModel);
+         Ref_Release (pAnimation);
+         m_nJob--;
+      }
+
+      m_cv.notify_all ();
+   }
+
+private:
+   // -----------------------------------------------------------------------
+   // Helpers (under m_mx, except Build)
+   // -----------------------------------------------------------------------
+
+   static std::string Key_Load (CACHE* pCache, const std::string& sUrl, eRESOURCE_READ eRead)
+   {
+      return std::to_string (reinterpret_cast<uintptr_t> (pCache)) + "\n" + std::to_string (static_cast<int> (eRead)) + "\n" + sUrl;
+   }
+
+   static std::string Key_Resource (eRESOURCE_READ eRead, const std::string& sUrl, uint32_t nAssetIx, const std::string& sCreated, uint64_t nSize)
+   {
+      return std::to_string (static_cast<int> (eRead)) + "\n" + sUrl + "\n" + std::to_string (nAssetIx) + "\n" + sCreated + "\n" + std::to_string (nSize);
+   }
+
+   // A failed load is tried again once RESOURCE_RETRY_SEC has passed, and a
+   // cancelled one at once (a new container may sit where the old one was).
+   static bool Load_IsRetry (const RESOURCE_LOAD* pLoad, std::chrono::steady_clock::time_point tpNow)
+   {
+      return pLoad->m_bCancelled  ||  (pLoad->m_eState == RESOURCE_LOAD::kSTATE_FAILED  &&  tpNow - pLoad->m_tpFailed >= std::chrono::seconds (RESOURCE_RETRY_SEC));
+   }
+
+   static void Ref_Release (RESOURCE* pResource)
+   {
+      if (--pResource->nRef == 0)
+         pResource->tpRelease = std::chrono::steady_clock::now ();
+   }
+
+   void Load_Unindex (RESOURCE_LOAD* pLoad)
+   {
+      std::unordered_map<std::string, RESOURCE_LOAD*>::iterator it = m_umpLoad.find (pLoad->m_sKey);
+
+      if (it != m_umpLoad.end ()  &&  it->second == pLoad)
+         m_umpLoad.erase (it);
+   }
+
+   // Once built, a load is no longer joined: a later ask opens the file again
+   // and reuses the resource if the file matches.
+   void Load_Done (RESOURCE_LOAD* pLoad, RESOURCE* pResource)
+   {
+      pLoad->m_eState    = RESOURCE_LOAD::kSTATE_DONE;
+      pLoad->m_pResource = pResource;
+      pResource->nRef++;
+
+      Load_Unindex (pLoad);
+   }
+
+   static void Load_Fail (RESOURCE_LOAD* pLoad)
+   {
+      pLoad->m_eState   = RESOURCE_LOAD::kSTATE_FAILED;
+      pLoad->m_tpFailed = std::chrono::steady_clock::now ();
+   }
+
+   void Load_Detach (RESOURCE_LOAD* pLoad)
+   {
+      pLoad->m_nHold--;
+      Load_Free_Check (pLoad);
+   }
+
+   // A started load runs to the end even when every hold has left; its
+   // resource then waits in retention.
+   void Load_Free_Check (RESOURCE_LOAD* pLoad)
+   {
+      if (pLoad->m_nHold == 0  &&  pLoad->m_nJob == 0  &&  pLoad->m_nFile_Busy == 0  &&  pLoad->m_pFile == nullptr)
+      {
+         Load_Unindex (pLoad);
+         m_apLoad.erase (std::find (m_apLoad.begin (), m_apLoad.end (), pLoad));
+
+         if (pLoad->m_pResource)
+            Ref_Release (pLoad->m_pResource);
+
+         delete pLoad;
+      }
+   }
+
+   static void File_Take (RESOURCE_LOAD* pLoad, std::vector<RESOURCE_LOAD*>& apLoad_Close, std::vector<SNEEZE::FILE*>& apFile)
+   {
+      if (!pLoad->m_bFile_Done  &&  pLoad->m_pFile)
+      {
+         pLoad->m_bFile_Done = true;
+         pLoad->m_nFile_Busy++;
+
+         apFile.push_back (pLoad->m_pFile);
+         apLoad_Close.push_back (pLoad);
+
+         pLoad->m_pFile = nullptr;
+      }
+   }
+
+   RESOURCE* Resource_Remove (size_t n)
+   {
+      RESOURCE* pResource = m_apResource[n];
+
+      if (!pResource->sKey.empty ())
+      {
+         std::unordered_map<std::string, RESOURCE*>::iterator it = m_umpResource.find (pResource->sKey);
+
+         if (it != m_umpResource.end ()  &&  it->second == pResource)
+            m_umpResource.erase (it);
+      }
+
+      m_apResource[n] = m_apResource.back ();
+      m_apResource.pop_back ();
+
+      return pResource;
+   }
+
+   // Not under m_mx: this is the expensive part, on a RESOURCE agent.
+   RESOURCE* Build (eRESOURCE_READ eRead, const std::string& sUrl, const std::vector<uint8_t>& aData)
+   {
+      RESOURCE*   pResource = nullptr;
+      std::string sError;
+
+      if (eRead == kRESOURCE_READ_ANIMATION)
+      {
+         DEP::GLTF_MODEL* pGltf = new DEP::GLTF_MODEL ();
+
+         if (DEP::GLTF::Load (aData.data (), aData.size (), *pGltf, sError))
+         {
+            pResource = new RESOURCE ();
+
+            pResource->eKind  = kRESOURCE_KIND_ANIMATION;
+            pResource->pGltf  = pGltf;
+            pResource->nBytes = aData.size () * 2;
+         }
+         else
+         {
+            delete pGltf;
+
+            m_pEngine->Log (IENGINE::kLOGLEVEL_Error, "GLTF", "VRMA load failed (" + std::to_string (aData.size ()) + " bytes): " + sError + " " + sUrl);
+         }
+      }
+      else if (IsGltf (aData))
+      {
+         DEP::GLTF_MODEL model;
+
+         if (DEP::GLTF::Load (aData.data (), aData.size (), model, sError))
+         {
+            GLTF_RENDER_MODEL* pModel = new GLTF_RENDER_MODEL ();
+
+            if (Gltf_Render_Model_Build (std::move (model), Mat4_Identity (), *pModel))
+            {
+               uint32_t nVertex = 0;
+               for (const MESH_DATA& mesh : pModel->aMesh)
+                  nVertex += mesh.uCount_Vertex;
+
+               pResource = new RESOURCE ();
+
+               pResource->eKind  = kRESOURCE_KIND_MODEL;
+               pResource->pModel = pModel;
+               pResource->nBytes = Model_Bytes (pModel, aData.size ());
+
+               m_pEngine->Log (IENGINE::kLOGLEVEL_Info, "GLTF", "loaded " + std::to_string (pModel->aMesh.size ()) + " draws, " + std::to_string (nVertex) + " vertices (" + std::to_string (aData.size ()) + " bytes) " + sUrl);
+            }
+            else
+            {
+               delete pModel;
+
+               m_pEngine->Log (IENGINE::kLOGLEVEL_Error, "GLTF", "glTF produced no drawable primitives (" + std::to_string (aData.size ()) + " bytes) " + sUrl);
+            }
+         }
+         else m_pEngine->Log (IENGINE::kLOGLEVEL_Error, "GLTF", "glTF load failed (" + std::to_string (aData.size ()) + " bytes): " + sError + " " + sUrl);
+      }
+      else
+      {
+         int      nW        = 0;
+         int      nH        = 0;
+         int      nChannels = 0;
+         uint8_t* pbPixel   = stbi_load_from_memory (aData.data (), static_cast<int> (aData.size ()), &nW, &nH, &nChannels, 4);
+
+         if (pbPixel)
+         {
+            pResource = new RESOURCE ();
+
+            pResource->eKind   = kRESOURCE_KIND_TEXTURE;
+            pResource->pbPixel = pbPixel;
+            pResource->dim     = { nW, nH };
+            pResource->nBytes  = static_cast<size_t> (nW) * static_cast<size_t> (nH) * 4;
+         }
+         else m_pEngine->Log (IENGINE::kLOGLEVEL_Error, "RESOURCE", "image decode failed (" + std::to_string (aData.size ()) + " bytes) " + sUrl);
+      }
+
+      return pResource;
+   }
+
+   ENGINE*                                            m_pEngine;
+
+   std::mutex                                         m_mx;
+   std::condition_variable                            m_cv;
+   bool                                               m_bShutdown;
+
+   std::vector<RESOURCE_LOAD*>                        m_apLoad;
+   std::unordered_map<std::string, RESOURCE_LOAD*>    m_umpLoad;        // joinable loads, by cache, read and URL
+   std::vector<RESOURCE*>                             m_apResource;
+   std::unordered_map<std::string, RESOURCE*>         m_umpResource;    // reusable resources, by file identity
+   uint64_t                                           m_qwSerial_Next;
+   int                                                m_nJob;           // jobs posted, not yet finished
+};
+
+/***********************************************************************************************************************************
+**  Load callbacks and jobs
+***********************************************************************************************************************************/
+
+void SNEEZE::RESOURCE_LOAD::OnFileReady (SNEEZE::FILE* pFile)
+{
+   m_pImpl->Load_File (this, pFile, true);
+}
+
+void SNEEZE::RESOURCE_LOAD::OnFileFailed (SNEEZE::FILE* pFile)
+{
+   m_pImpl->Load_File (this, pFile, false);
+}
+
+void SNEEZE::JOB_RESOURCE_OPEN::Execute ()
+{
+   m_pImpl->Load_Open (m_pLoad);
+}
+
+void SNEEZE::JOB_RESOURCE_BUILD::Execute ()
+{
+   m_pImpl->Load_Build (m_pLoad, m_sKey, m_aData);
+}
+
+void SNEEZE::JOB_RESOURCE_RETARGET::Execute ()
+{
+   m_pImpl->Retarget_Build (m_pResource, m_pModel, m_pAnimation);
+}
+
+/***********************************************************************************************************************************
+**  RESOURCE_MANAGER
+***********************************************************************************************************************************/
+
+SNEEZE::RESOURCE_MANAGER::RESOURCE_MANAGER (ENGINE* pEngine) :
+   m_pImpl (new Impl (pEngine))
+{
+}
+
+SNEEZE::RESOURCE_MANAGER::~RESOURCE_MANAGER ()
+{
+   delete m_pImpl;
+   m_pImpl = nullptr;
+}
+
+bool SNEEZE::RESOURCE_MANAGER::Initialize ()
+{
+   return true;
+}
+
+const SNEEZE::RESOURCE* SNEEZE::RESOURCE_MANAGER::Want          (RESOURCE_HOLD& Hold, CACHE* pCache, const std::string& sUrl, eRESOURCE_READ eRead)  { return m_pImpl->Want (Hold, pCache, sUrl, eRead); }
+const SNEEZE::RESOURCE* SNEEZE::RESOURCE_MANAGER::Want_Retarget (RESOURCE_HOLD& Hold, const RESOURCE* pModel, const RESOURCE* pAnimation)           { return m_pImpl->Want_Retarget (Hold, pModel, pAnimation); }
+void                    SNEEZE::RESOURCE_MANAGER::Release       (RESOURCE_HOLD& Hold)                                                                {        m_pImpl->Release (Hold); }
+void                    SNEEZE::RESOURCE_MANAGER::Frame_End     ()                                                                                   {        m_pImpl->Frame_End (); }
+const SNEEZE::RESOURCE* SNEEZE::RESOURCE_MANAGER::Own           (GLTF_RENDER_MODEL* pModel)                                                          { return m_pImpl->Own (pModel); }
+void                    SNEEZE::RESOURCE_MANAGER::Own_Release   (const RESOURCE* pResource)                                                          {        m_pImpl->Own_Release (pResource); }
+void                    SNEEZE::RESOURCE_MANAGER::Cache_Close   (CACHE* pCache)                                                                      {        m_pImpl->Cache_Close (pCache); }

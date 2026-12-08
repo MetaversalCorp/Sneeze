@@ -752,11 +752,10 @@ public:
 // -----------------------------------------------------------------------
 // Standalone glTF/GLB preview
 //
-// Builds a render model straight from raw bytes (same pipeline the node
-// resource loader uses -- DEP::GLTF::Load + Gltf_Render_Model_Build) and
-// hangs it off the primary node, which the compositor already renders for
-// any node carrying a model. Preview models are uncached (empty URL key)
-// and deleted on Release. Meant for a context opened with an empty URL: the primary node has no resource reference, so it never spawns a
+// Builds a render model straight from raw bytes (same pipeline the resource
+// manager uses -- DEP::GLTF::Load + Gltf_Render_Model_Build) and hands it to
+// the primary node as its own model, which the compositor draws like any
+// other. Meant for a context opened with an empty URL: the primary node has no resource reference, so it never spawns a
 // fabric and this model is the only thing in the scene. The compositor
 // auto-frames the scene's real metre bounding sphere, so the default
 // orbit frames a single centred model. Seeds a soft ambient fill plus a
@@ -783,9 +782,8 @@ public:
 
             if (Gltf_Render_Model_Build (std::move (model), matPlacement, *pModel))
             {
-               // Takes a ref; a previously-set model (a prior preview) is
-               // released by the setter.
-               m_pNode_Primary->Gltf_Render_Model (pModel);
+               // The node takes it; a prior preview is released.
+               m_pNode_Primary->Model_Own (pModel);
 
                // Low ambient fill so the model's shadowed faces (legs,
                // underside) fall darker, giving a near-white asset enough

@@ -22,17 +22,6 @@ using namespace SNEEZE;
 
 namespace
 {
-   struct MODEL_CACHE_ENTRY
-   {
-      GLTF_RENDER_MODEL* pModel = nullptr;
-      int                nRef   = 0;
-      std::string        sKey;
-   };
-
-   std::mutex                                                    s_mutexCache;
-   std::unordered_map<std::string, MODEL_CACHE_ENTRY*>           s_mapCache;
-   std::unordered_map<GLTF_RENDER_MODEL*, MODEL_CACHE_ENTRY*>    s_mapCacheByPtr;
-
    bool Texture_Decoded (const GLTF_RENDER_MODEL& out, int nTex);
    bool Blend_IsInvisible (const GLTF_RENDER_MODEL& out, int nMat);
    constexpr float dTransmission_Clear = 0.9f;
@@ -2013,80 +2002,4 @@ bool SNEEZE::Gltf_Vrma_Retarget (const DEP::GLTF_MODEL& modelSrc, const DEP::GLT
    }
 
    return bResult;
-}
-
-bool SNEEZE::Gltf_Render_Model_Acquire (const std::string& sKey, GLTF_RENDER_MODEL*& pOut)
-{
-   bool bResult = false;
-
-   pOut = nullptr;
-
-   if (!sKey.empty ())
-   {
-      std::lock_guard<std::mutex> guard (s_mutexCache);
-      auto it = s_mapCache.find (sKey);
-      if (it != s_mapCache.end ())
-      {
-         it->second->nRef++;
-         pOut = it->second->pModel;
-         bResult = true;
-      }
-   }
-
-   return bResult;
-}
-
-void SNEEZE::Gltf_Render_Model_Publish (GLTF_RENDER_MODEL* pModel, const std::string& sKey, GLTF_RENDER_MODEL*& pOut)
-{
-   pOut = pModel;
-
-   if (pModel  &&  !sKey.empty ())
-   {
-      std::lock_guard<std::mutex> guard (s_mutexCache);
-      auto it = s_mapCache.find (sKey);
-      if (it != s_mapCache.end ())
-      {
-         it->second->nRef++;
-         pOut = it->second->pModel;
-         delete pModel;
-      }
-      else
-      {
-         MODEL_CACHE_ENTRY* pEntry = new MODEL_CACHE_ENTRY ();
-         pEntry->pModel = pModel;
-         pEntry->nRef   = 1;
-         pEntry->sKey   = sKey;
-         s_mapCache[sKey] = pEntry;
-         s_mapCacheByPtr[pModel] = pEntry;
-      }
-   }
-}
-
-void SNEEZE::Gltf_Render_Model_Release (GLTF_RENDER_MODEL* pModel)
-{
-   if (pModel)
-   {
-      bool bCached = false;
-
-      {
-         std::lock_guard<std::mutex> guard (s_mutexCache);
-         auto it = s_mapCacheByPtr.find (pModel);
-         if (it != s_mapCacheByPtr.end ())
-         {
-            MODEL_CACHE_ENTRY* pEntry = it->second;
-            bCached = true;
-            pEntry->nRef--;
-            if (pEntry->nRef <= 0)
-            {
-               s_mapCache.erase (pEntry->sKey);
-               s_mapCacheByPtr.erase (it);
-               delete pEntry->pModel;
-               delete pEntry;
-            }
-         }
-      }
-
-      if (!bCached)
-         delete pModel;
-   }
 }

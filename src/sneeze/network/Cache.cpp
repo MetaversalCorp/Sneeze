@@ -12,9 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include <atomic>
-#include <chrono>
-#include <cstdio>
 #include "Network.h"
 
 using namespace SNEEZE;
@@ -105,23 +102,8 @@ public:
    {
       FILE* pFile = nullptr;
 
-      auto tpDbg_0 = std::chrono::steady_clock::now ();
-
       {
          std::lock_guard<std::recursive_mutex> guard (m_mxCache);
-
-         // TEMPORARY LOADDBG -- a slow wait for the cache lock.
-         {
-            static std::atomic<int> s_nDbg_Slow { 0 };
-            double dWait = std::chrono::duration<double, std::milli> (std::chrono::steady_clock::now () - tpDbg_0).count ();
-
-            if (dWait > 5.0  &&  s_nDbg_Slow.fetch_add (1) < 20  &&  m_pContainer)
-            {
-               char szDbg[120];
-               std::snprintf (szDbg, sizeof (szDbg), "slow cache lock wait %.1f ms", dWait);
-               m_pContainer->Context ()->Engine ()->Log (IENGINE::kLOGLEVEL_Info, "LOADDBG", std::string (szDbg));
-            }
-         }
 
          pFile = new FILE (this, m_nNextFileIx++, sUrl, sHash, m_bCacheEnabled, Request);
 
