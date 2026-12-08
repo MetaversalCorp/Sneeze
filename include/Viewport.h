@@ -124,9 +124,12 @@ namespace SNEEZE
          // top of the altitude-relative travel speed.
          // dDeltaSeconds is the elapsed time since the last compositor camera update;
          // key travel is a speed (metres per second), so refresh rate does not change it.
-         void Update (int nDX, int nDY, float dScrollY, bool bMouseLeft, bool bMouseRight,
+         // dPointerX / dPointerY are the pointer's offset from the view centre
+         // (see INPUT); the wheel glides along the ray through it. bKeyShift is
+         // turbo: the keys travel as fast as a steady spin of the wheel.
+         void Update (int nDX, int nDY, float dScrollY, double dPointerX, double dPointerY, bool bMouseLeft, bool bMouseRight,
                       bool bKeyA, bool bKeyS, bool bKeyD, bool bKeyW,
-                      bool bKeySpace, bool bKeyCtrl, float dMoveScale, float dDeltaSeconds);
+                      bool bKeySpace, bool bKeyCtrl, bool bKeyShift, float dMoveScale, float dDeltaSeconds);
 
          // Sets the up frame (see m_adFrame). bKeepLook keeps the look pointing
          // where it was in the world; otherwise the look turns by the shortest
@@ -159,6 +162,13 @@ namespace SNEEZE
          int   nMouseDY    = 0;
          float dScrollY    = 0.0f;
          bool  bMouseLeft  = false;
+
+         // The pointer's offset from the view centre along the camera's right
+         // and up axes, per unit of forward (the tangent of its angle off the
+         // centre). A level, not a delta. 0, 0 = the centre, until the
+         // compositor has published its first camera basis.
+         double dPointerX  = 0.0;
+         double dPointerY  = 0.0;
          bool  bMouseRight = false;
 
          bool  bKeySpace   = false;
@@ -169,6 +179,7 @@ namespace SNEEZE
          bool  bKeyD       = false;
          bool  bKeyW       = false;
          bool  bKeyCtrl    = false;
+         bool  bKeyShift   = false;
 
          // Host-supplied WASD travel multiplier (application-owned preference).
          // A level, not a delta -- it persists across Input_Consume().
@@ -225,9 +236,10 @@ namespace SNEEZE
 
       // --- Input (called by application) ---
 
-      void  Input_Mouse   (int nDX, int nDY, float dScrollY, bool bMouseLeft, bool bMouseRight);
+      // nX, nY: the pointer's viewport pixel (as for Ray_From_Pointer).
+      void  Input_Mouse   (int nX, int nY, int nDX, int nDY, float dScrollY, bool bMouseLeft, bool bMouseRight);
       void  Input_Key     (bool bKeySpace, bool bKeyPlus, bool bKeyMinus,
-                           bool bKeyA, bool bKeyS, bool bKeyD, bool bKeyW, bool bKeyCtrl);
+                           bool bKeyA, bool bKeyS, bool bKeyD, bool bKeyW, bool bKeyCtrl, bool bKeyShift);
 #ifdef TEMPORARY_DIGIT_KEYS
       void  Input_Digit   (unsigned nDigits);
       void  Input_KeyEdge (unsigned nCode);

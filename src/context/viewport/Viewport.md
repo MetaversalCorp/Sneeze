@@ -507,15 +507,18 @@ The camera is a free-fly model. Its state is an eye position plus a facing:
 | Input | Action |
 |-------|--------|
 | Left drag | Turn the head in place (yaw/pitch), no positional change |
-| Scroll wheel | Glide the eye forward/back along the facing ray |
+| Scroll wheel | Glide the eye forward/back along the ray through the pointer (the view centre while dragging), so the point under the pointer stays under it |
 | W / S | Move forward / back along the facing ray |
 | A / D | Strafe left / right |
 | Space / Ctrl | Rise / descend along up |
+| Shift + keys | Turbo: the keys travel as fast as a steady spin of the wheel |
 
 `Update()` evolves this state from one frame of input. Each wheel notch covers
 `SCROLL_FRACTION` (`0.10`) of the travel altitude below (at least `SCROLL_MIN_M`,
 `10` m, so the wheel can lift off a surface). Key travel is a speed of `NAV_SURFACE_CRAWL_MPS + NAV_SPEED_SLOPE * dMoveScale * altitude` metres per
-second (`2.0` and `0.407`), where altitude is `m_dAltitude`, the height above the
+second (`2.0` and `0.407`); with Shift held it is at least `NAV_TURBO_NOTCHES`
+(`10`) wheel notches a second, one altitude per second whatever the move
+scale. Altitude is `m_dAltitude`, the height above the
 nearest body's surface or unloaded system's bounding sphere, so travel is fast in the gulfs between bodies and eases
 to a crawl at any surface, whatever the eye is anchored to. A
 hard floor stops the eye at the surface sphere of Root's body, keeping the
@@ -524,10 +527,11 @@ yaw and pitch in the up frame; Space and Ctrl move along its +Z.
 `MOUSE_SENSITIVITY` is `0.002`.
 
 `Frame (adFrame, bKeepLook)` sets the up frame. With `bKeepLook` the look keeps
-pointing where it was in the world (used when the user accepts a new up, and
-at placement); without it the look turns by the shortest arc that carries the
+pointing where it was in the world (used at placement and while the scene
+streams in); without it the look turns by the shortest arc that carries the
 old up onto the new, as someone standing on the ground tilts with it (used
-when the nearest terrestrial object changes). Yaw and pitch are re-derived in
+when the user accepts a new up, and when the nearest terrestrial object
+changes). Yaw and pitch are re-derived in
 the new frame, pitch held short of the poles. `Forward ()` is the look in world
 axes.
 
@@ -551,6 +555,8 @@ halt ended on its own (the eye is back in the region it came from).
 ## INPUT
 
 POD struct accumulating raw input state per viewport: mouse deltas, scroll,
+the pointer's offset from the view centre (`dPointerX`/`dPointerY`, converted
+from its pixel with the camera basis the compositor last published),
 button state, key state. Written by the host application via `Input_Mouse()` / `Input_Key()`.
 Consumed by `Input_Consume()` (resets accumulated deltas). Protected by
 `m_mxInput` (std::mutex).

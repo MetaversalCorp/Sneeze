@@ -2332,10 +2332,12 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
       // can be nearer the eye than its bounding sphere, so travel slows for it
       // before its bodies arrive (see View_Altitude). A surface is not one --
       // it is its body's own drawn sphere (SPHERE_BUILD) -- and neither is a
-      // ring, a flat annulus the eye may fly through, which holds nothing.
+      // ring, a flat annulus the eye may fly through, which holds nothing. An
+      // attachment point holds its attached fabric, walked once it arrives.
       double dRing_Inner;
       double dRing_Outer;
-      if (nType >= 0  &&  nType != RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_SURFACE  &&  wfChild.dSize > 0.0  &&  (bSkipChildren  ||  pNode->Node_Count () == 0)
+      bool   bChildren_Walked = !bSkipChildren  &&  (pNode->Node_Count () > 0  ||  (pNode->Fabric_Attachment ()  &&  pNode->Fabric_Attachment ()->Node_Root ()));
+      if (nType >= 0  &&  nType != RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_SURFACE  &&  wfChild.dSize > 0.0  &&  !bChildren_Walked
       &&  !static_cast<RMAP::MAP::MAP_OBJECT_CELESTIAL*> (pObj)->Ring (static_cast<uint8_t> (wfParent.nType), dRing_Inner, dRing_Outer))
          aBound.push_back ({ vWorld, wfChild.dSize });
 
@@ -3127,9 +3129,9 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       // gesture drags the control instead of turning the head.
       bool bLook = Input.bMouseLeft  &&  !pViewport->Ray_Captured ();
 
-      View.Update (Input.nMouseDX, Input.nMouseDY, Input.dScrollY, bLook, Input.bMouseRight,
+      View.Update (Input.nMouseDX, Input.nMouseDY, Input.dScrollY, Input.dPointerX, Input.dPointerY, bLook, Input.bMouseRight,
                    Input.bKeyA, Input.bKeyS, Input.bKeyD, Input.bKeyW,
-                   Input.bKeySpace, Input.bKeyCtrl, Input.dMoveScale, dDeltaSeconds);
+                   Input.bKeySpace, Input.bKeyCtrl, Input.bKeyShift, Input.dMoveScale, dDeltaSeconds);
 
       // Read the engine config once per frame (GetConfig locks). bMovement gates the
       // TEMPORARY movement diagnostic just below. Read here (not per node) so the
@@ -4129,12 +4131,13 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       // -- a body's bound, a star system's or a galaxy's, either way, even
       // straight back -- halts the view: the wheel and keys do nothing and the
       // host tells the user their orientation will change. Until they click
-      // (VIEWPORT::Reorient) the old up stays; on the click the new up is taken
-      // with the look kept where it was. Within one region a new source (the
-      // nearest terrestrial object changed) snaps up at once, tilting the look
-      // with the ground. A placement takes whatever up it lands in, and so does
-      // any change before the user first moves: that is the scene streaming
-      // in, not a crossing.
+      // (VIEWPORT::Reorient) the old up stays; on the click the camera turns by
+      // the shortest arc from the old up to the new, so the look keeps its
+      // angle to up. Within one region a new source (the nearest terrestrial
+      // object changed) snaps up at once, tilting the look with the ground in
+      // the same way. A placement takes whatever up it lands in, and so does
+      // any change before the user first moves, with the look kept where it
+      // was: that is the scene streaming in, not a crossing.
       {
          const NODE* pRegion   = Up.pRegion ? Region_Key (Up.pRegion->pNode) : nullptr;
          const NODE* pSource   = Up.pSource ? Up.pSource->pNode : nullptr;
@@ -4157,7 +4160,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
          }
          else if (!rState.m_bUp_Known  ||  bAccept  ||  (pRegion != rState.m_pUp_Region  &&  !rState.m_bUp_Settled))
          {
-            View.Frame (adUp, true);
+            View.Frame (adUp, !bAccept);
             View.m_bHalted        = false;
             rState.m_bUp_Known    = true;
             rState.m_pUp_Region   = pRegion;

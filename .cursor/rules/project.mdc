@@ -1555,7 +1555,7 @@ The anchor file log (`anchor_diag.log`) was deleted from Gezundheit on 2026-12-0
 - **Pushed (2026-12-07):** Halogen `v1.1.28` (`9abac49` on `master`; both
   manifests pin it) and Map `phase2-celestial` `7d7a4e1`. Both checkouts of Map
   and of Halogen sit on those commits.
-- **Committed 2026-12-08, not pushed:** the build-break fix (`<mutex>`), the
+- **Committed and pushed 2026-12-08:** the build-break fix (`<mutex>`), the
   resource manager, per-store single-flight and which way is up, in Sneeze,
   Gezundheit (on top of Dave's XYZRP commits), Rubidium and Artemis (on top of
   Dave's commits).
@@ -1681,6 +1681,13 @@ Gezundheit carries all of Sneeze's Phase 2 work; both apps run and look right.
   spheres, skipping any the eye is inside (so a still-loading system cannot trap
   the eye at crawl speed). The wheel steps `SCROLL_FRACTION` (0.10) of that same
   altitude, at least `SCROLL_MIN_M` (10 m) so it can lift off a surface.
+- **Wheel toward the pointer, Shift turbo (Dean, 2026-12-08, both engines +
+  both apps).** The wheel glides along the ray through the pointer (the
+  centre while dragging), so the point under it stays under it;
+  `Input_Mouse` takes the pointer pixel first. Shift makes key travel as fast
+  as a steady wheel spin (`NAV_TURBO_NOTCHES` 10 notches a second, one
+  altitude per second, ignoring move scale); `Input_Key` takes `bKeyShift`
+  last.
 - **Mercury teleport loop fixed (Gezundheit only; Sneeze never had it).**
   Gezundheit fed the root's radii only before the walk, so the frame after a hop
   ran `VIEW::Update`'s surface floor with the OLD root's surface radius around
@@ -1716,10 +1723,16 @@ Gezundheit carries all of Sneeze's Phase 2 work; both apps run and look right.
 ### Which way is up (Dean, 2026-12-08)
 
 The design, settled in conversation. Built in both engines and both apps
-(2026-12-08); Dean ran it in Artemis: "works well enough". Two known bugs,
-deferred by Dean: dismissing the reorientation message does not change the
-camera's orientation, and on the way back from Alpha Centauri the camera got
-stuck half way and could not move. The message boxes are to be discussed.
+(2026-12-08); Dean ran it in Artemis: "works well enough". Accepting a new up
+turns the look by the shortest arc between the two ups (it used to keep the
+look still, so dismissing the message seemed to do nothing). Entering Earth's
+atmosphere that turn is only the ~23 deg from the ecliptic pole to Earth's spin
+axis; the 90 deg turn Dean expects (forward into the planet becomes down) needs
+terrestrial objects in the data. The "stuck on the way back from Alpha
+Centauri" bug was the Solar System's attachment point (C-94, no children of its
+own) counting as an unloaded system, so travel slowed toward its bound without
+end; an attachment point whose fabric has arrived no longer gathers a
+`BOUND_BUILD`. The message boxes are to be discussed.
 How it is built is in `Control.md` "Which way is up" and
 `Viewport.md` "VIEW" (`VIEW::m_adFrame`, `m_bHalted`, `IVIEWPORT::OnReorient`,
 `VIEWPORT::Reorient`; the apps show a message box). Choices made while building
@@ -1775,13 +1788,12 @@ not listed.
 4. Confirm `fColor` arrives correctly from the live map service.
 
 *Camera*
-5. Which way is up (see there): built in both engines; the two deferred bugs
- (no reorientation on dismiss; stuck on the way back from Alpha Centauri) and
- the message boxes.
+5. Which way is up (see there): built in both engines; the message boxes.
 
 *Engine*
-6. Slow cached load: the compositor-driven resource manager (below), built in
- both engines; Dean to test further.
+6. Resource manager (below): solved the slow load (Dean, 2026-12-08: everything
+ loads quickly, with or without the cache). Yinch built something similar for
+ GLBs and will consolidate the two; it is expected to grow from here.
 7. Whether XYZRP and `MAPAUTH` go into Sneeze (Dean), and the hardcoded login
  string in `MAPAUTH` (Dave).
 8. `.gltf` files whose buffers and images are separate files.
@@ -1869,6 +1881,9 @@ orbit-length: 0.33 }`, `solarsystem#earth { orbit-color: blue }`.
   share by URL alone, since the same URL can map to different cached copies by
   container (persona, organization, namespace). Attachment points (subtype 255)
   are not in scope and stay as they are.
+- **Result (Dean, 2026-12-08).** Everything loads quickly, with or without
+  the cache. Yinch had built something similar for GLBs; he likes this
+  approach and will consolidate the two.
 - **As built (both engines).** Names (Dean:
   "We can always change them later"): `RESOURCE_MANAGER` (engine singleton,
   `src/sneeze/resource/`, `ENGINE::Resource_Manager`), `RESOURCE` (one built,

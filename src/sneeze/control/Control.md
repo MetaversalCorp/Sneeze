@@ -263,7 +263,8 @@ re-arms it; a `Scene_Invalidate` does not.
 above the nearest surface among the same candidates as the camera root, or
 above the bounding sphere of any celestial node whose children the walk did
 not visit (not yet streamed in, or collapsing; gathered as `BOUND_BUILD`, and
-skipped while the eye is inside one; a ring is never one), never more than its height above the
+skipped while the eye is inside one; a ring is never one, nor an attachment
+point whose fabric has arrived), never more than its height above the
 root's surface, into `VIEW::m_dAltitude`. That sets the next frame's key
 travel speed and wheel step (Viewport.md "VIEW"). Approaching any body slows
 the eye whatever it is anchored to, and before the body has loaded: a small
@@ -328,8 +329,8 @@ frame:
   wheel and keys do nothing) and calls `IVIEWPORT::OnReorient (true, sFrom,
   sTo)` with the two regions' names ("the surface of Earth", "Solar System",
   "open space"). The old up stays until the host calls `VIEWPORT::Reorient`
-  on the user's click; then the new up is taken with the look kept where it
-  was. Returning to the accepted region first ends the halt and calls
+  on the user's click; then the new up is taken and the look turns by the
+  shortest arc between the two ups, keeping its angle to up. Returning to the accepted region first ends the halt and calls
   `OnReorient (false, ...)`.
 - A placement (pose, or a preview re-frame) takes whatever up it lands in, and
   so does any change before the user first moves after it (`m_bUp_Settled`):

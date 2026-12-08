@@ -33,6 +33,7 @@ static constexpr float PI_F = 3.14159265358979f;
 // move-scale (about 0.1625), the Moon's height above Earth (3.78e8 m) -> 25e6 m/s.
 static constexpr double NAV_SURFACE_CRAWL_MPS = 2.0;    // fixed touchdown speed at the surface (ignores move-scale)
 static constexpr double NAV_SPEED_SLOPE       = 0.407;  // m/s per metre of altitude at move-scale 1.0
+static constexpr double NAV_TURBO_NOTCHES     = 10.0;   // Shift: keys travel as fast as this many wheel notches a second (ignores move-scale)
 
 // ===========================================================================
 // Impl
@@ -157,7 +158,7 @@ public:
    // Input
    // ---------------------------------------------------------------------------
 
-   void Input_Mouse (int nDX, int nDY, float dScrollY, bool bMouseLeft, bool bMouseRight)
+   void Input_Mouse (int nX, int nY, int nDX, int nDY, float dScrollY, bool bMouseLeft, bool bMouseRight)
    {
       std::lock_guard<std::mutex> guard (m_mxInput);
 
@@ -166,10 +167,25 @@ public:
       m_Input.dScrollY += dScrollY;
       m_Input.bMouseLeft = bMouseLeft;
       m_Input.bMouseRight = bMouseRight;
+
+      if (m_Basis.bValid)
+         Pointer_Offset (nX, nY, m_Input.dPointerX, m_Input.dPointerY);
+   }
+
+   // A viewport pixel's offset from the view centre along the camera's right
+   // and up axes, per unit of forward. Caller holds m_mxInput and has checked
+   // m_Basis.bValid.
+   void Pointer_Offset (int nX, int nY, double& dSx, double& dSy) const
+   {
+      double dNdcX = ((static_cast<double> (nX) + 0.5) / static_cast<double> (m_Basis.nWidth)) * 2.0 - 1.0;
+      double dNdcY = 1.0 - ((static_cast<double> (nY) + 0.5) / static_cast<double> (m_Basis.nHeight)) * 2.0;
+
+      dSx = dNdcX * m_Basis.dTanHalf * m_Basis.dAspect;
+      dSy = dNdcY * m_Basis.dTanHalf;
    }
 
    void Input_Key (bool bKeySpace, bool bKeyPlus, bool bKeyMinus,
-                   bool bKeyA, bool bKeyS, bool bKeyD, bool bKeyW, bool bKeyCtrl)
+                   bool bKeyA, bool bKeyS, bool bKeyD, bool bKeyW, bool bKeyCtrl, bool bKeyShift)
    {
       std::lock_guard<std::mutex> guard (m_mxInput);
 
@@ -181,6 +197,7 @@ public:
       m_Input.bKeyD     = bKeyD;
       m_Input.bKeyW     = bKeyW;
       m_Input.bKeyCtrl  = bKeyCtrl;
+      m_Input.bKeyShift = bKeyShift;
    }
 
 #ifdef TEMPORARY_DIGIT_KEYS
@@ -240,12 +257,11 @@ public:
 
       bool bResult = false;
 
-      if (m_Basis.bValid  &&  m_Basis.nWidth > 0  &&  m_Basis.nHeight > 0)
+      if (m_Basis.bValid)
       {
-         double dNdcX = ((static_cast<double> (nX) + 0.5) / static_cast<double> (m_Basis.nWidth)) * 2.0 - 1.0;
-         double dNdcY = 1.0 - ((static_cast<double> (nY) + 0.5) / static_cast<double> (m_Basis.nHeight)) * 2.0;
-         double dSx   = dNdcX * m_Basis.dTanHalf * m_Basis.dAspect;
-         double dSy   = dNdcY * m_Basis.dTanHalf;
+         double dSx;
+         double dSy;
+         Pointer_Offset (nX, nY, dSx, dSy);
 
          dDx = m_Basis.aForward[0] + m_Basis.aRight[0] * dSx + m_Basis.aUp[0] * dSy;
          dDy = m_Basis.aForward[1] + m_Basis.aRight[1] * dSx + m_Basis.aUp[1] * dSy;
@@ -886,15 +902,15 @@ void VIEWPORT::Resize (int nWidth, int nHeight)
 // Input
 // ---------------------------------------------------------------------------
 
-void VIEWPORT::Input_Mouse (int nDX, int nDY, float dScrollY, bool bMouseLeft, bool bMouseRight)
+void VIEWPORT::Input_Mouse (int nX, int nY, int nDX, int nDY, float dScrollY, bool bMouseLeft, bool bMouseRight)
 {
-   m_pImpl->Input_Mouse (nDX, nDY, dScrollY, bMouseLeft, bMouseRight);
+   m_pImpl->Input_Mouse (nX, nY, nDX, nDY, dScrollY, bMouseLeft, bMouseRight);
 }
 
 void VIEWPORT::Input_Key (bool bKeySpace, bool bKeyPlus, bool bKeyMinus,
-                          bool bKeyA, bool bKeyS, bool bKeyD, bool bKeyW, bool bKeyCtrl)
+                          bool bKeyA, bool bKeyS, bool bKeyD, bool bKeyW, bool bKeyCtrl, bool bKeyShift)
 {
-   m_pImpl->Input_Key (bKeySpace, bKeyPlus, bKeyMinus, bKeyA, bKeyS, bKeyD, bKeyW, bKeyCtrl);
+   m_pImpl->Input_Key (bKeySpace, bKeyPlus, bKeyMinus, bKeyA, bKeyS, bKeyD, bKeyW, bKeyCtrl, bKeyShift);
 }
 
 #ifdef TEMPORARY_DIGIT_KEYS
@@ -1141,9 +1157,9 @@ void VIEWPORT::VIEW::Frame (const double adFrame[9], bool bKeepLook)
       m_dTheta = static_cast<float> (std::atan2 (-vLocal.dY, -vLocal.dX));
 }
 
-void VIEWPORT::VIEW::Update (int nDX, int nDY, float dScrollY, bool bMouseLeft, bool bMouseRight,
+void VIEWPORT::VIEW::Update (int nDX, int nDY, float dScrollY, double dPointerX, double dPointerY, bool bMouseLeft, bool bMouseRight,
                              bool bKeyA, bool bKeyS, bool bKeyD, bool bKeyW,
-                             bool bKeySpace, bool bKeyCtrl, float dMoveScale, float dDeltaSeconds)
+                             bool bKeySpace, bool bKeyCtrl, bool bKeyShift, float dMoveScale, float dDeltaSeconds)
 {
    // Free-fly camera. The eye (m_vPosition) is the state; the facing is yaw
    // (m_dTheta, about the up frame's +Z) and pitch (m_dPhi), so the horizon
@@ -1197,21 +1213,39 @@ void VIEWPORT::VIEW::Update (int nDX, int nDY, float dScrollY, bool bMouseLeft, 
    double dSpeedMps = NAV_SURFACE_CRAWL_MPS
                     + NAV_SPEED_SLOPE * static_cast<double> (dMoveScale) * dAltitude;
 
+   // Shift is turbo: the keys travel as fast as a steady spin of the wheel.
+   if (bKeyShift)
+      dSpeedMps = std::max (dSpeedMps, NAV_TURBO_NOTCHES * SCROLL_FRACTION * std::max (dAltitude, SCROLL_MIN_M));
+
    // The pre-move eye: the surface floor below needs it for the skim normal.
    double dStartX = m_vPosition.dX;
    double dStartY = m_vPosition.dY;
    double dStartZ = m_vPosition.dZ;
 
-   // Wheel glides the eye along the full facing ray toward screen centre; each notch
-   // covers a fixed fraction of the same altitude that sets the travel speed, so
-   // it eases in on whatever is nearest. Positive scroll moves closer.
+   // Wheel glides the eye along the ray through the pointer (the view centre
+   // while the drag turns the head): moving straight toward a point keeps it
+   // under the pointer. Each notch covers a fixed fraction of the same altitude
+   // that sets the travel speed, so it eases in on whatever is nearest.
+   // Positive scroll moves closer.
    if (dScrollY != 0.0f)
    {
-      double dGlide = static_cast<double> (dScrollY) * std::max (dAltitude, SCROLL_MIN_M) * SCROLL_FRACTION;
+      double dGlide  = static_cast<double> (dScrollY) * std::max (dAltitude, SCROLL_MIN_M) * SCROLL_FRACTION;
+      double dPointX = bMouseLeft ? 0.0 : dPointerX;
+      double dPointY = bMouseLeft ? 0.0 : dPointerY;
 
-      m_vPosition.dX += vFwd.dX * dGlide;
-      m_vPosition.dY += vFwd.dY * dGlide;
-      m_vPosition.dZ += vFwd.dZ * dGlide;
+      // The camera's screen up: right x forward.
+      double dCamUpX = vRight.dY * vFwd.dZ - vRight.dZ * vFwd.dY;
+      double dCamUpY = vRight.dZ * vFwd.dX - vRight.dX * vFwd.dZ;
+      double dCamUpZ = vRight.dX * vFwd.dY - vRight.dY * vFwd.dX;
+
+      double dRayX   = vFwd.dX + vRight.dX * dPointX + dCamUpX * dPointY;
+      double dRayY   = vFwd.dY + vRight.dY * dPointX + dCamUpY * dPointY;
+      double dRayZ   = vFwd.dZ + vRight.dZ * dPointX + dCamUpZ * dPointY;
+      double dRayLen = std::sqrt (dRayX * dRayX + dRayY * dRayY + dRayZ * dRayZ);
+
+      m_vPosition.dX += dRayX / dRayLen * dGlide;
+      m_vPosition.dY += dRayY / dRayLen * dGlide;
+      m_vPosition.dZ += dRayZ / dRayLen * dGlide;
    }
 
    // WASD slides relative to facing; Space / Ctrl lift along the frame's up. A

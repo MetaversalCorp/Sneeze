@@ -25,8 +25,8 @@ auto* pViewportHost = new VIEWPORT_HOST ();   // implements IVIEWPORT
 pContext->Viewport ()->Activate (pViewportHost);
 
 // Application event loop feeds input to the viewport
-pContext->Viewport ()->Input_Mouse (dx, dy, scroll, bLeft, bRight);
-pContext->Viewport ()->Input_Key (bSpace, bPlus, bMinus);
+pContext->Viewport ()->Input_Mouse (x, y, dx, dy, scroll, bLeft, bRight);
+pContext->Viewport ()->Input_Key (bSpace, bPlus, bMinus, bA, bS, bD, bW, bCtrl, bShift);
 
 // Teardown
 pContext->Viewport ()->Deactivate ();
