@@ -316,10 +316,19 @@ namespace SNEEZE
       float   TrailLength () const;
 
       // Simulation clock in ticks (1/64 s of TT since J2000.0). Time_Reset
-      // sets it to the wall clock; Time returns it, advanced since the last
-      // reset or rate change by the elapsed real time times TimeScale.
+      // sets it to the wall clock and Time (ttNow) to a given instant; Time ()
+      // returns it, advanced since the last set or rate change by the elapsed
+      // real time times TimeScale.
       void    Time_Reset ();
+      void    Time       (int64_t ttNow);
       int64_t Time       () const;
+
+      // UTC as ISO-8601 ("2027-01-01T00:00:00Z") to and from the clock's
+      // ticks. Time_Parse takes an optional fraction of a second and needs the
+      // trailing Z; it returns false, leaving ttTime alone, for anything else.
+      // Time_Format writes whole seconds.
+      static bool        Time_Parse  (const std::string& sTime, int64_t& ttTime);
+      static std::string Time_Format (int64_t ttTime);
 
       // Primary-fabric gate. The compositor makes no attempt to place or frame
       // the camera until the primary fabric has been resolved -- i.e. its
@@ -360,7 +369,7 @@ namespace SNEEZE
 
       std::chrono::steady_clock::time_point     m_tpLastFrame;
       std::chrono::steady_clock::time_point     m_tpLastCameraUpdate;
-      int64_t                                   m_tmNow;
+      int64_t                                   m_ttNow;
 
       int    m_nFrameCount;
       int    m_nPresentCount;

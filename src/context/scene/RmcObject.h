@@ -50,7 +50,7 @@ namespace SNEEZE
       enum eSCALE : uint8_t
       {
          kFOV  = 0,   // on-screen size is a fraction of the framed view
-         kNODE = 1,   // metres = Bound.Max.xy * accumulated Transform.Scale
+         kNODE = 1,   // metres = Bound.xy * accumulated Transform.Scale
       };
 
       enum eBILLBOARD : uint8_t

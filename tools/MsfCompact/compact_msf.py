@@ -112,16 +112,36 @@ def compact_node (node, stats):
     # Orbit: keep only the non-zero elements.
     jOrb = node.get ("Orbit", {}) or {}
     oOut = {}
-    for k in ("dA", "dB", "tmOrigin", "tmPeriod"):
+    for k in ("dA", "dB", "dtxOrigin", "dtxPeriod"):
         if k in jOrb and jOrb[k] != 0:
+            oOut[k] = jOrb[k]
+    for k in ("Precession", "Axis"):
+        if k in jOrb and any (float (v) != 0.0 for v in jOrb[k]):
             oOut[k] = jOrb[k]
     if oOut:
         out["Orbit"] = oOut
 
-    # Bound: drop a zero box.
-    jBnd = node.get ("Bound", {}) or {}
-    if "Max" in jBnd and not near (jBnd["Max"], [0.0, 0.0, 0.0]):
-        out["Bound"] = { "Max": jBnd["Max"] }
+    # Tilt (a body's axial precession): keep it if non-zero.
+    jTilt = node.get ("Tilt", {}) or {}
+    if "Precession" in jTilt and any (float (v) != 0.0 for v in jTilt["Precession"]):
+        out["Tilt"] = { "Precession": jTilt["Precession"] }
+
+    # Spin (a surface) and Ring (a ring): keep only the non-zero elements.
+    for sKey, aKey in (("Spin", ("dtxOrigin", "dtxPeriod")), ("Ring", ("dInner", "dOuter"))):
+        jSrc = node.get (sKey, {}) or {}
+        sOut = {}
+        for k in aKey:
+            if k in jSrc and jSrc[k] != 0:
+                sOut[k] = jSrc[k]
+        if sOut:
+            out[sKey] = sOut
+
+    # Bound: drop a zero box. An older file nests it as { "Max": [...] }.
+    aBnd = node.get ("Bound") or []
+    if isinstance (aBnd, dict):
+        aBnd = aBnd.get ("Max") or []
+    if aBnd and not near (aBnd, [0.0, 0.0, 0.0]):
+        out["Bound"] = aBnd
 
     # Properties: keep every field that is exactly non-zero, EXACT values. Use a
     # strict != 0 test (NOT the epsilon): fColor is a denormal-packed colour
@@ -129,7 +149,7 @@ def compact_node (node, stats):
     # is huge - never round or epsilon-drop these.
     jProp = node.get ("Properties", {}) or {}
     pOut = {}
-    for k in ("fMass", "fGravity", "fColor", "fBrightness", "fReflectivity"):
+    for k in ("fMass", "fGravity", "fColor", "fTemperature", "fBrightness", "fReflectivity"):
         if k in jProp and float (jProp[k]) != 0.0:
             pOut[k] = jProp[k]
     if pOut:

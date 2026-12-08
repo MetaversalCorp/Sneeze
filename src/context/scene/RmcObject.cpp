@@ -41,12 +41,21 @@
 #define NODE_KEY_TRANSFORM_ROTATION     "Rotation"
 #define NODE_KEY_TRANSFORM_SCALE        "Scale"
 #define NODE_KEY_ORBIT                  "Orbit"
-#define NODE_KEY_ORBIT_PERIOD           "tmPeriod"
-#define NODE_KEY_ORBIT_ORIGIN           "tmOrigin"
+#define NODE_KEY_ORBIT_PERIOD           "dtxPeriod"
+#define NODE_KEY_ORBIT_ORIGIN           "dtxOrigin"
 #define NODE_KEY_ORBIT_A                "dA"
 #define NODE_KEY_ORBIT_B                "dB"
+#define NODE_KEY_ORBIT_PRECESSION       "Precession"
+#define NODE_KEY_ORBIT_AXIS             "Axis"
+#define NODE_KEY_TILT                   "Tilt"
+#define NODE_KEY_TILT_PRECESSION        "Precession"
+#define NODE_KEY_SPIN                   "Spin"
+#define NODE_KEY_SPIN_PERIOD            "dtxPeriod"
+#define NODE_KEY_SPIN_ORIGIN            "dtxOrigin"
+#define NODE_KEY_RING                   "Ring"
+#define NODE_KEY_RING_INNER             "dInner"
+#define NODE_KEY_RING_OUTER             "dOuter"
 #define NODE_KEY_BOUND                  "Bound"
-#define NODE_KEY_BOUND_MAX              "Max"
 #define NODE_KEY_PROPERTIES             "Properties"
 #define NODE_KEY_PANEL_WIDTH            "nWidth"
 #define NODE_KEY_PANEL_HEIGHT           "nHeight"
@@ -61,6 +70,7 @@
 #define NODE_KEY_CELESTIAL_GRAVITY      "fGravity"
 #define NODE_KEY_CELESTIAL_BRIGHTNESS   "fBrightness"
 #define NODE_KEY_CELESTIAL_REFLECTIVITY "fReflectivity"
+#define NODE_KEY_CELESTIAL_TEMPERATURE  "fTemperature"
 #define NODE_KEY_PROPERTIES_COLOR       "fColor"
 
 namespace SNEEZE
@@ -234,6 +244,15 @@ namespace SNEEZE
          }
       }
 
+      // Several keys share one map-object field, which Map reads by the object's
+      // type. Precession (rad/tick) shares Position: Orbit.Precession is an
+      // orbiting system's element rates, Tilt.Precession a body's axial
+      // precession; neither object uses its Position (an orbit takes its
+      // position from the ellipse, a body sits at its parent's origin). Spin (a
+      // surface) and Ring (a ring) share Orbit, Orbit.Axis (a system's node axis)
+      // shares fBrightness and fReflectivity, and fTemperature (a star, kelvin)
+      // shares fColor. Keys are read as given, whatever the type; where two share
+      // a field, the later one below wins.
       if (j.contains (NODE_KEY_TRANSFORM))
       {
          const auto& tr = j[NODE_KEY_TRANSFORM];
@@ -245,14 +264,32 @@ namespace SNEEZE
       if (j.contains (NODE_KEY_ORBIT))
       {
          const auto& o = j[NODE_KEY_ORBIT];
-         Map_Object_Pod.Orbit.Celestial.tmPeriod = o.value (NODE_KEY_ORBIT_PERIOD, static_cast<int64_t> (0));
-         Map_Object_Pod.Orbit.Celestial.tmOrigin = o.value (NODE_KEY_ORBIT_ORIGIN, static_cast<int64_t> (0));
+         Map_Object_Pod.Orbit.Celestial.dtxPeriod = o.value (NODE_KEY_ORBIT_PERIOD, static_cast<int64_t> (0));
+         Map_Object_Pod.Orbit.Celestial.dtxOrigin = o.value (NODE_KEY_ORBIT_ORIGIN, static_cast<int64_t> (0));
          Map_Object_Pod.Orbit.Celestial.dA       = o.value (NODE_KEY_ORBIT_A, 0.0);
          Map_Object_Pod.Orbit.Celestial.dB       = o.value (NODE_KEY_ORBIT_B, 0.0);
+         if (o.contains (NODE_KEY_ORBIT_PRECESSION)) Vec (o[NODE_KEY_ORBIT_PRECESSION], Map_Object_Pod.Transform.d3Position, 3);
       }
 
-      if (j.contains (NODE_KEY_BOUND)  &&  j[NODE_KEY_BOUND].contains (NODE_KEY_BOUND_MAX))
-         Vec (j[NODE_KEY_BOUND][NODE_KEY_BOUND_MAX], Map_Object_Pod.Bound.d3Max, 3);
+      if (j.contains (NODE_KEY_TILT)  &&  j[NODE_KEY_TILT].contains (NODE_KEY_TILT_PRECESSION))
+         Vec (j[NODE_KEY_TILT][NODE_KEY_TILT_PRECESSION], Map_Object_Pod.Transform.d3Position, 3);
+
+      if (j.contains (NODE_KEY_SPIN))
+      {
+         const auto& s = j[NODE_KEY_SPIN];
+         Map_Object_Pod.Orbit.Celestial.dtxPeriod = s.value (NODE_KEY_SPIN_PERIOD, static_cast<int64_t> (0));
+         Map_Object_Pod.Orbit.Celestial.dtxOrigin = s.value (NODE_KEY_SPIN_ORIGIN, static_cast<int64_t> (0));
+      }
+
+      if (j.contains (NODE_KEY_RING))
+      {
+         const auto& r = j[NODE_KEY_RING];
+         Map_Object_Pod.Orbit.Celestial.dA = r.value (NODE_KEY_RING_OUTER, 0.0);
+         Map_Object_Pod.Orbit.Celestial.dB = r.value (NODE_KEY_RING_INNER, 0.0);
+      }
+
+      if (j.contains (NODE_KEY_BOUND))
+         Vec (j[NODE_KEY_BOUND], Map_Object_Pod.Bound.d3Max, 3);
 
       if (j.contains (NODE_KEY_PROPERTIES))
       {
@@ -346,8 +383,21 @@ namespace SNEEZE
                }
             }
 
+            if (p.contains (NODE_KEY_CELESTIAL_TEMPERATURE)  &&  p[NODE_KEY_CELESTIAL_TEMPERATURE].is_number ())
+               nColor = static_cast<uint32_t> (p[NODE_KEY_CELESTIAL_TEMPERATURE].get<double> ());
+
             memcpy (&Map_Object_Pod.Properties.Celestial.fColor, &nColor, sizeof (float));
          }
+      }
+
+      // After Properties, which always writes fBrightness and fReflectivity.
+      if (j.contains (NODE_KEY_ORBIT)  &&  j[NODE_KEY_ORBIT].contains (NODE_KEY_ORBIT_AXIS))
+      {
+         double d2Axis[2] = {};
+
+         Vec (j[NODE_KEY_ORBIT][NODE_KEY_ORBIT_AXIS], d2Axis, 2);
+         Map_Object_Pod.Properties.Celestial.fBrightness   = static_cast<float> (d2Axis[0]);
+         Map_Object_Pod.Properties.Celestial.fReflectivity = static_cast<float> (d2Axis[1]);
       }
    }
 }

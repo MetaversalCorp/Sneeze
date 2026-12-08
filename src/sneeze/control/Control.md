@@ -162,7 +162,7 @@ coordinates stay small; positions are world coordinates, so at astronomical
 distances from the world origin the double-precision world position itself
 coarsens (about 2,000 km at 1e22 m).
 
-**Simulation clock.** Each frame starts by setting `VIEWPORT::m_tmNow` from
+**Simulation clock.** Each frame starts by setting `VIEWPORT::m_ttNow` from
 `VIEWPORT::Time()`, the tab's simulation clock in ticks of 1/64 s of TT since
 J2000.0, the timeline the celestial data is stated on. That clock restarts at the wall clock on every primary-fabric
 load and runs at the tab's time scale (`VIEWPORT::TimeScale`, simulated seconds
@@ -194,7 +194,10 @@ compositor only scales the result.
 origin is moved to its barycentre: `Node_Counterweight` asks the parent system's
 object for its shift (`MAP_OBJECT_CELESTIAL::Counterweight`, reaching the
 children through the node), and `Node_LocalTRS` adds it to every child's
-position after spread. `Node_ExtentMeasured` adds it to the positions it
+position after spread. Map balances the children's true positions, so the
+shift is scaled by the spread factor of the first massive child system (in
+every system so far, all of a system's massive child systems share one factor),
+keeping the drawn origin their balance point at any spread. `Node_ExtentMeasured` adds it to the positions it
 measures, and the orbit-trail build carries it in each trail's parent frame, so
 the Sun sits off its system's origin and Earth off its planet system's, by
 their true barycentric offsets.
@@ -237,7 +240,10 @@ scene has real extent, the compositor places the camera once per scene: an
 authored pose (`Data.Camera` `Position`/`Rotation`, or the URL query; see
 `CameraFrame.h`) sets the eye and facing there, against the world origin with
 no root body, and the next frame re-roots it; with no pose it frames the whole
-scene. Roll is discarded. Afterwards the camera is the user's. A new `SCENE*`
+scene. A pose is in true world metres; `Spread_Point` maps it into the spread
+world by keeping its true offset from the smallest celestial node whose bound
+contains it, so a pose 1.5 AU from the Sun in the universe fabric stays 1.5 AU
+from the Solar System whatever the spread. Roll is discarded. Afterwards the camera is the user's. A new `SCENE*`
 re-arms it; a `Scene_Invalidate` does not.
 
 **Travel speed.** After traversal, `View_Altitude` measures the eye's height
@@ -315,13 +321,17 @@ viewport's spread slider (`Spread_Factor`) is the only thing that moves bodies
 off their true positions, and at its default of 1 it does nothing.
 
 **Surfaces draw from their own object.** A `SURFACE` is drawn as a sphere of its
-own radius (`Radius()`, its own bound), wrapped in its own texture, with its own
-colour as the untextured fallback. Its parent body contributes only what is the
-body's: its own bound, the top of its atmosphere (`SPHERE_BUILD::dBoundM`), and
-its type (a star's surface is emissive; a planet's or moon's is terrestrial and
-may carry the camera). Only the surface of a body (star, planet, moon, debris) is
-drawn as a sphere; a satellite or transport is not spherical and draws through
-its 3D model.
+own radius (`Radius()`, its own bound), wrapped in its own texture. Its parent
+body contributes only what is the body's: its own bound, the top of its
+atmosphere (`SPHERE_BUILD::dBoundM`), and its type (a star's surface is
+emissive; a planet's or moon's is terrestrial and may carry the camera). Only
+the surface of a body (star, planet, moon, debris) is a sphere; a satellite or
+transport is not spherical and draws through its 3D model. A planet's or
+moon's surface draws nothing until its resource has arrived, and nothing at all
+without one. A star's surface draws at once, in its star's colour until it has a
+texture (see "Stars"). Its
+sphere is still gathered from the moment the surface is resident, so the
+anchor, the altitude and the surface floor see the body before it is drawn.
 
 **Pixel gates.** At the flatten seam each body is measured by its drawn
 diameter in pixels (`Sphere_Pixels`, using the pixels per radian at
@@ -405,8 +415,16 @@ then decides, per trail:
 system nor a star body draws a placeholder. A star is never hidden: its sphere
 is drawn at least `STAR_MIN_PX = 2` pixels across, so it shrinks with distance
 down to a small dot and holds there, with no switch. Only the drawn size changes; the light's
-reference distance and the camera anchor use the true radius. The compositor
-submits no star field (`SubmitStarfield` is unused).
+reference distance and the camera anchor use the true radius. A star body
+carries its temperature, an integer in kelvin, in the bits of its `fColor`;
+`ColorFromKelvin` turns it into the star's colour: the blackbody spectrum seen
+through the CIE 1931 observer, relative to a star at `STAR_WHITE_K = 5900` (the
+Sun is white), brightest channel 1, encoded like an authored `0xRRGGBB` (3000 K
+reads `0xFFC376`, 10000 K `0xBFD5FF`). It colours the star's light and an
+untextured star surface; a star without a temperature is white. The compositor
+submits no star field; the renderer's batched star field is compiled out
+(`#ifdef STARFIELD`) and kept for reference until stars in space return with
+the shader work.
 
 **Rings.** A debris body sitting directly on a planet or moon body is a ring
 (`MAP_OBJECT_CELESTIAL::Ring` gives its inner and outer radii). Once its own
@@ -425,14 +443,24 @@ three axes (X red, Y green, Z blue), the equator (yellow), the longitude 0 and
 body orbits: the origin of the frame its nearest orbiting ancestor moves in
 (Earth -> the solar-system root; the Moon -> Earth's planet system, whether the
 orbit sits on the Moon or on a moon system). Orbit fields on the surface itself
-are ignored. Traversal records one `GUIDE_BUILD` per surface
-(metres, unit axes, true radius); `Guides_Build` turns it into curves at the
-flatten seam, with the rings just above the sphere. Tube thickness is
+are ignored. Every celestial system (`IsCounterweight`: star systems and the
+four system types) emits one pastel-blue line along its +Z through its origin,
+which the counterweight makes its barycenter, out to its bound each way (its
+measured extent without one); a body circling the line shows the counterweight
+at work. Traversal records one `GUIDE_BUILD` per surface (metres, unit axes,
+true radius) and per system (`bSystem`, its bound in place of the radius);
+`Guides_Build` turns it into curves at the flatten seam, with the rings just
+above the sphere and a system line's points halved toward the barycenter and
+toward the eye (`GUIDE_SYSTEM_HALVINGS = 24`) so no span swells into a wedge.
+A system line is drawn once its bound passes the guide pixel gate, as thin as a
+moon trail (`GUIDE_SCREEN_SYSTEM`). Otherwise tube thickness is
 `GUIDE_SCREEN_FRAC` of each point's distance from the eye, a constant on-screen
 width. Guides follow the pixel gate and the atmosphere rule above. The surface
 cache keeps the guides as last built (world metres); they are rebuilt only once
-the centre's motion, the axes' turn, the radius change or the camera distance
-would move them by `GUIDE_ERROR_PX = 0.5` on screen (`Guide_Error`), and
+the centre's motion, the axes' turn, the reach's change (`Guide_Reach`) or the
+camera's move would change them by `GUIDE_ERROR_PX = 0.5` on screen
+(`Guide_Error`), judged at the guides' nearest distance to the camera
+(`Guide_Near`: for a system's axis, the eye's distance to the line), and
 otherwise re-emitted from the cache, placed relative to the camera.
 
 **Models.** A node whose glTF/GLB has loaded (`NODE::Gltf_Render_Model`) emits
@@ -463,12 +491,13 @@ the rest of the scene.
 
 **Lighting.** The compositor produces two kinds of light. **Placed lights**
 (point/spot): `TraverseNode` gathers a `LIGHT_BUILD` from every `STAR` celestial
-node (a point light at the star's world position) and every explicit
-`MAP_OBJECT_LIGHT` node (see `Scene.md`). A light node's colour comes from
-`Properties.Light.fColor`, its intensity from `Properties.Light.fBrightness`, and
-its subtype selects point or spot. A placed light's position is a real metre
-world position (1:1, no render scale). A spot additionally aims down the node's
-local -Z (rotated by its world frame) with a cone from `fOpeningAngle`/`fFalloffAngle`.
+node (a point light at the star's world position, in its temperature's colour;
+see "Stars") and every explicit `MAP_OBJECT_LIGHT` node (see `Scene.md`). A
+light node's colour comes from `Properties.Light.fColor`, its intensity from
+`Properties.Light.fBrightness`, and its subtype selects point or spot. A placed
+light's position is a real metre world position (1:1, no render scale). A spot
+additionally aims along the node's local +X (rotated by its world frame) with a
+cone from `fOpeningAngle`/`fFalloffAngle`.
 These are pushed with `RENDERER::SetLights`. **Scene-global** ambient and
 directional ("sun") are *not* light nodes — they are scene properties authored in
 the primary fabric's `"Primary"` block, read straight off the `SCENE`

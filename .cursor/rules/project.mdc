@@ -16,57 +16,6 @@ All `*.md` files (this one and per-module docs) describe **what the system is ri
 - **No revision history.** Do not record what was deleted, what used to exist, what was refactored, or the history of decisions. The doc describes the current state only.
 - **Watch for the drift pattern.** The natural tendency is to append context after each change until the doc becomes an archaeological record. Resist this. After making code changes, re-read the `.md` and ask: "Does every line describe something that exists right now?" Delete everything that doesn't.
 
-### The `docs/` wiki (the public reference manual)
-
-> **OBSOLETE FOR THIS REPO.** The curated `docs/` wiki has been moved out of Sneeze to `MetaversalCorp/SneezeDoc`; the in-repo `docs/` tree and its publish workflow no longer exist here. Everything in this subsection (five tiers, front-matter contract, DocDrift maintenance loop, the "open decision for Jim" on wiki backend) describes machinery that now lives in the other repo. Retained verbatim only until the joint `project.mdc` cleanup removes it. The per-module `src/**/*.md` docs remain the in-repo reference.
-
-`docs/` is a **separate body of documentation** from the per-module `src/**/*.md` files described above. It is a cohesive, navigable reference manual written for newcomers — evaluators, integrators, and contributors coming in cold — and is intended to be **published to the project wiki**. Do not confuse the two:
-
-- **`src/**/*.md`** — terse, per-module reference notes living beside the code. Treated as *unverified hints* (see below).
-- **`docs/**/*.md`** — the curated wiki. Prose-first, organized into five tiers, written from the code itself.
-
-**Authoring is AI-maintained, source-of-truth is the code.** These pages are written and kept current primarily by AI coding agents working directly from the source tree. The **single source of truth is the code** (`include/*.h` + the current `src/` implementation). The `src/**/*.md` notes, `OMB_Architecture_*.md`, and this `project.mdc` are *unverified hints* — when a hint and the code disagree, the code is right. Every page is written by reading the code, not by paraphrasing other docs.
-
-**Structure.** Five tiers, each a folder under `docs/` with an `index.md`:
-- **Overview** — what the OMB is, core vocabulary, the open standards Sneeze builds on.
-- **Architecture** — engine/host split, lifecycle, fabric loading, threading, trust & isolation, coding conventions.
-- **Systems** — one page per subsystem (engine, control, context, container, scene, network, storage, console, viewport, msf, persona, wasm, spirv, compute, xr, ui).
-- **API** — one folder per public header in `include/`, one page per class.
-- **Guides** — embedding, building, contributing.
-
-`docs/Home.md` is the landing page. `docs/STYLE.md` is the **authoring contract** (tiers, page template, front-matter schema, voice, the rule that the wiki never names a specific browser product or any application that embeds Sneeze — "the engine" / "a host application" only). Read `STYLE.md` before writing or editing any wiki page.
-
-**Front matter links each page to the code.** Every page begins with YAML front matter; two fields make the doc-to-code dependency explicit and checkable:
-
-```yaml
-sources:
-  - include/Scene.h
-  - src/context/scene/Scene.cpp
-verified: <commit-sha>
-```
-
-- **`sources`** — the repo-relative code files the page documents (hand-maintained).
-- **`verified`** — the commit the page was last checked against. Set this to the current `HEAD` when you write or re-verify a page.
-
-**Drift detection — `tools/DocDrift/`.** `tools/DocDrift/docdrift.py` (Python 3 stdlib only, read-only) is the mechanical half of the maintenance loop. For each page it runs `git log <verified>..HEAD -- <sources>` and flags any page whose listed sources changed since it was verified (or whose source was deleted). It never edits docs. Flags: `--strict` (exit non-zero on drift; default is warn-only), `--quiet`, `--docs DIR`. See `tools/DocDrift/README.md`.
-
-**The maintenance loop:** (1) run DocDrift; (2) open each flagged page and compare against current code — code wins; (3) fix the page and bump its `verified` to the current `HEAD`.
-
-**Known limitation:** `sources` is hand-maintained, so DocDrift catches changes to files a page *lists*, not coverage a page *forgot* to list. When you add a source file to a subsystem, add it to the relevant page's `sources`.
-
-**Automation / CI (the next step — for whoever owns publishing).** Two pieces are meant to live in CI:
-1. **Drift check** — run `python tools/DocDrift/docdrift.py` as a **warn-only** check (no `--strict`) so drift is surfaced on a pull request without blocking the merge. Promote to `--strict` later if the team wants a hard gate.
-2. **Wiki publish** — on merge to the main branch, a CI job syncs `docs/**/*.md` to the wiki. `docs/` in this repo stays the editable source; the wiki is a publish *target*. `docs/Home.md` is the landing page.
-
-   **Open decision (for Jim): which backend, which determines the transform.** The docs are deliberately nested (`docs/overview/...`, `docs/api/scene/SCENE.md`) with relative links between pages and per-page nav footers. How that maps depends on the wiki backend:
-   - **GitHub/GitLab repo wiki** (a separate `<repo>.wiki.git` repo) — pages are effectively *flat* and links use page names, not file paths. Publishing needs a **transform step**: flatten filenames (e.g. `api/scene/SCENE.md` → `API-Scene-SCENE`) and rewrite relative links to match, plus generate a `_Sidebar.md` for navigation. A CI job clones the wiki remote, runs the transform over `docs/`, and pushes.
-   - **Static-site generator** (MkDocs / Docusaurus / similar) deployed to Pages — maps the nested structure and relative links **~1:1**, no flattening, and adds search + a real nav tree. Usually the nicer result if the "wiki" can be a docs *site*. This is the recommended route if the team is open to it.
-   - **Confluence / other hosted wiki** — needs an API-based push (convert + upload per page) rather than a git push.
-
-   The pages were authored to stay portable across all of these (relative links, nav footers, `Home.md`), so the choice is open. **Next action when this is picked up:** confirm the backend, then build the merge-to-main workflow plus the matching transform/sidebar script (or SSG config). No transform is needed for the SSG route; the flatten+rewrite script is the deliverable for a repo-wiki route.
-
-**On the first commit of `docs/`:** every page currently carries `verified:` set to the commit that was `HEAD` while the wiki was authored, so DocDrift reports everything as current at that point. That commit becomes the baseline; once later commits land, re-running DocDrift tracks drift normally. No manual re-baselining is needed after the initial commit.
-
 ## Overview
 
 **OMBI** (Open Metaverse Browser Initiative) is an organizational unit under the Metaverse Standards Forum. Its mission is to define and build a reference implementation of the Open Metaverse Browser (OMB).
@@ -183,7 +132,7 @@ After Phase 3 landed, Dean enumerated five remaining jobs. Status:
 2. **Reset/Clear the cache — DONE (committed).** See detail below. This job subsumed and resolved the previously-deferred "Rules relocation" and "`m_nNextAssetIx` rehoming" items.
 3. **GLB files — DONE (committed).** See detail below.
 4. **Home page — DONE (committed).**
-5. **Documentation — the curated `docs/` wiki has been moved out of this repo** to `MetaversalCorp/SneezeDoc` (git: `Move wiki deploy to MetaversalCorp/SneezeDoc`, `Removed authoring wiki docs`, `Removing Docs`). The in-repo `docs/` tree and its wiki-publish workflow no longer exist here; the per-module `src/**/*.md` docs remain the in-repo reference. (The `docs/`-wiki apparatus section near the top of this file, plus `tools/DocDrift` and the `docs/` directory-structure entry, is now obsolete for this repo — flagged for removal in the joint `project.mdc` cleanup.)
+5. **Documentation - DONE.** The curated wiki moved out of this repo to `MetaversalCorp/SneezeDoc` (not updated for any work since; Dean: "We can do SneezeDoc later"). The per-module `src/**/*.md` docs are the in-repo reference.
 
 ### Item 1 detail — Storage change-notification fan-out (DONE)
 
@@ -256,7 +205,7 @@ The "clear cache and reload" feature for the multi-origin browser. Code complete
 1. **`src/deps/gltf/` (the dependency wrapper).** `DEP::GLTF::Load(bytes, model, sError)` (static) parses a GLB/glTF blob via fastgltf into a renderer-agnostic CPU `GLTF_MODEL` (meshes/materials/textures/node-hierarchy of the default scene). Flat, renderer-ready vertex streams; **textures kept encoded** (no image codec pulled into the loader). See `Gltf.md`.
 2. **`src/context/viewport/GltfMesh.cpp` (the bridge).** Free function `SNEEZE::Gltf_Render_Model_Build(DEP::GLTF_MODEL, matPlacement, GLTF_RENDER_MODEL& out)` flattens the node hierarchy (composing each node transform under `matPlacement`, baking the result into each `MESH_DATA::m16`), decodes base-color textures to RGBA8 via `IMAGE::Decode`, resolves materials, and computes a world-space AABB → `aCenter`/`dRadius`. `MESH_DATA` and `GLTF_RENDER_MODEL` are declared in `Viewport.h` (we folded the former `GltfMesh.h` into `Viewport.h` per the "one header per system" rule). `GLTF_RENDER_MODEL` owns its source model + decoded textures; `aMesh` entries **borrow** into that storage, so the model must outlive any submitted frame (same lifetime contract as `PANEL_DATA`).
 3. **`MAP_OBJECT` (storage).** The built `GLTF_RENDER_MODEL*` lives on the **base** `MAP_OBJECT` (not on NODE), via `Gltf_Render_Model()` getter / `Gltf_Render_Model(GLTF_RENDER_MODEL*)` setter — mirrors `Get/SetTexture`. Published write-once with an atomic acquire/release flag (immutable model → lockless read); freed in `MAP_OBJECT::Impl::~Impl`. Rationale (Dean): a model is *visual appearance*, which belongs on MAP_OBJECT; exposing it on NODE (which manages only relational/structural data) was a leak. And because it is on the base class, a model can sit at **any** level — celestial, terrestrial, or physical.
-4. **`Compositor.cpp` (render).** `TraverseNode` emits a node's model **independent of class**: a class-agnostic `pObj->Gltf_Render_Model()` block (gated only by skipping `action:` resources) emits one `MESH_BUILD` per `MESH_DATA` at the node's world frame and extends `dMaxReach` by the model's bounding sphere (so the single auto-frame render-scale frames it). The PHYSICAL branch's grounded-box is now only a **fallback when there is no model** (`!pModel`). `Execute_Render` applies the scene's `dRenderScale` to each mesh transform and calls `pRenderer->SubmitMeshes`.
+4. **`Compositor.cpp` (render).** `TraverseNode` emits a node's model **independent of class**: a class-agnostic `pObj->Gltf_Render_Model()` block (gated only by skipping `action:` resources) emits one `MESH_BUILD` per `MESH_DATA` at the node's world frame and extends `dMaxReach` by the model's bounding sphere (so the auto-frame and clip planes enclose it). The PHYSICAL branch's grounded-box is now only a **fallback when there is no model** (`!pModel`). `Execute_Render` narrows each mesh transform to float and calls `pRenderer->SubmitMeshes` -- everything renders 1:1 in real metres (Gezundheit removed the per-scene render scale entirely; precision comes from scene inversion).
 
 **Fetch is by URL, dispatch is by content (NODE refactor).** There is **one** resource path on `NODE::Impl`, not one per type. `Resource_Request()` opens the file; `OnFileReady` → `Resource_Load(bytes)` sniffs the bytes: binary GLB (ASCII `glTF` magic) or glTF JSON (leading `{`) → `Gltf_Load` (parse + `Gltf_Render_Model_Build` + hand to MAP_OBJECT); anything else → `Texture_Load` (stb_image). Removed the old URL-extension sniff (`IsGltfUrl`), the dual `Texture_Request`/`Gltf_Request` methods, and the `m_bGltf_Request` flag. (`bSubtype == 255` still routes to `SCENE::Fabric_Spawn` before any fetch.)
 
@@ -272,13 +221,6 @@ The "clear cache and reload" feature for the multi-origin browser. Code complete
 - **`.gltf` JSON with external buffers/images is not resolved.** `DEP::GLTF::Load` takes a byte buffer; external `.bin`/image URIs would need a base-path / custom data getter wired into fastgltf. **GLB (self-contained) is the working path**; embedded-data-URI `.gltf` would also work. Content-sniff accepts JSON glTF, but it won't fully load until URI resolution is added.
 - **Celestial double-render (latent, harmless).** The mesh-emit block is independent of the class chain, so a celestial node that *also* carried a GLB would render both its procedural sphere/star and the GLB. Not a real scenario today; if a model should *replace* the procedural celestial visual, add a `!pModel` guard to the celestial branch.
 - **A Cursor 3.5.x-on-Windows tooling bug** wrote new files as UTF-16LE (corrupting C++/CMake). Workaround in force: create/overwrite files via PowerShell `UTF8Encoding($false)` and byte-verify (no embedded `0x00`). Dean keeps a re-pasteable RULE block for this.
-
-### Item 5 (docs) note — what this session touched
-
-Per-module `src/**/*.md` reconciled for the GLB work: new `src/deps/gltf/Gltf.md`; `src/context/viewport/Viewport.md` (MESH_DATA/GLTF_RENDER_MODEL/SubmitMeshes/GltfMesh bridge); `src/context/scene/Scene.md` (NODE fetch-by-content, MAP_OBJECT visual-appearance accessors, removed the stale injected-test-panel prose). The curated **`docs/` wiki was NOT touched** for the GLB work — it remains part of the big Item 5 reconciliation (still `verified: 92fdc1c`, stale). `docs/api/viewport/RENDERER.md` in particular does not yet mention `SubmitMeshes`/meshes.
-
-Deferred / open items (still outstanding):
-- **Wiki (`docs/`) reconciliation (BIG, = Item 5, not started).** The curated wiki under `docs/` (systems + API pages for network/console/storage, `verified: 92fdc1c`) is stale all the way back to *before Phase 1*: there is no `CACHE` page; `api/network/NETWORK.md` still documents the monolithic pre-split per-`CONTEXT` `NETWORK` (`NETWORK(CONTEXT*)`, `File_Open`/`File_Enum`/`SetCacheEnabled`/`Clear`/`Reset()`/`Rules_Add`, single `m_mxNetwork`, `Initialize(bool bReset)`); `docs/systems/network.md` still describes the `rules.json`/staleness-rules model. Bringing the wiki current requires Phase 1+2+3 + the Item-2 reset rework reconciliation, not a touch-up. Done so far for docs: front-matter `sources:` paths repointed `src/context/{...}` → `src/sneeze/{...}` (so DocDrift still resolves), plus an earlier session's storage-callback fixes to `ICONTEXT.md`/`SILO.md` bodies; `verified:` left at `92fdc1c` and most bodies left stale (correctly flagged by DocDrift). The accurate, current references are the per-module `src/sneeze/**/*.md` docs and this file.
 
 ## Design Principles
 
@@ -310,7 +252,7 @@ These conventions carry over from the existing JavaScript codebase:
 - **Trailing comma in initializer lists.** Last item still gets `,` for easy reordering.
 - **No split lines.** Keep function calls, declarations on one line regardless of length.
 - **No executable code in headers.** Header files contain declarations only. All implementations go in `.cpp` files.
-- **Hungarian notation.** All variables carry type prefixes: `p` pointer/object, `d` double/float, `n` number, `s` string, `b` bool, `a` array, `tm` time, `fn` function, `ump` unordered_map, `map` ordered map, `mx` mutex, `cv` condition_variable, `th` thread, `pth` pointer-to-thread. Member variables: `m_` prefix (e.g. `m_pHost`, `m_apNode`, `m_mxControl`).
+- **Hungarian notation.** All variables carry type prefixes: `p` pointer/object, `d` double/float, `n` number, `s` string, `b` bool, `a` array, `tm` ticks (1/64 s) since 1601 UTC, `tt` ticks since J2000.0 TT, `dtx` 64-bit tick offset or period (e.g. `dtxPeriod`), `fn` function, `ump` unordered_map, `map` ordered map, `mx` mutex, `cv` condition_variable, `th` thread, `pth` pointer-to-thread. Member variables: `m_` prefix (e.g. `m_pHost`, `m_apNode`, `m_mxControl`).
 - **Types, classes, constants: ALL CAPS.** `FABRIC`, `NODE`, `MAP_OBJECT`, `ANARI_RENDERER`.
 - **Functions: Capital first letter.** `Initialize()`, `Shutdown()`.
 - **Method naming: `Object_Action` pattern.** `Node_Add()`, `Node_Remove()`, `Queue_Post_Fetch()`. For getters, the action is dropped: `Node_Root()`, `Fabric_Parent()`. Boolean getters use `IsX()`. Simple owner-pointer accessors are just the name: `Host()`, `Scene()`, `Engine()`.
@@ -383,8 +325,8 @@ Refs below are copied from `deps/dependencies.json` (the authoritative source �
 | Dependency | Ref | Purpose |
 |------------|-----|---------|
 | ANARI-SDK | next_release (branch) | Rendering abstraction API |
-| Halogen | v1.1.21 (tag, Metaversal) | ANARI device on Filament |
-| Filament | v1.71.0.mv.3 (tag, Metaversal fork) | PBR rendering engine |
+| Halogen | v1.1.28 (tag, Metaversal) | ANARI device on Filament |
+| Filament | v1.71.0.mv.7 (tag, Metaversal fork) | PBR rendering engine |
 | Vox | main (branch, Metaversal) | GPU compute dispatch (Vulkan/DX12/Metal) |
 | SPIRV-Headers | vulkan-sdk-1.4.341.0 (tag) | SPIR-V spec headers (dep of SPIRV-Tools) |
 | SPIRV-Tools | vulkan-sdk-1.4.341.0 (tag) | SPIR-V validation |
@@ -405,7 +347,7 @@ Refs below are copied from `deps/dependencies.json` (the authoritative source �
 | websocketpp | 0.8.2 (tag) | WebSocket client on asio (used directly by NETWORK's SOCKET; also dep of socketio/RMAP) |
 | socket.io-client-cpp | 3b7be7e… (commit) | Socket.IO client (dep of RMAP) |
 | RMAP | main (branch, Metaversal) | Realtime model-access/networking (`RMAP::RMAP`) |
-| Map | main (branch, Metaversal) | C++ library on RMAP (`Map::Map`) |
+| Map | phase2-celestial (branch, Metaversal; temporary until Phase 2 merges it to main) | C++ library on RMAP (`Map::Map`) |
 
 Build-time tools required: CMake 3.20+, C++17 compiler, Rust/Cargo (Wasmtime), Python 3 (**required by the build scripts themselves** — the manifest/`depgraph.py` tooling runs on every invocation — and by glslang codegen), Go + NASM (BoringSSL on Windows), Git.
 
@@ -467,35 +409,9 @@ builds\windows-x64\install\release\bin\SignMsf.exe --verify <name>.msf --trust t
 
 A good sign prints `Signed <out> (<n> bytes)`; a good verify prints `Signature:   VERIFIED` and dumps the cert chain + payload. Always verify after signing.
 
-## Examples Suite (fabric authoring tutorials)
+## Engine features from the examples work
 
-> **HANDED OFF + REMOVED FROM THIS REPO.** The examples effort has been handed to another team member, and the in-repo `examples/` tree no longer exists here. Everything below documents work that is now out of this repo's scope; the engine-side features it drove (documented under "Engine features landed to support the examples") did land in Sneeze and are committed. This whole section is flagged for removal in the joint `project.mdc` cleanup. The engine-features subsection should be kept (relocated) — the tutorial narrative should not.
-
-A progressive, copy-and-edit set of runnable fabric examples that accompanies the seven `docs/guides/authoring-*.md` pages. Motivated by two pieces of feedback on the original wiki: (a) the docs were hard to find, and (b) they were hard to follow and needed explicit examples a reader could copy and edit. This is a deliberately slow, arduous effort for Dean (he budgeted ~1 hour per example and expects worse); the intent is to go basic-to-complex, one example at a time. Example 01 was expensive largely because it doubled as foundation-laying (the engine features below plus establishing the README voice/conventions); subsequent examples should go faster.
-
-**Repo layout.** `examples/` at the repo root, one numbered folder per example (`examples/01-stool/`). Each example folder holds the fabric source (`<name>.json`) plus a `README.md` walkthrough. Shared, reusable assets live in `examples/assets/` (the GLB models) and modules are referenced under a shared `examples/wasm/` (the stock `map.wasm`). The 5 shared GLBs are `Stool.glb`, `Tin.glb`, `Container.glb`, `Bucket.glb`, `Crate.glb`.
-
-**URL / deploy convention.** URL root is `https://cdn.rp1.com/sneeze/examples/`. Fabrics are deployed **flat at the examples root** (e.g. `https://cdn.rp1.com/sneeze/examples/stool.json`) — the deployed URL does **not** mirror the numbered repo folder (`01-stool/`). Shared `assets/` and `wasm/` sit as siblings at that examples root, so a fabric at the root references `assets/Stool.glb` and `wasm/map.wasm` as simple folder-relative paths.
-
-**Asset pipeline (documented for reuse).** The 5 GLBs were built from CC0 downloads (unpacked glTF 2.0 or OBJ) entirely via `npx` (Node 22, no global installs): `gltf-pipeline` packs an unpacked `.gltf`+`.bin`+textures into a single `.glb`; `obj2gltf -b` converts an OBJ (crate). Then a `sharp`-based optimizer downscales textures to 1024px max and re-encodes (JPEG q80 for color/metallic-roughness, PNG kept for normal maps), yielding ~90-97% size reduction (e.g. Stool 41.8MB -> 1.35MB). FoodContainer4's body used `KHR_materials_transmission` (rendered clear) so the transmission extension was stripped and the material set to OPAQUE. Sneeze's stb-based decoder only accepts jpeg/png (no KTX2).
-
-**Example 01 (`examples/01-stool/`).** `stool.json`: map-managed, `container` `"example-stool"`, empty `services`, one module `wasm/map.wasm` (no `hash` — hashing deferred to a later example), and a single-node `data` tree: one physical node `Head.Self = "P-?"` named `"Stool"` with `Resource.sReference = "assets/Stool.glb"`. `README.md`: beginner-facing walkthrough (plain language, why/what/how, every field explained; house style for these docs = no newline mid-sentence/paragraph, ASCII only, no smugness). Confirmed rendering live. Wiki pages added: `docs/examples/index.md` (the Examples index) and `docs/examples/01-stool.md` (the per-example page, front-matter `verified: 10a5afd`, cross-linked to the authoring guides, links back to the repo source folder for copy/edit). `docs/Home.md` gained a `### 6. Examples` section and an examples pointer in the "Choose your path" authoring bullet (addressing the discoverability complaint). The five documentation tiers in `docs/STYLE.md` were left as-is; Examples is a new sixth grouping on Home only.
-
-**Example 02 (`examples/02-stool-and-bucket/`) — DONE.** `stool-and-bucket.json`: same map-managed shape as 01, `container` `"example-stool-bucket"`, and a small **tree** — the Stool (`P-?`) is the root with `Children`: a Bucket (`P-?`, `Transform.Position [0.0, 0.428, 0.0]`) and three **spot** lights (`L-?`, `bType: 4`) Key/Fill/Rim, each with `Position`, `Rotation` (aim), `fBrightness`, and a cone (`fOpeningAngle`/`fFalloffAngle`). Teaches three new ideas: `Children` (the scene as a tree), `Transform` placement, and authoring your own lights. `README.md` in the house voice; wiki page `docs/examples/02-stool-and-bucket.md` added (front-matter `verified: afe1ecd`, `nav.prev: 01-stool.md`) and wired into `docs/examples/index.md` (item 2), `docs/Home.md` (`### 6. Examples` bullet), and Example 01's `nav.next` + footer. A warning-sign emoji (⚠️ = U+26A0 U+FE0F, valid UTF-8) was added to the heading of every "This is not the preferred way..." section across both example READMEs and both wiki pages (Dean's request; he confirmed a UTF-8 emoji in the docs is fine). Deferred for 02: a preview screenshot in the README (parked until spot-light rendering is fixed).
-
-**Example 03 (`examples/03-signing/`) — DONE (topic changed from the old plan).** The old "Example 03 = attach a separate fabric as a child" plan was **renumbered to Example 04**; Example 03 is now **"Publishing a Signed Spatial Fabric."** It **reuses Example 02's exact scene** (stool + bucket + three spot lights, Z-up values) with **no scene change** — the two new ideas are (1) pinning the module with a `hash` and (2) signing the fabric into a `.msf`. Files: `signed-stool-and-bucket.json` (payload = Example 02 scene + `container` `"example-signed"` + module `hash`), `signed-stool-and-bucket.msf` (the **real** signed artifact, 5041 bytes), plus a companion `building-signmsf.md`. Module hash = `sha256-96d4c0b6f98adb9819e1f242aa6664d7bd825025dc0159b1ca4420ea08e6c857` (the stock `map.wasm`). SRI form is `sha256-<lowercase hex>`, **case-sensitive**, engine accepts sha256/384/512 (verified against `Fabric.cpp` `ParseSriHash` + `Asset.cpp` `ComputeFileHash`); PowerShell gen: `"sha256-" + (Get-FileHash -Algorithm SHA256 map.wasm).Hash.ToLower()`.
-
-- **Signing-tool reframe (Dean's key decision this session).** `SignMsf` (source `tools/SignMsf/`) is the reference implementation, but **Artemis has the identical signing/verifying built in** — verified live: `Artemis.exe --sign --payload ... --key ... --cert ... --chain ... --out ...` and `Artemis.exe --verify ... --trust ...`. IMPORTANT asymmetry: Artemis **requires an explicit `--sign` flag** to enter CLI mode (without it, it launches the GUI — this bit me twice before I read `Artemis/src/cli/MsfCli.cpp`); `SignMsf` **infers** signing from `--payload`+`--out` and needs no flag. Both produce byte-identical output. So the README/wiki **lead with Artemis** (the 99/100 authors who will never build from source), and the build-it-yourself recipe was split to a **second page** (`examples/03-signing/building-signmsf.md` + wiki `docs/examples/building-signmsf.md`).
-- **Naming exception (Dean, explicit):** it is OK to **name "Artemis" by name** in these example docs, as a reference to a freely-available useful tool (like git / python / cmake / rust / cargo / go / nasm) — a deliberate exception to the wiki `STYLE.md` "never name a specific browser product" rule, which otherwise still stands everywhere else in the wiki.
-- **Test credentials (dumped + verified generic, no Metaversal info).** `tests/certs/`: `provider-key.pem` (sign with), `provider-cert.pem` (leaf "Test Provider", embedded in the `.msf`), `ca-cert.pem` (root "OMB Test Root CA"; `--chain` when signing, `--trust` when verifying). All three certs were dumped to confirm they carry only generic "OMBI Test" / "Test Provider" identities.
-- **SignMsf build recipe (learned this session — the normal build does NOT build it, and neither does building Artemis).** From the Sneeze checkout root, two steps: `.\scripts\build-windows.ps1 -Fresh` (**only reconfigures the CMake tree; does NOT rebuild deps** — needed because a stale build tree did not know the `SignMsf` target) then `cmake --build builds\windows-x64\build --target SignMsf --config Release`. Output at `builds\windows-x64\install\release\bin\SignMsf.exe`. Linux/macOS: `./scripts/build-linux.sh --fresh` + `cmake --build builds/<platform>/build --target SignMsf --config Release`.
-- **Wiki + wiring.** `docs/examples/03-signing.md` (front-matter `verified: c9029f4`, `nav.prev: 02-stool-and-bucket.md`) mirrors the README: the ⚠️ warning moved to the **top** (trust computed-but-not-enforced, same pattern as 01/02), Step 3 "The signing tool" (Artemis + link to build page), Steps 4/5 sign/verify via Artemis, and — per Dean's later request — the **full 5041-byte base64 `.msf` blob** shown in Step 4 (spliced verbatim from the README line via PowerShell to avoid transcription error). `docs/examples/building-signmsf.md` created (front-matter `verified: c9029f4`, `nav.prev: 03-signing.md`, `sources` = the repo build page + `tools/SignMsf/main.cpp` + both build scripts). `docs/examples/index.md` item 3 blurb updated to "the browser's built-in signing"; `docs/Home.md` already listed 03. **Not yet committed** (Dean commits himself). `verified:` = `c9029f4` because HEAD has not advanced since the Z-up commit.
-
-**NOTICE (third-party attribution) reconciled — DONE.** Dean asked whether the project `NOTICE` file was current. Audited it against the 17 `deps/*.cmake` modules + the vendored `src/deps/stb/`. Added four missing entries: **FreeType** (FreeType License FTL / GPLv2 — statically linked by RmlUi, ships in the binary), **fastgltf** (MIT, by spnda), **simdjson** (Apache-2.0 — vendored + statically linked *inside* fastgltf per the `fastgltf.cmake` comment; a transitive-but-shipped dep, Dean OK'd keeping it), **stb_image v2.30** (Sean Barrett, public domain / MIT). Also **corrected jwt-cpp** attribution from `Daniel Thalhammer` -> **`Dominik Thalhammer`** (verified against the upstream `Thalhammer/jwt-cpp` LICENSE: "Copyright (c) 2018 Dominik Thalhammer"). No other direct dep is missing and none was removed. **Committed.**
-
-**GLB origins recentered to bottom-center (DONE).** All 5 shared GLBs were re-authored so each model's origin sits at its base (min.y = 0, centered in x/z) — Dean's rule that a physical object's origin belongs at its bottom. Done with a self-contained Node script (`e:\dev\gltf\_recenter.js`, no deps/network) that shifts each model's root-node transforms (BIN/geometry untouched); originals backed up to `e:\dev\gltf\_orig\`. Dean copied the recentered GLBs into `examples/assets/` and handles the CDN re-upload. Post-recenter heights (base->top): Stool 0.4281, Bucket 0.2031, Tin 0.0816, Container 0.1061, Crate 7.5594 (Crate ~26 m wide, not real scale — pre-existing). This is why Example 02's bucket sits at `y=0.428` (seat top = the stool's full height) with no half-height offset, and why its three lights rose 0.214 in `y` (their aim `Rotation`s were left unchanged, correct because light and target rose by the same amount).
-
-**Engine features landed to support the examples (all engine-side — require a Sneeze + Artemis rebuild to take effect):**
+The fabric-authoring examples (and the `docs/` wiki that held them) were handed to another team member and live outside this repo. The engine features they drove are here:
 
 1. **`P-?` auto-assigned node index.** `ComposeFromId` (`src/deps/wasm/HostFunctions.cpp`) now treats a `?` after the class dash (e.g. `"P-?"`) as the `OBJECTIX_IDENTITY` sentinel (`0x0000FFFFFFFFFFFF`, `include/Scene.h`). `CONTAINER::Node_Create` (`src/context/Container.cpp:253`) already resolves that sentinel to the next free per-container index (`++m_twObjectIx_Next`), composing it with the class. **Why:** node identity is scoped to its container (`m_umpNode` keyed by composed OBJECTIX), and a container's identity is persona + organization + container-name. Multiple **signed** fabrics can share one container, so hard-coded indices (`P-1`) across those fabrics would collide; `"P-?"` lets the engine hand out a unique index. Explicit numeric indices still work when you deliberately want to name a specific object. There is no clean string spelling of the sentinel other than `?` (the letter form only parses a literal number).
 
@@ -503,18 +419,11 @@ A progressive, copy-and-edit set of runnable fabric examples that accompanies th
 
 3. **Removed the model-less-physical box fallback.** `Compositor.cpp`: deleted the `else if (PHYSICAL && !action && !pModel)` branch that emitted a grounded `BOX_BUILD` (and its now-dead helper `ColorFromIndex`). A physical node with no loaded model now draws nothing (including transiently while a GLB streams in). Child traversal and real GLB mesh emission were outside the branch, so nothing else changed. **The rest of the box machinery is intentionally left as dead code** (Dean: "we can leave it") — `struct BOX_BUILD`, the `aBox` threading through `TraverseNode`, the `BOX_DATA` build loop, `RENDERER::SubmitBoxes`, the ANARI box geometry, and `GenerateUnitBox` (~190-200 lines across `Compositor.cpp`, `Viewport.h`, `AnariRenderer.{h,cpp}`, `UVSphere.cpp`).
 
-4. **`fColor` fixes (both approved by Dean; require rebuild).** (a) Lights default to **white** when `fColor` is unset: in `Compositor.cpp`, after `ColorFromPropertyFloat`, if `r==g==b==0` set them to `1.0` (this also fixes the broken plaza example in `authoring-static-scenes.md`, whose light set only `fBrightness` and would render black). (b) `fColor` is now authorable as an ordinary `0xRRGGBB` value — a decimal integer (e.g. `3368601`), a hex string `"0x336699"`, or `"#336699"`. The parser in `HostFunctions.cpp` reads the 24-bit int and `memcpy`s its bits into the `fColor` float field (the engine reads fColor's BITS, not its numeric value, as the colour); added `#include <cstring>`. **CORRECTION (2026-07-04): the original "verified via grep that no existing JSON relied on the old float-bits interpretation" claim was WRONG — it only covered in-repo JSON. The out-of-repo production fabrics (`E:\Dev\msf_convert\*.msf.json`) DID author `fColor` as legacy bit-floats (e.g. `6.29e-39`), and this parser change silently zeroed them to black (a sub-1.0 float casts to `(uint32)0`), causing the "dim planets" regression. Fixed by migrating that data to `"0xRRGGBB"` strings — see the World Coordinate System section below.**
+4. **`fColor`.** Lights default to white when `fColor` is unset. `fColor` is authored as `0xRRGGBB`: a decimal integer, `"0xRRGGBB"` or `"#RRGGBB"`; the parser stores the 24-bit value in the float field's bits (the engine reads the bits, not the number). Legacy bit-float values (e.g. `6.29e-39`) read as black; production fabrics were migrated to hex strings.
 
-5. **Spot-light support (engine builds clean; cone render was inert — now ROOT-CAUSED + FIXED 2026-07-07, see Parked).** The light-type enums were **renumbered and aligned** to `NONE=0, AMBIENT=1, DIRECTIONAL=2, POINT=3, SPOT=4` (POINT moved from 1 to 3). Added `kSPOT`, cone-angle fields (`fOpeningAngle`/`fFalloffAngle` -> `dOpeningAngle`/`dFalloffAngle`), spot direction derived from the node's world frame, an ANARI `"spot"` branch in `AnariRenderer.cpp`, and class-tagged `MAP_OBJECT_PROPERTIES`/`MAP_OBJECT_ORBIT` unions. Also `SetLights` (`AnariRenderer.cpp`) now marks the scene dirty when the light set's **contents** change (any field), not just its count — a correct fix, though NOT the spot-cone bug (authored lights never mutate at runtime). **Consequence — committing breaks lighting in every existing fabric:** the enum renumber (POINT 1->3) plus the white default means any fabric authored against the old numbers is misread. Dean's plan to minimize the broken window: **commit -> do the Y->Z-up conversion -> then rewrite ALL fabrics in one pass** covering both the new light numbering/values and Z-up. He will check in after a break to do this together.
+5. **Spot lights.** The node light enum (`MAP_OBJECT_TYPE_TYPE_LIGHT`, `include/Map_Object.h`) mirrors the renderer's `LIGHT_DATA::eTYPE`: `NONE=0, POINT=1, SPOT=2, POINT__DEPRECATED=3, SPOT__DEPRECATED=4` (ambient and directional are scene-global, not nodes). Cone fields are authored as `fAngleOpening`/`fAngleFalloff` (full cone, degrees; the compositor converts to radians); the spot aims along the node's local +X. Halogen `Light.cpp` passes Filament half-angles in radians (`outer = openingAngle / 2`, `inner = outer - falloffAngle`).
 
-**Parked / open:**
-- **Spot-light cone — ROOT-CAUSED + FIXED (2026-07-07), was two independent bugs.** The "cone inert through Halogen" symptom (a `"spot"` illuminating roughly omnidirectionally, `fOpeningAngle` ~40 deg vs ~7 deg looking identical) turned out to be **two** bugs, found by instrumenting Halogen's `Light::commitParameters` with a temporary `OutputDebugStringA` dump (subtype + incoming/computed cone values):
-  - **(1) Halogen units/half-angle bug (the actual cone-inert cause).** `deps/repos/Halogen/src/Light.cpp` converted the ANARI `openingAngle` **to degrees** (`* 180/Pi`) and passed the **full** angle to Filament's `spotLightCone(inner, outer)` — but Filament wants **radians** as **half-angles** (axis→edge, outer clamped to `π/2`). So any real cone (e.g. 53° = 0.927 rad) was handed to Filament as "53 radians", clamped to `π/2` → a 180° hemisphere → every opening angle looked the same/omnidirectional. Fix: `outerRad = openingAngle * 0.5`, `innerRad = openingAngle*0.5 - falloffAngle` (clamp ≥ 0), no degree conversion. Verified against `filament/.../LightManager.h:604-613` (radians, half-angles) and `khr_light_spot.json` (openingAngle = full cone, radians) and the Filament `lightbulb.cpp` sample Jonathan pointed at (`spotLightCone(M_PI/8, (M_PI/8)*1.1)`). **This is a genuine upstream Halogen bug — send the one-line fix to Jonathan.** The temporary logging was removed after confirming; only the cone-math fix remains in `Light.cpp`.
-  - **(2) Sneeze light-enum drift (why Dean's `bType:2` fabric rendered as a point).** The node/wire schema `MAP_OBJECT_TYPE_TYPE_LIGHT` (`include/Map_Object.h`) still carried the old `AMBIENT=1, DIRECTIONAL=2, POINT=3, SPOT=4` while the renderer enum `LIGHT_DATA::eTYPE` had been renumbered to `kPOINT=1, kSPOT=2, kPOINT__DEPRECATED=3, kSPOT__DEPRECATED=4`. `Type.bType` is read against the **node** enum, so authoring `bType:2` (intending kSPOT) meant `DIRECTIONAL`, which the compositor switch (only matched `SPOT`=4) sent to `default → kPOINT → "point"`. Fix: realigned the node enum to mirror `LIGHT_DATA::eTYPE` (`NONE=0, POINT=1, SPOT=2, POINT__DEPRECATED=3, SPOT__DEPRECATED=4`, dropping AMBIENT/DIRECTIONAL — those are scene-global now), and made the compositor switch fully explicit: `SPOT`/`SPOT__DEPRECATED`→kSPOT, `POINT`/`POINT__DEPRECATED`→kPOINT, anything else→kNONE (and not pushed into `aLight`). Existing production fabrics authored at `bType:3`/`4` still work via the `__DEPRECATED` values. Touched `include/Map_Object.h`, `src/sneeze/control/Compositor.cpp`, `src/context/scene/Scene.md`. **Verified live** — a `bType:2` spot now renders a real 53° cone (a crisp lit circle with a soft penumbra on the aimed cube face).
-- **Lightless-scene ambient / Halogen-Filament IBL — RESOLVED (2026-07-13).** This was previously parked on Jonathan Hale (no visible ambient fill at any `ambientRadiance`, cause unexplained). Dean reports lighting is now fully done and the lighting fixes are committed (git: `Lighting fixes ...`). The exact final mechanism is not captured here — if a future session needs the detail, read the current `Compositor.cpp`/`AnariRenderer.cpp` lighting path and the `Lighting fixes` commit rather than trusting the old parked notes above.
-- **Tooling — Cursor UTF-16 new-file write bug is still intermittently active** even after Dean updated Cursor. It silently wrote `docs/examples/index.md` and `docs/examples/01-stool.md` as UTF-16LE (an earlier `README.md` Write happened to come out clean). Keep byte-verifying writes (`ReadAllBytes`, check first bytes and no NUL) and re-encode to UTF-8-no-BOM via PowerShell `System.Text.UTF8Encoding($false)` when hit. NOTE (updated this session): it is no longer safe to assume `StrReplace` edits on existing UTF-8 files are unaffected — this session it flipped several `StrReplace` saves too (`EXAMPLES.md`, a wiki heading edit). Byte-verify after **any** write, not just new-file `Write`s. (2026-07-04 recurrence: it flipped the Example 03 `README.md` + `building-signmsf.md` and both wiki pages `docs/examples/03-signing.md` + `building-signmsf.md` to UTF-16LE — caught via `first8`/nulCount check and re-encoded each time. The one-line PowerShell re-encode used all session: `$t = [IO.File]::ReadAllText($p,[Text.Encoding]::Unicode); [IO.File]::WriteAllText($p,$t,(New-Object Text.UTF8Encoding($false)))`.)
-
-**Deferred / next:** a preview screenshot for Example 02's README (spot rendering now works — see the spot-cone fix in Parked — so this is unblocked); **Example 04** (attaching a separate fabric as a child — the topic bumped from the old Example 03 plan); Jonathan's answer on the ambient/IBL question (the spot-cone question is resolved — Sneeze now has the fix to send him). (Z-up conversion + light renumber + docs committed + pushed as `c9029f4` — see the World Coordinate System section below. **Example 03 signing/hashing is DONE** — see the Example 03 entry above; hashing and signing are now covered there, so future examples no longer owe them.)
+**Tooling: the Cursor UTF-16LE write bug** still turns up now and then, on new files and on edits. Byte-verify every written file (no NULs, no BOM); re-encode with `[IO.File]::WriteAllText($p, [IO.File]::ReadAllText($p, [Text.Encoding]::Unicode), (New-Object Text.UTF8Encoding($false)))`.
 
 ## World Coordinate System — Z-up Conversion (COMPLETE — engine, data, docs, and the signed-fabric recompose are all done and committed)
 
@@ -550,7 +459,7 @@ The Z-up effort is complete and committed; the former living working doc (`E:\De
 - **Lighting — DONE.** Both items previously parked on **Jonathan Hale** (spot-light cone through Halogen; lightless-scene ambient/IBL fill) are resolved; lighting fixes are committed (git: `Lighting fixes ...`).
 - The `docs/` wiki has moved out of this repo to `MetaversalCorp/SneezeDoc`; the in-repo `verified:`/DocDrift maintenance loop no longer applies here.
 
-## Date, Time & Timers — WASM guest clock + scheduler (CHRONO / MOMENT / PERFORMANCE / TIMER) — CODE COMPLETE (release commit in progress)
+## Date, Time & Timers — WASM guest clock + scheduler (CHRONO / MOMENT / PERFORMANCE / TIMER)
 
 A new WASM guest-facing API for wall time, monotonic time, calendar values, and scheduled callbacks, plus the host-side clock/civil logic and a dedicated timer agent pool. Code complete across the engine and all three SDKs; `--chrono` host suite + `testapi.wasm` guest tests pass. Being committed/pushed across five repos as this is written.
 
@@ -620,9 +529,6 @@ The Rust wasm tool crates (`tools/wasm/*`) depend on the `sneeze` SDK crate. It 
 
 ### `.gitignore` change (Sneeze)
 Wasm build output is now excluded by a general **`**/wasm/**/target/`** rule (replaced the stale `tests/wasm/*/target/` — all wasm crates live under `tools/wasm/*` now). Verified via `git check-ignore`. A now-dead `sdk/rust/target/` line remains (harmless; optional cleanup). `*.wasm` binaries already ignored.
-
-### Release / commit plan for this work (five repos)
-All five on `main`, level with origin. **Commit order:** the three submodules first (`SneezeSDK_C`, `SneezeSDK_CPP`, `SneezeSDK_Rust`) + push each → the `SneezeSDK` superproject (records the new submodule SHAs + its own `sneeze_abi.h`/docs) + push → `Sneeze` last + push. **Note:** for this release Dean explicitly delegated the git commit/push work to the AI — a one-time exception to his standing rule that he always commits himself (the standing rule in `persona.mdc` is unchanged). Cargo.lock policy (commit for the tool, skip for the library crate) left to Dean.
 
 ## WASM ABI Overhaul — HOST Root Handle, FABRIC Node-Tree, SERVICES, Payload Validation (2026-08-05)
 
@@ -983,3 +889,934 @@ left behind by the earlier HOST/SERVICES/FABRIC work:
 - **`SneezeDoc` (the wiki that moved to `MetaversalCorp/SneezeDoc`) has not been
   updated** for any of this work. Dean deferred it explicitly: "We can do SneezeDoc
   later."
+
+## Gezundheit / Sneeze Parity and the Road to Phase 2 (2026-12)
+
+Resume point for the Gezundheit/Sneeze parity work and for **Phase 2** (the
+celestial-data Phase 2, started 2026-12-05; unrelated to the old Z-up "Phase 2").
+Phase 2 work now lands in both engines and both apps together, text identical apart
+from the inverted scene graph. The full record is in "Phase 2 progress" below; what is
+committed and what is not is under "Commit state"; the remaining work is the table
+under "Remaining work".
+
+### The four repos (all under `E:\Dev\OMB`)
+
+| Repo | Visibility | What it is | Builds |
+|---|---|---|---|
+| `Sneeze` | open | The engine. 1:1 real metres, submission relative to a snapping submit origin (`Submit_Origin`), no render scale (2026-12-06); true-scale bodies; Gezundheit's free-fly camera. No scene inversion: positions are absolute world metres. | via Rubidium |
+| `Gezundheit` | private | Fork of Sneeze (remote `upstream` = Sneeze). Inverted scene graph (scene inversion, patented), 1:1 real metres, submission relative to a snapping submit origin (`Submit_Origin`), no render scale. | via Artemis |
+| `Rubidium` | open | Browser app; compiles the sibling `Sneeze` inline. | `cmake --build E:\Dev\OMB\Rubidium\builds\windows-x64\build --config Release --target Rubidium -- /m /v:minimal` |
+| `Artemis` | private | Browser app; its CMake target is also named `Rubidium` but it produces `Artemis.exe` and compiles the sibling `Gezundheit`. | `cmake --build E:\Dev\OMB\Artemis\builds\windows-x64\build --config Release --target Rubidium -- /m /v:minimal` |
+
+- Neither app tracks its engine as a submodule; each compiles the sibling folder, so an
+  engine commit needs no pointer commit in the app.
+- `LNK1104` on the exe = the app is still running; close it and relink.
+- Build commands must run on their own: the auto-review classifier blocks compound
+  build-plus-check commands, and it has repeatedly (wrongly) blocked Rubidium builds
+  citing a "don't build" instruction that does not exist - request approval and retry.
+- Commits: since 2026-12-07 the AI commits most of the time (Dean: "These projects have
+  gotten too complex for me to handle"). Push only when Dean says so. Commit Map first
+  (both engines build against it), then Sneeze, then Gezundheit, then the apps.
+- If a file edit needs permission while Dean is away, stop and wait for him (his words:
+  "if you try to modify a file that requires permission, you'll need to wait until I
+  get back").
+- Dean: "I don't like question cards. Let's discuss in the conversation." Never use
+  the AskQuestion tool; ask in prose.
+- No Python for new tooling (Node is fine). Debug by logging, not by theorizing.
+  Don't alter CI files.
+- The auto-review classifier blocks shell commands that write to sibling repos
+  outside the workspace (Sneeze, Rubidium, Artemis, `E:\Dev\msf_convert`): copying,
+  `rg`, Node scripts writing there. Use the editor tools (Read/Grep/Glob/StrReplace/
+  Write) on those paths instead. Byte-verify edited files with
+  `node <agent-tools>\port\verify.mjs <file>` (ASCII, UTF-8 no BOM, CRLF).
+- A change to the universe/solarsystem fabrics is also made to the live database
+  through `E:\Dev\msf_convert\patch_db.sql`, which collects every data patch in one
+  re-runnable transaction (Dean runs it), and to `build_universe.mjs` so a rebuild
+  reproduces it.
+
+### Standing goal (Dean, verbatim)
+
+"Gezundheit and Sneeze should be as identical as possible with the exception of the
+inverted scene graph and features particular to Artemis (like login)." Do NOT port the
+inverted scene graph to Sneeze. Matching comments/docs across the two is part of the goal.
+
+### What Sneeze now has from Gezundheit
+
+1. **Star field path (unused).** `RENDERER::SubmitStarfield`, `STARFIELD_POINT` and the
+   ANARI star-field path exist but the compositor submits no star field (see "Star
+   drawing"). It stays, unused (Dean).
+2. **Light upgrades.** `LIGHT_DATA` gained `fRadius` (Halogen `"falloff"`; also sizes the
+   point/spot shadow far plane; 0 = Halogen derives `sqrt(I / 1e-3)`) and `bGlobal`
+   (Halogen `"global"` -> Filament fork `LightManager::Builder::global`: bypasses froxel
+   culling and the froxel "light-far" fade, otherwise identical shading - same exposure,
+   same inverse-square). Star lights (`LIGHT_BUILD::bStar`) are always global; any other
+   positional light is promoted when its camera distance in world metres exceeds
+   `GLOBAL_LIGHT_PROMOTE_M = 10000`. Global -> `fRadius = 0`; froxel-culled ->
+   100 m. `UpdateScene` patches every positional light each frame
+   (position, intensity, colour, falloff, global, spot aim/cone) because `SetLights`
+   only dirties the scene on a light-COUNT change; `S.aLight` layout is
+   `[optional directional] ++ point/spot in m_aLight order`. Because helium only
+   registers a param change when the value differs, the identical world `"instance"`
+   / `"light"` array handles are unset-then-set ("re-seat") when dirty; Halogen
+   `World::finalize` removes and re-adds lights (no duplication).
+3. **Camera placement gate.** `VIEWPORT::Primary_Resolved ()` / `IsPrimaryResolved ()`
+   (atomic, release/acquire). `SCENE::Primary_Apply` calls `Primary_Resolved` after
+   `CameraFrame_Bind` + `Scene_Invalidate`; the compositor places the camera only
+   when resolved. Opens once, never resets on navigate (same as Gezundheit).
+4. **Simulation clock.** `Execute_Render` sets `VIEWPORT::m_ttNow` each frame from the
+   viewport's per-tab simulation clock `VIEWPORT::Time ()`, in TT ticks (1/64 s) since
+   J2000.0, in both engines - see "Timekeeping" under "Phase 2 progress".
+5. **Star intensity model (`STAR_GAIN`), both repos identical.** Set from the
+   camera's distance `d` to the star (see "Sun reference" below for the current rule),
+   `E0 = fIntensity (0.09) * STAR_GAIN (10.0)`, `d` clamped to
+   `[1 m, STAR_REF_MAX = 1e13 m]`, in metres in both engines.
+
+### Gezundheit-only differences (as of 2026-12-06)
+
+The one intentional difference is scene inversion. Both engines submit
+relative to a snapping submit origin (`Submit_Origin`) and use the same anchor RULE, but in Gezundheit
+the anchor is also the inverted root (render origin), and the trail/surface caches
+hold metres in its frame, rebased on each hop (`Cache_Rebase`). Sneeze's caches hold
+world metres. The temporary diagnostics, the `TEMPORARY_DIGIT_KEYS` blocks and the
+MapSvc `Terrestrial_Override` (until terrestrial data is fixed, expected within about
+a week of 2026-12-06) are in both engines.
+
+Sneeze's code is Gezundheit's with the inversion pieces removed, comments included.
+In `Compositor.cpp` the shared helpers (`Mat4_Inverse`, `Node_CelestialType`,
+`Node_LocalTRS`, `Barycenter_Owner`, `Root_Apparent`, `View_Root`), the structs
+and the `TraverseNode` body are identical; Gezundheit adds `Mat4_Dir`,
+`Node_WorldTrue`, `Node_RelativeTransform`, `Node_Closest`, `Cache_Rebase`,
+`View_Root_Radii`, the ascent and inverted-frame blocks in `TraverseNode`, and
+in `Execute_Render` the use-after-free guard, Root' seating, ray carry and hop.
+`View_Root` only chooses the anchor (the current root's sphere in, the chosen
+sphere out). How the current root is held and how a change is applied differ:
+Sneeze keeps a sphere key and re-expresses the eye's world offset; Gezundheit
+keeps Root' as a node and hops the render frame. The renderer and the bounding-box
+code are identical apart from two comments about the inversion hop; the box
+overlay is off by default in both. Sneeze-only: the temporary `LOADDBG` timing
+(slow-load investigation). CI files differ and are left alone.
+
+Artemis is Rubidium plus Artemis-private items only: branding (`branding/`,
+NOTICE, README, RELEASE, VERSION, `pkg/` logos, licenses, manifest, signing
+profile), the Gezundheit path (`src/CMakeLists.txt`, `msvc/*.vcxproj`,
+`build-windows.ps1`, `build-apk.sh`), and the Login menu stub (`resource.h`,
+`AppFrame_Win32.cpp`). Both use `PRODUCT_NAME` for every user-visible name.
+Not yet reconciled (CI/release path, left alone): `branding/read-product.sh`
+(Artemis has the whitespace/CR fix Rubidium lacks), the product-agnostic macOS
+scripts (`create-macos-dmg.sh`, `verify-macos-bundle-dylibs.sh`,
+`sign-macos-app.sh`), `build-linux.sh`/`build-macos.sh` sourcing
+read-product.sh, workflows and Jenkins/CI scripts. Artemis's
+`pkg/android/build-quest-apk.sh` passes `--quest`, which `build-apk.sh` does
+not handle yet.
+
+Both engines pin Map by branch (`phase2-celestial`); see "Commit state" for the
+commit the checkouts sit on.
+
+### Phase 2 - where the plan lives
+
+The full plan is the Cursor plan `C:\Users\dax\.cursor\plans\solar_system_db_export_154c7ea5.plan.md`
+("Solar System DB export"). Summary: **Phase 1** fixes the prime meridian in the
+SolarSystem JS app (`FrameToEclipticQuat` half-turn in `celestial.js`; drop
+`pTexture.offset.x = 0.5` in `display.js`), then builds an exporter in
+`E:\Dev\SolarSystem\export\` that runs the app's own pipeline and writes full-precision
+tab-delimited `RMCObject.tsv` (header = live `RMCObject` column names from
+`E:\Dev\Universe-RMCObject.txt`) re-expressed for Sneeze's inherited hierarchy, exact at
+an accuracy date (2027-01-01 UTC) on the J2000/TT timeline, validated against an
+emulation of the corrected engine math. **Phase 2** (to be planned in detail
+separately) brings Sneeze/Map up to the data: engine UTC->TT clock, J2000 epoch +
+`dtxOrigin` spin in Map, star/planet/moon counterweights as object methods with sampled
+interpolation, compositor cleanup, removal of all MapSvc override data, exhaustive
+real-world testing. Phase 3 items (Derosha/Five Points satellite systems, transports,
+Alpha Centauri spin, fiction gravity, galactic orientation, engine semantics for
+out-of-contract rows) are listed in the plan. Working constraint for this effort: no
+Python (Node is fine).
+
+**Phase 1 is finished on disk** even though the plan's todos still all say "pending" (the
+plan file was never updated): the exporter code is in `E:\Dev\SolarSystem\export\src`,
+a full 2027-01-01 run (Dec 3) is in `output\2027-01-01`, the runbook
+`Celestial-Database-Export.md` is written, and the older-row transform
+(`celestial-xform.sql`) was applied to the live DB on Dec 3. Dean says the database data
+is "ready to go", but Phase 2 testing deliberately uses pre-encoded JSON fabrics instead
+(below). `Harness.mjs` in the exporter emulates the corrected engine math and is the
+numeric reference for the Map timing work: if the C++ engine reproduces the harness's
+positions/orientations at the same instants, the timing is right before anything is
+drawn.
+
+## Phase 2 progress (2026-12-05) - both engines and both apps, committed
+
+The day's order of work, chosen with Dean: test fabrics first, then the sliders (Dean:
+the ambient slider "was immeasurably useful and wish we had included it long ago"), then
+performance (incremental renderer, trail scheduling, pixel gates), then removing the old
+celestial hacks, then navigation. The engine clock is done (2026-12-06, below); the Map
+contract math, counterweights and rings were written overnight 2026-12-06/07 (below),
+run by Dean on 2026-12-07 and committed.
+
+### Timekeeping (done 2026-12-06, both engines)
+
+- The exported data's time values are ticks of 1/64 s since J2000.0. J2000.0 is defined
+  as 2000-01-01 12:00:00 TT, so a tick count since J2000.0 is a TT count by definition
+  (Dean: "Everything should have been converted to ticks -- 64's of a second since
+  J2000.0"; he accepted the TT explanation on trust). The exporter (`State.mjs`,
+  `Config.mjs`, `Contract.mjs`) confirms it: TT - UTC = 37 s (TAI - UTC) + 32.184 s =
+  69.184 s.
+- `VIEWPORT::Time_Reset` (`Viewport.cpp`, `Tick_J2000`) converts the Unix wall clock
+  to TT ticks since J2000.0: subtract the J2000.0 instant in UTC (2000-01-01
+  11:58:55.816 UTC, Unix ms 946727935816), add one second per leap second since 2000
+  (table `s_anLeap_Unix`, 5 entries through 2017-01-01; add one when IERS announces
+  one), round to the nearest tick. At 2027-01-01 00:00:00 UTC it gives tick
+  54,530,154,828, the exporter's own value (`validation.txt`). Only the viewport
+  clock moved: the WASM guest CHRONO clock is a separate API and stays 1/64 s since
+  1601 UTC.
+- Naming (2026-12-07): `tt` = ticks since J2000.0 TT (`ttNow`, `VIEWPORT::m_ttNow`,
+  `m_ttBase`, Map's `ttNow` parameters, the fabric key `Primary.Celestial.ttNow`);
+  `dtx` = a 64-bit tick offset or period (`dtxPeriod`, `dtxOrigin`: Map's POD fields,
+  the fabric keys, the DB columns `Orbit_Spin_dtxPeriod`/`_dtxOrigin`, the map-service
+  JSON keys); `tm` stays ticks since 1601 UTC. Old fabrics with `tmPeriod`/`tmOrigin`
+  load without orbits. The live DB is migrated by `msf_convert\rename_dtx.sql`.
+- Map surface spin (`MAP_OBJECT_CELESTIAL::Rotation`, Map `phase2-celestial` `a8b5de4`)
+  is now the contract's: angle = 2 pi frac ((dtxOrigin + ttNow) / |dtxPeriod|) in exact
+  integer ticks about the body's +Z, negated for a negative (retrograde) period. The old
+  W0 = `Orbit.dA` term and the 1601-based J2000 constant are gone (no surface carries
+  `dA`; 65 of 72 carry `dtxOrigin`, 18 have negative periods). Orbit phase already used
+  the same `(dtxOrigin + ttNow) mod dtxPeriod` form.
+- Earth's spin phase (Dean saw the wrong side facing the Sun on 2026-12-06) came from
+  the old precession and inherited orbit rotation, both replaced by the contract
+  below; the subsolar point matches `validation.txt` offline and Google live
+  (Dean, 2026-12-07: over Paraguay).
+- Nuance recorded: Earth's real rotation follows UT1, not TT; the exporter makes spin
+  exact at the accuracy date so the gap is absorbed there and drifts only slowly with
+  Delta-T.
+
+### Celestial contract, counterweight and rings (2026-12-06/07, committed)
+
+Written overnight, verified offline, then run live by Dean on 2026-12-07 (Earth's
+position, spin and subsolar point; Saturn's rings). Committed 2026-12-07, not pushed.
+Dean's rule followed throughout: object data -> transform logic lives in the map
+object's methods, not the compositor.
+
+- **Contract (Map `Map_Object_Celestial.cpp`, both checkouts identical).** Systems
+  (planet/moon/debris/satellite systems) take position `O (t) * ellipse` and an
+  identity rotation, so an orbit's turning is no longer passed to its children.
+  `O (t) = F * Rz (node0 + dX t) * Rx (inc0 + dY t) * Rz (arg0 + dZ t)`, F = shortest
+  arc +Z -> the node axis (`fBrightness`, `fReflectivity`), the three angles split
+  from `conj (F) * Q0` (`OrbitOrientation`). Bodies: position 0, rotation
+  `P (w, t) * Q0`. Surfaces: spin. A system with no orbit uses `Transform.Position`
+  as an offset. Types up to star systems, satellites and transports keep the older
+  reading (Phase 3). Full method list in `Scene.md`.
+- **Validation.** `agent-tools\phase2\test\maptest.exe` (links the real Map.lib)
+  against `reference.mjs` (the exporter's `Harness.mjs` math) over the Solar System:
+  worst position error 8.8 m, orientation error ~5e-14 deg, subsolar point matches
+  `validation.txt`.
+- **Counterweight.** `MAP_OBJECT_CELESTIAL::Counterweight (t, nChild, fnChild,
+  vShift)` = `-sum (m_i r_i) / M` over massive child systems (M = own `fMass`, else
+  the children's sum), cached per (tick, child count). The compositor
+  (`Node_Counterweight`) adds it to every child after spread, in
+  `Node_ExtentMeasured` and in trail parent frames. Measured: the Sun ~752,000 km
+  off the Solar System origin, Earth ~4,900 km off Earth System's. Known edge: with
+  time frozen, swapping a child without changing the count leaves the cache one
+  frame stale.
+- **Rings.** `MAP_OBJECT_CELESTIAL::Ring (bType_Parent, dInner, dOuter)`: a debris
+  body directly on a planet or moon body, annulus from `Orbit.dB` (inner) to
+  `Orbit.dA` (outer), metres, in the body's equatorial plane. Rendered as a mesh
+  through `SubmitMeshes` (`GenerateUnitRing`, `RING_SLICES 512`, `RING_CACHE`;
+  lit, double-sided, alpha blend, clamped texture), drawn once the texture has
+  arrived and the ring is >= 1 px. Data: `saturn_ring.png` (512x8) fitted to the
+  real rings (B-ring inner edge, Cassini division, A ring, F ring within 1%) gives
+  inner 68,980 km / outer 141,740 km; Karona's ring (same alpha profile) keeps its
+  15,000 km outer radius and takes Saturn's ratio, inner 7,300 km. (The database
+  rows carried dA = dB, which is no ring.) Both fabrics and `build_universe.mjs`
+  (`RING` table) carry these values.
+- **Rings, live (2026-12-07, Dean).** Orientation, texture direction and the lit/unlit
+  faces look right. They were too dark: the texture's colour peaked at linear 0.29
+  (the planet's averages 0.50) and a flat surface gets sin (Sun elevation) of the
+  light, at most 0.45 for Saturn. `saturn_ring.png` was brightened 3.5x in linear
+  light (brightest band to 1.0, alpha unchanged; `agent-tools\phase2\ring_brighten.ps1`,
+  original kept beside it) and uploaded; Dean: "Better ... may be sufficient". If
+  not, the next step is a particle-layer ring lighting model. A childless ring
+  node used to count as an unloaded bound and stalled travel at its 200,000 km
+  bound (the Saturn "can't get closer" bug); rings are now excluded from
+  `BOUND_BUILD` in both engines.
+- **Eclipse shadows (DEFERRED by Dean until other shader work).** No planet
+  shadow falls on the rings: the Sun is a point light, and its shadow cubemap
+  texel at Saturn is ~2.8 million km. Directional lights are ruled out
+  permanently (Dean: "Always have been, always will be"), and so is a baked
+  ring-only shadow texture. The chosen design: analytic shadows in Halogen's lit
+  materials (as Celestia/SpaceEngine do) - per pixel, the fraction of the Sun's
+  disk covered by each nearby sphere caster, plus a ray to the ring plane
+  sampling ring alpha; the compositor passes each object its casters (rings get
+  their planet; a planet its moons and rings; a moon its planet). Gives ring
+  shadows both ways and eclipses everywhere.
+- **Not in any repo:** the `msf_convert` files (`universe.msf.json`,
+  `solarsystem.msf.json`, `build_universe.mjs`, `saturn_ring.png`).
+
+### Test fabrics (`E:\Dev\msf_convert\`, not in any repo, unsigned)
+
+- `node build_universe.mjs [<dir>]` (default `E:\Dev\msf_convert`) writes both fabrics
+  below (rerun after data changes; output ASCII, no NULs). The Solar System's 1,437 rows
+  come from the exporter's full-precision `RMCObject.csv`; everything else (Universe,
+  Milky Way, Alpha Centauri, Patcotu, Saturn Rings) from the Dec 3 dump
+  `Universe-RMCObject-New.txt`, which rounds doubles to 15 digits and floats to 7.
+  Dropped (Dean's call): the Star Wars galaxy Phaar'farra Way (index 573, 893 rows, all
+  fiction) and the Star Destroyer + its surface (2 rows; it orbits Jupiter but is Star
+  Wars). Patcotu (fictional planet system directly under the Universe) kept. The two
+  will be replaced as home fabrics by the live map service once it is in use.
+- **`universe.msf.json`** (container `universe`, for Artemis): Universe at the root,
+  32 nodes. The Solar System node (C-94) is an attachment point (`bSubtype` 255,
+  `Resource.sReference` `solarsystem.msf.json`, resolved beside the universe file), so
+  the universe spawns the solarsystem fabric in its place. C-94 carries the Solar
+  System's galactic orientation (`build_universe.mjs` `ROTATION` table, row 94 in
+  `patch_db.sql`): R = diag (-1, -1, 1) * A_G (ICRS -> galactic) * Rx (23.4392911 deg),
+  quaternion `[0.334192173425583, 0.373820806487731, -0.576905732705747,
+  0.644789400835027]`; the Milky Way frame has +Z at the north galactic pole and the
+  galactic centre along -X from the Sun. The ecliptic is tilted 60.19 deg to the disk.
+  Alpha Centauri still sits at +Y 4.068e16 m, not its true direction
+  (l 315.73 deg, b -0.68 deg).
+- **`solarsystem.msf.json`** (container `solarsystem`, for Rubidium, and attached by the
+  universe): Solar System at the root, 1,438 nodes (1,437 exporter rows plus Saturn
+  Rings).
+- **`test-lights.msf.json`** (container `test-lights`): a 40 km ground (a stretched
+  `Crate.glb` from `cdn.rp1.com/sneeze/examples/assets`), a 100,000 cd point light 20 m
+  above the origin, a 1,000 cd spot aimed straight down at (0, 40, 0), a 10 cd point at
+  (0, -40, 1), a 10,000,000 cd "stadium" point 50 m above (2000, 0), and marker
+  pillars on +-X and +-Y at 100 m, 1 km and 10 km (plus two beside the stadium at
+  100 m and 1 km); ambient 1.0, sky `607080` so the dark pillars show. Tests the
+  froxel-light reach (100 m) against the global-light reach: the stadium's pool should
+  stay under 100 m until the camera is more than 10 km from it, then open to about
+  1 km. First run (100,000 cd only, dark sky): pillars invisible and no visible switch,
+  because past 100 m that light is already too dim to see. Travel speed follows the
+  distance from the origin (no bodies, so the root distance governs).
+- `Primary.Celestial` (read by `SCENE::Primary_Apply` on every primary load):
+  `fSpread`, `fTimeScale`, `fTrailLength`, and the start time. The start time is one of
+  two keys, never a mixed-type field: `ttNow` (integer ticks since J2000.0 TT,
+  negative before it; Map's orbit and spin phases wrap negative times correctly) or
+  `sNow` (ISO-8601 UTC, `"2027-01-01T00:00:00Z"`, optional fraction, trailing `Z`
+  required; parsed by `VIEWPORT::Time_Parse`). `ttNow` wins if both are present;
+  neither means the wall clock; a bad `sNow` logs a warning and uses the wall clock.
+  `sNow` rather than `dtNow` because `dt` already means ms since 1970 in the ABI's
+  MOMENT. `build_universe.mjs` writes the block as `"//Celestial"` (Dean: a reminder
+  of the keys; authored values would override the user's saved defaults), so both
+  fabrics use the wall clock and the user/engine defaults. Ambient is
+  `Primary.Ambient` (still authored, 0.01, in both).
+- Patcotu Surface (universe only) has the texture
+  `https://cdn.rp1.com/res/texture/celestial/patcotu.jpg` (fabric, `build_universe.mjs`
+  `RESOURCE` table, and `patch_db.sql` for the DB).
+- Camera pose written into both by me (Dean: "Your guess is a million times better than
+  mine"): about 1.5 AU from the Sun, 26.6 deg above the ecliptic, looking at the Sun, no
+  roll. Rotation `[-0.162459848116, 0.162459848116, 0.688190960236, 0.688190960236]`
+  (verified to turn +X onto the look direction with up toward +Z). Position
+  `[0, -2.0e11, 1.0e11]` in solarsystem. The universe camera (2026-12-07, Dean asked
+  for "solar system up") has the same distance and angle above the ecliptic, but is
+  turned about the ecliptic pole until its right axis lies on the line where the
+  ecliptic crosses the galactic plane; with world +Z (galactic north) as the camera's
+  up, that is the only facing in which the ecliptic reads level with its north up the
+  screen. Position `[9.704817318793266e21, -185041469982, -123818524879]`, rotation
+  `[0.215585716806, -0.192810141286, 0.713525241903, 0.638144793361]`
+  (`agent-tools\colors\camera_up.mjs`). Turning the head tilts the ecliptic again
+  until the camera can take a system's up ("Surface up always, system up optional").
+  A camera pose is always an absolute world position in true metres; the
+  compositor maps it under spread (`Spread_Point`).
+- The three comet systems (Halley, Encke, Hale-Bopp: C-2001/2004/2007) carried no
+  `fColor`, so their orbit trails drew black (the production artemis fabric gave
+  them `0x888888`). They take their bodies' colour, `0x88CCFF` (`build_universe.mjs`
+  `COLOR`, `patch_db.sql`). The trail between Mars and Jupiter is Ceres's.
+- `fColor` is written as `"0xRRGGBB"` strings; `RmcObject.cpp` accepts an int,
+  `"0xRRGGBB"` or `"#RRGGBB"` identically. A star body carries its temperature as
+  `Properties.fTemperature` in kelvin (Sol 5900), packed into `fColor`'s bits;
+  interpretation deferred.
+- **Fabric node keys (2026-12-07, no backward compatibility).** Fields Map reads by type
+  are written under keys that say what they hold: `Orbit.Precession` (an orbiting
+  system's element rates) and `Tilt.Precession` (a body's axial precession), rad/tick,
+  both packed into Position, which neither uses; `Transform` keeps only a real
+  `Position` plus the fixed `Rotation`/`Scale`. `Orbit.Axis` `[x, y]` (a system's
+  node axis; packed into fBrightness/fReflectivity),
+  `Spin` `{ dtxPeriod, dtxOrigin }` (a surface), `Ring` `{ dInner, dOuter }` (a ring),
+  and `Bound` is a plain `[x, y, z]` (no `Max`). The reader takes whatever keys are
+  present (garbage in, garbage out); table in `Scene.md`. `msf_convert\fabric_keys.mjs`
+  converts an old fabric and proves every node loads the same; `build_universe.mjs`
+  writes the new keys.
+- Very long periods (Milky Way `dtxPeriod` 464,209,920,000,000,000 ticks) exceed JS exact
+  integers, so the converter carries tick values as exact text; the engine reads
+  `dtxPeriod`/`dtxOrigin` as int64 and map.wasm passes the scene through unparsed.
+- Simetra has its own colour (`0xC1EFFF`, from its texture); Go is a generic moon
+  rock and takes their colour, `0x776655` (Dean). Dean: galaxies were never meant to
+  orbit the universe origin, nor solar systems a galaxy origin; an orbit with only a period and no `dA`/`dB` has no position
+  and must not move anything. The Milky Way's `dtxPeriod` is stray DB data.
+- The old fabrics (artemis, rubidium, solar-system, just-earth, earth-system,
+  artemis-logo) are broken by the type renumber (below) and are being dropped (Dean).
+  The `solar_system` wasm test module (celestial nodes hard-coded in the module) and
+  `tools/assets/msf/solar-system.*` were deleted from both engines.
+
+### Celestial type renumber (Map `phase2-celestial` `e7a2aa8`, committed + pushed with Dean's OK)
+
+| Type | Old | New |
+|---|---|---|
+| `MOONSYSTEM` | 125 | 13 |
+| `MOON` | 13 | 14 |
+| `DEBRISSYSTEM` | 135 | 15 |
+| `DEBRIS` | 14 | 16 |
+| `SATELLITESYSTEM` | new | 17 (plus its name string) |
+| `SATELLITE` | 15 | 18 |
+| `TRANSPORT` | 16 | 19 |
+| `SURFACE` | 17 | 20 |
+
+Types 0-12 unchanged (STARSYSTEM 9, STAR 10, PLANETSYSTEM 11, PLANET 12). The engines and
+the Artemis inspector use enum names, so they follow automatically. Sneeze's
+`deps/dependencies.json` Map pin moved from `main` to `phase2-celestial` (Gezundheit's
+manifest comment was updated to match; both manifests are identical). Dean confirmed people on the
+committed Sneeze/Rubidium keep the old Map until they pull - they don't pick it up
+automatically. Both engines were `-Sync`ed and rebuilt. Dean: "Sneeze & Gezundheit
+should be algorithmically identical when it comes to data interpretation."
+
+### Per-tab presentation values (viewport) and the Settings sliders
+
+- Dean: "None of these values should be global." Ambient, spread, time scale and trail
+  length live on the tab's `VIEWPORT` (`include/Viewport.h`: `Ambient`, `Spread`,
+  `TimeScale`, `TrailLength`, each a getter/setter pair, settable from any thread, read
+  by the compositor every frame). Movement speed is the one exception - Dean retracted
+  making it per-tab; it stays global and saved in the settings file.
+- `SCENE::Primary_Apply` seeds all four on every primary-fabric load and restarts the
+  sim clock. Each value comes from the fabric (`Primary.Ambient`,
+  `Primary.Celestial.fSpread`/`fTimeScale`/`fTrailLength`), else the user's saved
+  default, else the built-in `SCENE_DEFAULT_*` (Dean's order). Opening the menu writes
+  nothing back, so a fabric value between slider steps stays exact.
+- **Save as my defaults (2026-12-07, both engines + both apps).** A button below the
+  sliders saves the tab's four current values (Dean: "Just changing a value doesn't
+  mean you always want that"). `ENGINE::USER_DEFAULT` (`include/Sneeze.h`: a flag plus
+  value for each) rides in `ENGINE::CONFIG::Default`; `Primary_Apply` reads it with
+  `GetConfig`. The apps keep it under `"defaults"` in `settings.json` (`ambient`,
+  `spread`, `timescale`, `trail_length`; `APP::User_Default` get/set, saved at once),
+  pass it in `CONFIG` at startup, and `SETTINGS_RML::SaveDefaults` updates both. A
+  "Saved." note beside the button clears on the next slider change. There is no
+  "clear my defaults" yet (delete `"defaults"` from `settings.json`).
+- **Ambient** 0..1 (`AMBIENT_MIN/MAX`); the compositor multiplies by
+  `AMBIENT_RADIANCE_MAX = 0.5` (Halogen fixes exposure at 1, so renderer ambient 1.0
+  alone lights white to full display white and blows out under any sun; Dean found >0.3
+  bright and >0.5 blown out). Authored ambient values are therefore half as bright as
+  before. The default ambient exists only for a primary fabric that authors no
+  lighting at all (no ambient, no directional); it is 1.0 (`SCENE_DEFAULT_AMBIENT`), so
+  such fabrics look as they did before the halving (Dean). The old app-global `Ambient_Override`
+  (pushed every frame by the app - Dean: "Dave is lazy") was removed.
+- **Spread** 0.1..1.0 (`SPREAD_MIN/MAX`, clamped on set), slider step 0.05 (19 values),
+  default 1.0 = true distances. Dean: spread multiplies the object's *computed* position
+  (the result of the object's own position method, whether orbit-derived or from
+  `Transform.Position` when `dtxPeriod` = 0), and the compositor applies it. Rule (Dean's
+  amended version - it depends on the immediate parent system, not the object's own type
+  alone; implemented in `Spread_Factor (pObj, bType, nParentType, dSpread)`):
+
+  | Object | Immediate parent | Factor |
+  |---|---|---|
+  | Types 0-9 (up to and including star systems) | any | spread^2 |
+  | Planet/moon/debris/satellite system (11, 13, 15, 17) | star system (9) | spread |
+  | Moon system (13) | planet system (11) | sqrt(spread) |
+  | Debris or satellite system (rings, satellites) | planet system (11) | 1 |
+  | Anything else (incl. non-celestial parent, unlisted combos) | any | 1 |
+
+  So comets/asteroids (debris systems under a star system) spread like planets.
+  `TraverseNode` carries the parent's celestial type in its frame struct. Applied at node
+  placement, the child-extent measurement, and orbit trail points (a trail keeps its
+  node's factor so it still passes through the body).
+- **Time scale** `fTimeScale` (Dean picked the name; float - "Double seems excessive") =
+  simulated seconds per real second; 0 freezes, negative runs backward. Stored as a
+  multiplier, not a notch index, so notch changes never change stored meaning and
+  anything (tests, wasm) can set any rate including slow motion. Slider: 15 notches,
+  -year..-second, 0, +second..+year with second/minute/hour/day/week/month(30 d)/year(365
+  d). Off-notch values display as a multiplier (e.g. "1000x"). The sim clock
+  (`Viewport.cpp`: `m_ttBase` at `m_tpBase`, advancing at `m_fTimeScale`) rebases on a
+  rate change, so the scene never jumps. `VIEWPORT::Time ()` feeds the compositor's
+  `m_ttNow`.
+- **Rubidium and Artemis (identical):** `SettingsRml.cpp/.h` - sliders for movement
+  speed, ambient, spread, time scale and orbit-trail length, a guard flag, and the
+  window takes its tab's viewport (each tab creates its own Settings window); both
+  `AppFrameTab.cpp` and `AppFrameTab_SDL.cpp` hand it over. Right-justified on the
+  Time Scale title line, the simulated time "2027-01-01 00:00:00 UTC"
+  (`VIEWPORT::Time_Format`, no label), refreshed
+  by `SETTINGS_RML::Tick ()`, which each tab's per-frame `ProcessInput` calls; it
+  touches the document only when the text changes (Dean: changing the time must not
+  need a second window to see the result; it will also go on the inspector
+  diagnostics page). `+`/`-`/`/` hotkeys still adjust global movement speed. Dean:
+  the Settings menu is "extremely inconvenient as it's currently programmed, but I
+  can live with it".
+
+### Performance: from ~1 FPS to ~56 FPS on `solarsystem.msf`
+
+Starting point: 1 FPS and a Filament PanicLog "HandleAllocator arena is full". Dean's
+measurements on the old build: `fTimeScale` = 0 made no difference; lines ON 25 FPS still
+/ 1 moving, lines OFF 36 still / 4 moving; panning free. Causes found: every trail was
+recomputed every frame (~46,000 orbit evaluations, even frozen), every curve's tube
+thickness tracks camera distance so any move re-sent all ~3,800 curves (476 trails + ~3,350
+guide tubes with lines on), the curve change-hash read the 4 padding bytes of
+`CURVE_POINT` (garbage - likely never matched), and the renderer rebuilt the whole scene
+whenever a sphere/curve count changed or a texture arrived (`SceneNeedsRebuild`). After
+the work: lines ON, ~56 FPS at all times. Dean's design steer, recorded: "We could
+theoretically reduce the load ... by 99.9% or more"; a fade is "100x better than a buffer
+zone".
+
+1. **Incremental renderer (`AnariRenderer.cpp`, `Viewport.h`).** Keyed `SPHERE_DATA` /
+   `CURVE_DATA` (`qwKey` from `Node_Key (pNode, slot)`: trail slot 0, guide slots 1-7).
+   Each frame new keys are created, vanished keys dropped, the rest updated in place
+   (`SyncSpheres`, `SyncCurves`, starfield). Textured spheres are keyed ANARI instances;
+   curves, untextured spheres and the starfield are direct world surfaces
+   (`BindWorldSurfaces` / `BindWorldInstances`) so re-uploading one curve rebuilds only
+   its renderable. `SceneNeedsRebuild` removed - only the first frame or an explicit
+   invalidation rebuilds everything. Curve points compared field by field. A textured
+   surface is one sphere (texture baked into vertex colours of a shared unit sphere), not
+   a sphere plus wrapper.
+2. **Halogen keyed instance diff (Halogen v1.1.27).** `World::finalize` diffs the
+   instance list by identity, so adding/removing one instance touches only its
+   renderables (it used to destroy/recreate every instance's). Tagged `v1.1.27`
+   (`c6d184d` on Halogen `master`). Halogen is Metaversal's
+   own (Jonathan Hale has not managed it since about mid-2026); changes are just
+   committed and tagged there.
+3. **Trail scheduling.** Trails are gathered as `TRAIL_BUILD` during the walk and built
+   at the flatten seam (`Trails_Build`). Each gets a fade (`Trail_Fade`) and an on-screen
+   drift (`Trail_Error`: shape drift vs nearest camera distance floored at
+   `CURVE_NEAR_FLOOR 0.02` of reach, and thickness drift NOT floored). Most-drifted
+   visible trails rebuild first, at most `TRAIL_BUILD_BUDGET 16` per frame; spare budget
+   pre-builds trails drifted >= `TRAIL_PREBUILD_PX 0.2` (Dean's round-robin idea: spread
+   the work, bank time for later frames). Everything else is re-sent unchanged and the
+   renderer ignores it. Trail cache lives in `VIEWPORT::COMPOSITOR_STATE` (points, eye at
+   build, nearest distance, reach, factor, basis, origin, head). At high time scale
+   trails may lag their bodies slightly because of the budget.
+4. **Pixel gates.** A non-emissive body under `SPHERE_MIN_PX 1` is not drawn (stars
+   exempt so the Sun never vanishes); guides need `GUIDE_MIN_PX 10` (removes the "bulbs"
+   at trail heads Dean saw with lines on). `PIXEL_GATE_HYSTERESIS 0.75` still applies to
+   these two sphere/guide gates (trails use fades instead). Guides rebuild after
+   `GUIDE_ERROR_PX 0.5` drift. The Sun's brightness reference still uses every body,
+   drawn or not, so culling never changes lighting.
+5. **Atmosphere rule (Dean).** When the camera is inside a celestial body's atmosphere,
+   all orbit trails and guide tubes are hidden. "Inside" = within the body's bounding
+   sphere (largest `Bound.Max` semi-axis of the body node, never less than its radius),
+   in true metres. Earth body bound 6,478,137 m (Karman line) vs surface 6,378,137 m.
+   I first used 1.05x the magnified radius; Dean corrected both points.
+
+### Removed: celestial overrides, moon-orbit boost, body magnification
+
+- Dean: "it is safe to remove all of the Celestial data overrides" (terrestrial
+  overrides stay). Done:
+  - Map `src/Source_IO_RMCObject.cpp` (Map `phase2-celestial` `a8b5de4`): the
+    commented-out `USE_MAP_ZUP` block and its `#else` Y-up->Z-up swap are gone;
+    celestial rows are read as-is. The terrestrial/physical readers keep their swap
+    blocks.
+  - Gezundheit `src/context/scene/MapSvc.cpp`: `Earth_Override` (the
+    102-104 replacement) removed; `Terrestrial_Override` stays.
+- Dean: "MOON_ORBIT_BOOST *and* 'enlarged planets' will be going away, replaced entirely
+  by the celestial spread multiplier." Removed from Sneeze's compositor: the 5x moon
+  orbit boost (positions and trails), the body-size magnification function, its two
+  tuning constants, the moon-size factor, and a moon flag only magnification read.
+  Spheres and guides use true radii. Spread is now the only thing that moves a body off
+  its true position; pulling it down can put inner moons (Phobos, Metis) inside their
+  planet. From solar-system distance planets are sub-pixel and hidden; the Sun is always
+  drawn but tiny. (Mid-session I briefly counted the boost into the system-size measure;
+  that made Jupiter's moons load 5x too far out and was reverted. Dean then reminded me
+  "there is no moon-orbit boost anymore" - it was still in code until removed here.)
+
+### Orbit trails (current design, Sneeze)
+
+- **Visibility (Dean's rule + my ratio).** M = parent system's bound (true bound times
+  spread; falls back to its measured extent if no authored bound). Trail starts to appear
+  at M * (1 + lead) from the parent system's centre and is full strength at M, linear
+  between, quantized to `TRAIL_FADE_STEPS 32`. Dean's first idea scaled lead by moon
+  radius / planet radius (Earth/Moon 0.2727 baseline), then by radius / 2000 km; he
+  rejected both as non-general (Earth/Moon is an outlier; a planet system may have 0 or
+  several bodies) and asked for a ratio of the orbiting system to its parent system's M.
+  Chosen: Q = orbiting system's bound / M (only the two nodes are read; 413 of 460 moon
+  systems have no mass, so bound not mass). Q spans six decades (Moon 4.3e-3, Phobos
+  4.7e-4, Ganymede 7.2e-5, Titan 5.7e-5, Europa 4.3e-5, Triton 1.6e-5, Jupiter System
+  6.5e-4 in the Solar System, 5 km rock 1.4e-7, Mercury System 4.4e-8), so lead =
+  1 + log10(Q / `TRAIL_RATIO_REF 0.004`) / `TRAIL_RATIO_DECADES 5`, clamped to
+  [`TRAIL_LEAD_MIN 0.1`, 1]: Moon starts at 2.0 M, Ganymede 1.65 M, Triton 1.52 M, a 5 km
+  rock 1.11 M. Known weakness: M is set by a system's outermost member; Neptune's distant
+  irregulars make its M ~83 million km, so Triton's 1.52 M is a large absolute distance.
+  The fade depends only on camera position and node data (an earlier version depended on
+  streamed-in body radii and learned extents, which caused trails appearing at different
+  distances coming and going, slow first-load trails, and small moons only showing up
+  very close - all fixed). Dean: "The moon orbit trails fade in beautifully. We nailed
+  it!"
+- **Subdivision (fixes "fat" wedge trails).** 128 points per orbit (`TRAIL_SEGMENTS`,
+  `TRAIL_FRACTION 0.75` of the orbit) left Jupiter's points ~38 million km apart; each
+  point's radius follows its own camera distance and the tube interpolates, so a segment
+  passing the camera drew with far-end radii (thin far, enormous near), and its chord
+  bulged ~230,000 km off the orbit. `Trail_Segment` recursively halves any segment longer
+  than `TRAIL_SPLIT_RATIO 0.25` of its camera distance, placing new points on the orbit
+  with their own radius and taper share; `TRAIL_SPLIT_DEPTH 40`, `TRAIL_POINT_MAX 2048`.
+  Also each build records the eye and nearest point distance so any camera move large
+  relative to that distance triggers a rebuild. Dean: "Trails are uniformly thin
+  everywhere."
+- **Brightness.** Copied from the SolarSystem app's unselected trails: colour darkened
+  to 0.4 (`ORBIT_TRAIL_DIM`) times opacity planet 0.45 / moon 0.20 / debris (= the app's
+  comet) 0.25 (`TRAIL_OPACITY_*`), i.e. 0.18 / 0.08 / 0.10 of the body colour against
+  black. Trails (and guides) use Halogen's `"unlit"` material (2026-12-06, both
+  engines), so their colour is uniform and no light changes it; before that they were
+  emissive PBR and a strong Sun gave them a white specular sheen. Ours are ~2 px tubes
+  (`TRAIL_SCREEN_PLANET 0.0010`, `TRAIL_SCREEN_MOON 0.0005` of camera distance).
+- **Sun reference (2026-12-06, both engines; Dean's rule).** The star light is set
+  from the camera's distance `d` to the star: `I = E * d^2`, with
+  `E = E0 * (STAR_REF_AU / d)^STAR_FALLOFF`, `STAR_REF_AU` = 1 AU, `STAR_FALLOFF = 0.4`
+  (0.5 left Jupiter slightly dim and Pluto dark - Dean). Bodies near the camera (the
+  only ones big enough to see) get `E`: Earth's distance `E0`, Jupiter ~1/1.9,
+  Saturn ~1/2.5, Pluto ~1/4.4. Unlit trails: Dean, "they look magnificent". Replaces "the lit body nearest the
+  camera" (flipped between bodies, a 175x jump: the "trails go white" bug) and a
+  weighted-average stopgap. A constant physical Sun (true 1/r^2) was tried: Jupiter
+  barely visible, Saturn black, because Halogen fixes exposure. The principled
+  alternative, a constant Sun plus camera auto-exposure (needs Halogen to expose
+  exposure through ANARI), is for later. `STAR_FALLOFF` is the tuning dial.
+- Open (Dean, "add to your mental to-do list"): an odd brightness change at certain
+  distances; planet trails still look fairly bright - simplest fix is a lower planet
+  factor chosen by eye. Dean on dense moon trails: "They can be overwhelming for planets
+  with a hundred moons, but what can you do."
+
+### Surfaces draw from their own object (ghost-sphere fix)
+
+- Symptom: a "triple Earth" - two blue untextured Earth-sized spheres, one circling
+  Earth. Found with a sphere-set log: they were the **ISS** (ISS System satellite system
+  -> ISS satellite -> ISS Surface, ~6,795 km, ~93 min period) and **Elysium** (Elysium
+  System parented under Earth Surface ~300 km up, so it turns with Earth's spin ->
+  Elysium -> Elysium Surface, which carries an `action://` scene resource). The old code
+  gave a surface the radius, bound and colour of the nearest star/planet/moon/debris
+  above it, so both drew as Earth.
+- Dean's rule: "A surface gets its size and color from its own object." The body's
+  bound is the atmosphere top; the surface's own size is the actual surface the texture
+  wraps. Now: sphere radius = surface's own radius; texture = surface's own, falling back
+  to the surface's own colour; from the parent body only its bound (atmosphere) and type
+  (star surfaces glow; planet/moon surfaces are terrestrial and can carry the camera).
+  The fields that carried body appearance down the tree were removed. Every body now
+  draws slightly smaller (Earth 6,378 km instead of 6,478). Untextured bodies show their
+  surface colour (only Earth Surface has one in this fabric; others black until
+  textures load).
+- Still gated: a surface is a sphere only when its direct parent is a star, planet, moon
+  or debris body, so ISS/Elysium draw no sphere. Dean: the ISS is drawn with a 3D object
+  (the existing GLB model path does this if the surface resource is a GLB; ISS Surface
+  has no resource in this fabric). A surface never declares whether it is a sphere
+  (Dean).
+- Correction Dean made: the data comes from the fabric (`solarsystem.msf.json`
+  `Data.Scene`), not the live database - I had wrongly assumed the DB.
+- Gezundheit has the same inherited-appearance code; this fix is part of the port.
+
+### Camera: free-fly backport + anchor to the largest-looking body
+
+- Dean: "navigation nearly impossible" (wheel stalls ~10 AU from Jupiter but jumps past
+  Earth, keys too slow far / too fast near, view spins when zooming). Cause: Sneeze still
+  had the orbit camera around an invisible pivot whose distance only loosely tracked the
+  scene while bodies were magnified. Fix: ported Gezundheit's free-fly model with the
+  same constants. Drag turns the head in place; each wheel notch covers 10% of the
+  distance to the root body; WASD/Space/Ctrl speed = 2 m/s + 0.806 * move-scale *
+  altitude above the root body's surface; can't sink below a surface (skims along it);
+  inside a planet/moon atmosphere "up" snaps to the surface normal. `VIEW` state in
+  `include/Viewport.h` (`m_vPosition`, `m_qwRoot`, `m_vRoot`, `m_dRootDistance`,
+  `m_dRootRadius`, `m_dRootSurfaceRadius`, `m_bRootTerrestrial`, `m_vLookForward`,
+  `m_vLookUp`); movement in `Viewport.cpp` `VIEW::Update`; the fabric pose seeds the view
+  in metres (`CameraFrame.cpp/.h` `Seed` / `CameraFrame_Pose` lost the render-scale
+  parameter). Dean: "Movement is WAAAAAY better!"
+- Adaptation (no inverted graph in Sneeze): after each frame's walk the compositor's
+  `View_Root` picks the root among `bRoot` spheres (stars, planets, moons). The eye is
+  stored as an offset from the root, so the camera rides along with it; switching roots
+  never moves the eye. Only resident (streamed-in) bodies can be root.
+- Anchor choice (Dean's idea): not the nearest body but the one that looks largest.
+  `Root_Apparent = dRadiusM / max (distance, dRadiusM)` (radius over distance = tangent
+  of the angular radius - i.e. apparent angular size from the camera, independent of view
+  direction, so looking around never changes the anchor). A challenger must look
+  `ROOT_HANDOFF 1.25`x larger than the current root to take over. In Jupiter's system
+  Jupiter keeps the camera until within ~4-5 Io radii of Io (a 5 km rock: ~25 km). Dean's
+  reasons: speed no longer crawls when a small moon is nearest, and a camera anchored to
+  the big planet doesn't hand off between moons during fast animation. Dean: "animations
+  near Jupiter are phenomenal ... With the camera anchored to earth, I can speed up the
+  system and clearly see the moon orbiting."
+- The zoom floor was lowered from 0.001 to 0.000001 render units before free-fly; it no
+  longer matters for the wheel model.
+
+### Temporary diagnostics
+
+Both engines carry an identical set, kept (Dean, 2026-12-06) until it moves to an
+Inspector diagnostics page:
+- **MOVE** - live travel speed, altitudes and root distance, logged at 4 Hz while a
+  movement input is held. Measured in `VIEW::Update` into the `m_dDiag_*` members,
+  formatted by `CommaGroup`, gated by `ENGINE::CONFIG::bMovement` (both apps'
+  Developer menu "Show Developer Movement", saved as `developer.movement`).
+- **ANCHOR** - one engine-log line each time the camera's anchor changes.
+  Sneeze names the body through `SPHERE_BUILD::pAnchor` (the body node, same field
+  as Gezundheit).
+- **CAMPOSE** - commented out; uncommented, it logs a paste-ready fabric `Camera`
+  block for the current pose.
+
+The anchor file log (`anchor_diag.log`) was deleted from Gezundheit on 2026-12-06.
+
+### Commit state (2026-12-07 evening)
+
+- **Everything is committed and pushed (2026-12-07):** Halogen `v1.1.28` (`9abac49`
+  on `master`; both manifests pin it), Map `phase2-celestial` `7d7a4e1`, and
+  Sneeze, Gezundheit, Rubidium and Artemis on `main`. Both checkouts of Map and of
+  Halogen sit on those commits.
+- Debug Map and Debug Halogen were built before `7d7a4e1` and `v1.1.28`; only
+  Release has been rebuilt since. A `-Sync` will not see them (the checkouts
+  were moved by hand and already match the pins), so rebuild those two deps in
+  Debug explicitly (`-Only <dep> -Rebuild -Config Debug`) before a Debug run.
+- The dependency checkouts that show local edits (ANARI-SDK, filament, RmlUi,
+  socketio) carry only the patches their `deps/*.cmake` recipes apply on every
+  build; that is by design.
+
+### Gezundheit port status (run by Dean)
+
+Gezundheit carries all of Sneeze's Phase 2 work; both apps run and look right.
+
+- **Presentation:** per-tab Ambient/Spread/TimeScale and the sim clock on `VIEWPORT`
+  (text identical to Sneeze; `Ambient_Override` removed), `Primary_Apply` seeding,
+  Artemis Settings sliders (the seven Rubidium patches, applied cleanly).
+- **Renderer:** keyed `SPHERE_DATA`/`CURVE_DATA` with incremental sync, merged from
+  Sneeze; private `Viewport.h` keeps Gezundheit's inversion fields in
+  `COMPOSITOR_STATE` and adds the trail/surface caches and frame counter.
+  `CameraFrame` lost its render-scale parameter. Gezundheit's Release Map (celestial
+  swap removed) and Release Halogen (keyed-instance patch) are rebuilt.
+- **Compositor:** `dMagnify` and `MOON_ORBIT_BOOST` removed (true radii and
+  positions); `Spread_Factor` with the parent rule, applied in true metres through
+  `Node_LocalTRS`; trail scheduler, fade, subdivision and opacity; pixel gates;
+  the atmosphere rule; surfaces drawn from their own object; the forced
+  `BoundingBoxOverlay (true)` removed.
+- **Anchor rule, as implemented in both engines.** After each frame, `View_Root`
+  picks the body the eye rides with from the walk's `bRoot` spheres. Inside a body's
+  bounding sphere (its atmosphere), the smallest body the eye is inside of wins,
+  with immediate handoff. Otherwise the largest-looking body wins (`Root_Apparent`,
+  `ROOT_HANDOFF 1.25`). In Gezundheit the anchor is Root' itself. A change is a hop:
+  the eye is re-expressed through `Node_RelativeTransform`, and the trail/surface
+  caches are rebased (`Cache_Rebase`). The pre-traversal `Node_Closest` now runs only
+  when there is no Root' (first frames, or after a freed root). Placement frames
+  (pose consumed, one-shot framing) skip the hop.
+- **Terrestrial anchoring is deferred.** The decided design: inside a body's bound,
+  anchor to the nearest terrestrial object by distance to its bounding box (deepest
+  wins ties), with immediate handoff, falling back to the body itself; the anchor
+  eventually refines to parcel (sometimes sector) level for mm precision within
+  10 km of the camera. Today the anchor inside a bound is the body.
+- **Docs:** Gezundheit `Control.md`, `Viewport.md` and `Scene.md` reconciled with
+  Sneeze; the remaining differences describe the inverted graph. The `BODY_*` / `BODY_SYSTEM_*` load ratios, the zero-radius surface
+  skip and the dropped-ray capture release are now in both engines (2026-12-06).
+- **Submit origin (Dean's "snapping render origin", 2026-12-06, both engines,
+  run by Dean).** The camera and every position are submitted
+  relative to `COMPOSITOR_STATE::m_vOrigin_Submit` (`Submit_Origin` /
+  `Submit_Relative`), which stays put while the eye moves and snaps to the eye once
+  the eye is more than `SUBMIT_ORIGIN_SNAP` (100) times `VIEW::m_dAltitude` (floor
+  `SUBMIT_ORIGIN_MIN_M` 1 m) away. Unmoved trails/guides therefore submit identical
+  floats and are not re-uploaded on camera translation. Named "submit origin"
+  because Gezundheit already calls Root' the "render origin". The origin records
+  its frame (`m_pOrigin_Frame`: Root' in Gezundheit, null in Sneeze) and snaps
+  on any frame change; Gezundheit's altitude is last frame's. Light global
+  promotion now measures `Vec3_Distance (vEye, light)` instead of the submitted
+  position's length. Needs Halogen v1.1.28 (`Camera.cpp`: the look-at target is
+  computed in double and scaled to the eye's magnitude; in float a camera ~3e11 m
+  from the origin absorbed the unit direction, the look-at collapsed and the
+  screen went black - found by `SUBMITDBG` logging).
+- **Star drawing (Dean, 2026-12-06, both engines).** A star is drawn only once its
+  surface has arrived: no placeholder from a star system (a multi-star system such
+  as Alpha Centauri has no star of its own, so a system-level point lands in the
+  wrong place) and none from a childless star body. A star is never hidden: its
+  sphere is drawn at least `STAR_MIN_PX = 2` pixels across, so it shrinks with
+  distance down to a small dot and holds there, with no switch (Dean: dropping to a
+  small dot is right). Only the drawn radius changes; the light's reference
+  distance and the anchor use the true radius. Rejected the same day: a minimum of
+  0.0025 of the camera distance (about 5 px; the Sun stopped shrinking early and
+  Alpha Centauri looked as big as the Sun), and a switch to a batched star-field
+  point with hysteresis (the point appeared larger than the disk it replaced, and
+  the batch's single scalar radius - Halogen honours only one - took the largest
+  point radius, so a near star inflated every far star until the camera sat inside
+  one: the "almond white" background). The compositor now submits no star field;
+  `RENDERER::SubmitStarfield`, `STARFIELD_POINT` and the ANARI star-field path
+  are unused and stay (Dean). One sphere per star is fine at
+  today's star counts; a galaxy with thousands of resident star surfaces would
+  bring back the handle-pool concern the batch existed for.
+- **Star colour (2026-12-07, both engines).** A star body's `fColor` bits hold its
+  temperature in kelvin. `ColorFromKelvin` (compositor) gives its blackbody colour
+  (Planck spectrum through the CIE 1931 observer, Wyman/Sloan/Shirley fit, 5 nm
+  steps) relative to `STAR_WHITE_K = 5900` (Dean: Sun = white), brightest channel
+  1, sRGB-encoded like an authored hex (3000 K `0xFFC376`, 10000 K `0xBFD5FF`);
+  no temperature = white. It colours the star's light and an untextured star
+  surface - the one exception to "a surface draws from its own object". A star
+  surface now draws at once (flatten gate `pTex || bEmissive`), in that colour
+  until a texture arrives. In the fabrics: Sol 5900, Rigil Kentaurus 5790,
+  Toliman 5260, Proxima Centauri 3050.
+- **Pose under spread (2026-12-07, both engines).** A fabric's camera pose is in
+  true world metres; `Spread_Point` maps it into the spread world by keeping its
+  true offset from the smallest celestial node whose bound contains it (the walk
+  follows attached fabrics, like every other tree walk). Found when Dean saved
+  spread 0.5 as his default: the universe fabric showed only Alpha Centauri,
+  because spread^2 had pulled the Solar System to a quarter of its distance and
+  left the absolute pose behind. Run by Dean: works.
+- **Orbit-trail length (Dean, 2026-12-06, both engines + both apps).** Per-tab
+  `VIEWPORT::TrailLength` (0..1, `TRAIL_LENGTH_MIN/MAX`, default 1/3 per Dean) = the share
+  of a full orbit each trail covers; 0 draws no trails. Replaces the old
+  `TRAIL_FRACTION` constant. Points stay `TRAIL_SEGMENTS = 128` per full turn
+  (rounded, at least 1), spread evenly over the exact length; the trail cache
+  records the length, so a change rebuilds (`Trail_Error`). `Primary_Apply` seeds
+  it from `Primary.Celestial.fTrailLength` (default 1/3) like spread and time
+  scale. Settings: an
+  "Orbit Trails" slider below Time Scale, 0..1, step 0.01, 11 ticks.
+- **Time-scale slider snap (Dean, 2026-12-06).** In the Settings UI only, the
+  stretch between Frozen and the 1 sec/s notch snaps: under half way is Frozen,
+  half way or more is 1 sec/s (both signs), so the slider never sets slow motion.
+  The viewport API still takes any value (`TimeScale_Value` in both apps'
+  `SettingsRml.cpp`).
+- **Travel speed from the nearest body (Dean, 2026-12-06, both engines).** Key
+  travel speed used to follow the height above the anchor, so near Jupiter while
+  anchored to the Sun you flew at a Sun-distance pace, heading in toward Earth
+  you slowed early, and the hop onto Earth dropped the speed to a crawl. Now the
+  compositor's `View_Altitude` feeds `VIEW::m_dAltitude`: the eye's height above
+  the nearest star/planet/moon surface the frame walked (`bRoot` spheres), never
+  more than above the root's surface; -1 until measured (fall back to the root).
+  `NAV_SPEED_SLOPE` 0.806 -> 0.407 so the default move scale (1.15^-13, about
+  0.1625) gives Dean's 25,000 km/s at the Moon's height above Earth; 2 m/s at the
+  surface unchanged. No maximum speed (a 25,000 km/s cap would make 1 AU take
+  ~100 min); add one only if testing asks for it.
+- **Unloaded systems slow travel; wheel follows the same altitude (Dean,
+  2026-12-06, both engines).** Pluto, comets and Mercury load only when near
+  (Mercury's system within ~223,000 km), so speed set by the Sun overshot them.
+  The walk now gathers `BOUND_BUILD` (position + bounding sphere) for every
+  celestial node except surfaces whose children it did not visit (not yet
+  streamed in, or collapsing); `View_Altitude` also takes the height above those
+  spheres, skipping any the eye is inside (so a still-loading system cannot trap
+  the eye at crawl speed). The wheel steps `SCROLL_FRACTION` (0.10) of that same
+  altitude, at least `SCROLL_MIN_M` (10 m) so it can lift off a surface.
+- **Mercury teleport loop fixed (Gezundheit only; Sneeze never had it).**
+  Gezundheit fed the root's radii only before the walk, so the frame after a hop
+  ran `VIEW::Update`'s surface floor with the OLD root's surface radius around
+  the NEW root. Mercury takes the anchor ~135,000 km out, inside the Sun's
+  695,700 km radius, so the floor pushed the eye out to 695,700 km, Mercury
+  shrank, the anchor went back to the Sun - an endless loop (found by logging:
+  hop to Mercury, next frame eye at exactly 6.957e8 m). Any small body that takes
+  the anchor closer than the old root's radius did it (Jupiter's inner moons).
+  Fix: `View_Root_Radii (VIEW&)` is called before the walk and again after every
+  change of root (hop, pose placement), with `m_dRootDistance` re-fed. Sneeze's
+  `View_Root` already refreshed radii at the hand-off.
+
+### Camera placement and clip planes (2026-12-06, both engines)
+
+- **One placement rule.** The compositor places the camera once per `SCENE*`
+  (`COMPOSITOR_STATE::m_bFramed`), once `IsPrimaryResolved ()` and the scene has
+  real reach: an authored pose (`Data.Camera` `Position`/`Rotation`, or the URL
+  query) sets the eye and facing (+X forward, roll discarded); otherwise it frames
+  the whole scene at `dReach / tan (fovy / 2) * 1.15`. `Scene_Invalidate` does
+  not re-arm it. In Sneeze a pose is set against the world origin with no root
+  and the next frame re-roots it; in Gezundheit it re-roots onto the body
+  nearest the pose. `CAMERA_FRAME` now carries only `Position`/`Rotation`:
+  the `Bounds`/`Scale` fabric and query keys, `CameraFrame_Scale`,
+  `CameraFrame_Pose`, `Seed` and `SCENE::CameraFrame ()` are gone.
+  `SneezeTest --camera` passes 9/9.
+- **Per-frame reach.** No reach latch: `dReach` is this frame's `dMaxReach`
+  (stored in `m_dReach` for a preview re-frame). Near = `REVERSE_Z_NEAR_M`; far =
+  `max (FAR_PLANE_MIN, (|vEye| + dReach) * 1.2)`. FOV-mode panel height
+  (`PANEL_FOV_HEIGHT`) follows the same per-frame reach.
+- **Behaviour changes:** a Sneeze fabric with no pose is framed from the world
+  origin; fabrics using `Bounds`/`Scale` lose them.
+
+### Remaining work (2026-12-07 evening)
+
+Commits, pushes and the Debug Map/Halogen rebuilds are handled at commit time and are
+not listed.
+
+*Data and checks*
+1. Alpha Centauri in its true direction (l 315.73 deg, b -0.68 deg); it sits at +Y.
+2. Light test: `test-lights.msf.json` (10 million cd stadium light); the pool should
+ open past 10 km. Dean to load it and report.
+3. Real-world checks: the Moon's position and phase, seasons, eclipse timing against
+ an ephemeris. Dean will say when.
+4. Confirm `fColor` arrives correctly from the live map service.
+
+*Camera*
+5. Which way is up, and terrestrial anchoring (one discussion): surface up always,
+ system up optional; the nearest terrestrial object as anchor, eventually parcel
+ level for mm precision.
+
+*Engine*
+6. Slow cached load: the deferred decode (below). Removes `LOADDBG`; probably fixes
+ the Karona scroll limit.
+7. Timer and network pools: per-store single-flight in `Claim`.
+8. `.gltf` files whose buffers and images are separate files.
+9. Sneeze precision at galaxy scale: Rubidium jitters far from the world origin
+ (~2,000 km at 1e22 m); Gezundheit avoids it with inversion.
+
+*Rendering*
+10. Orbit-trail brightness: an odd change at certain distances; planet trails still
+ fairly bright.
+11. Eclipse and ring shadows: analytic shadows in Halogen's lit materials (see
+ "Rings").
+12. Stars and galaxies in the sky: a star-filled sky for the current galaxy, real map
+ stars still findable, galaxies drawn from afar.
+13. A constant Sun plus auto-exposure (needs Halogen to expose exposure through
+ ANARI).
+
+*With Dave, or parked*
+14. Guest SDK `tmPeriod`/`tmOrigin` -> `dtx`, all five SDKs (with Dave).
+15. Network-release leftovers: GCC/Clang build of the new sources, gating the
+ live-internet tests, socket.io's unchecked TLS, progress events, Sneeze `VERSION`,
+ SneezeDoc.
+16. Naming sweeps (`r` prefix, `qwComposed`), all-or-nothing. Parked.
+17. Building the tool crates against a local SDK. Parked.
+
+*Phase 3*
+18. Derosha (822) and Five Points (1033): give each a satellite system (type 17, no
+ orbit) holding its offset, as Elysium has; today their position reads as axial
+ precession.
+19. Transports (type 19): data shape and engine behaviour (the Star Destroyer, the
+ first case, is out of the fabrics).
+20. Alpha Centauri star spin: sourced rotation periods for the three star surfaces
+ (2985-2987, `dtxPeriod` 0 today).
+21. Fiction gravity: whether Karona, Kira, Kori, Simetra, Go follow GM/R^2 (Patcotu
+ has no mass).
+22. Engine meaning for rows outside the contract: types 0-8 (universe through black
+ hole) and galaxy spin (the Milky Way's `dtxPeriod` is stray data).
+
+For Dave, later (not in this plan): a camera position relative to an arbitrary
+object, and the Inspector diagnostics page (anchor, position, lat/long/alt, frame
+rates, simulated time; then remove the MOVE / ANCHOR / CAMPOSE logs).
+
+Not in this plan: removing `Terrestrial_Override` (terrestrial data). Decided against:
+anchoring the camera to a system's barycentre. Settled: surfaces never declare
+sphere-ness; the star-field path and the dead box code stay; the trail key is
+`Primary.Celestial.fTrailLength`.
+
+Direction (Dean, 2026-12-07, not scheduled): nodes may evolve toward HTML-like
+elements, where a property such as an orbit can attach to any node (a toothbrush
+orbiting a coffee maker), applied by stylesheet selectors, with presentation
+properties alongside: `solarsystem { orbit: <dA>,<dB>,<dtxPeriod>,<dtxOrigin>;
+orbit-length: 0.33 }`, `solarsystem#earth { orbit-color: blue }`.
+
+### Slow cached load (diagnosed 2026-12-07; fix designed, DEFERRED by Dean - "a huge chunk of the day")
+
+- **Symptom.** From the cache `solarsystem.msf` builds in about 12.5 s
+  (`CONTAINER::Branch_Add`); from the network, about 82 ms. Dean: "The cache is
+  there for a reason -- to make things faster. This, imho, is a big bug."
+- **Root cause (by LOADDBG logs).** `NODE::Impl::OnFileReady` does the heavy work
+  inside the network's completion callback: `ReadData` (disk, 1-2 ms), the
+  resource decode (`stbi_load_from_memory`, 20-65 ms per 2048x1024 PNG; glTF and
+  VRMA parse here too) and the pixel copy into Map. `ASSET::Fetch_Complete` holds
+  the asset's `m_mxAsset` while calling listeners. On a cache hit, the build
+  thread's next `File_Open` of the same texture waits on that lock while holding
+  its container's `CACHE::m_mxCache` and the engine-wide
+  `NETWORK::m_mxNetwork_Asset`, so every file open/close in the engine waits too.
+  Unique assets never stall the build; any shared asset does. Uncached loads look
+  fast because the same decodes run after the build, once downloads finish.
+- **Decided (Dean): do NOT change the network locks** ("the locks were extremely,
+  extremely difficult"). The fix is a deferral: the callback only notes "ready";
+  the decode happens later, on another thread, when needed.
+- **Design agreed.** A naive deferral fails: keeping files open means every later
+  attach re-notifies all of them (see the TODO in `ASSET::Attach`) and reads can
+  hit the transient FETCHING state; per-node byte copies cost memory and still
+  read under the lock; reading the cache file directly breaks the module boundary.
+  So: one shared, reference-counted entry per URL. The first ready callback for a
+  URL reads its bytes into the entry (once per URL); later callbacks just
+  reference it. A new decode agent pool (shaped like the fetch pool) decodes the
+  entry, not the node, so a node closed mid-decode just drops its reference.
+  Covers every resource kind (image, glTF, VRMA; later tiles, splats) and absorbs
+  the existing glTF URL cache (`Gltf_Render_Model_Acquire/Publish/Release`).
+- **Order.** (1) the deferral on the per-URL entry; (2) Map objects share one
+  pixel copy instead of `SetTexture` copying ~8 MB per object (check renderer
+  per-sphere uploads too); (3) lazy loading: the compositor asks for a resource
+  when its body first passes the pixel gate. Dean's asteroid-belt case
+  (thousands of visible rocks sharing a handful of resources) is the target.
+- Sneeze carries TEMPORARY `LOADDBG` timing (`Container.cpp`, `Node.cpp`,
+  `File.cpp`, `Cache.cpp`, `Asset.cpp`, `Compositor.cpp`); remove when done.
+
+### Karona scroll limit (DEFERRED by Dean)
+
+Approaching Karona
+(Alpha Centauri) the wheel stopped advancing short of the planet; after about
+15 s plus a nudge with W it zoomed in normally. Go and Simetra were fine. Likely
+the slow load: the wheel step comes from `View_Altitude`, which sees only bodies
+and bounds already streamed in. Dean: come back to it when everything else is
+done.

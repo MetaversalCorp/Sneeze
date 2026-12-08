@@ -389,9 +389,14 @@ if (strncmp (Pod.Resource.sReference, "action:", 7) != 0) // TODO: REMOVE THIS T
          }
       }
 
+      // Loading a model may have started its VRMA fetch (Vrma_Request), which
+      // replaced m_pFile and set m_bVrma_Fetch; those belong to that fetch.
       pFile->Close ();
-      m_pFile = nullptr;
-      m_bVrma_Fetch = false;
+      if (m_pFile == pFile)
+      {
+         m_pFile = nullptr;
+         m_bVrma_Fetch = false;
+      }
    }
 
    void OnFileFailed (FILE* pFile) override

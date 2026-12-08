@@ -176,6 +176,9 @@ static constexpr double STAR_FALLOFF        = 0.4;
 // the frame to white.
 static constexpr double STAR_REF_MAX        = 1.0e13;   // metres (~solar-system reach)
 
+// The temperature a star is white at (see ColorFromKelvin): the Sun's.
+static constexpr double STAR_WHITE_K        = 5900.0;   // kelvin
+
 // The renderer ambient (Halogen's indirect-light intensity at unit exposure)
 // that the viewport's AMBIENT_MAX maps to. At 1.0 the ambient alone lights a
 // white surface to full display white, which blows out under any sun; half of
@@ -265,15 +268,20 @@ static constexpr double GUIDE_ERROR_PX        = 0.5;
 // across is not drawn.
 static constexpr int    RING_SLICES           = 512;
 
-// Body orientation guides (Config.bLines). Built at the flatten seam, once the
-// camera fixes each body's drawn size on screen, and submitted as
-// curves. Tube thickness is a fraction of each point's distance from the eye (a
-// constant on-screen width); the rings sit GUIDE_SURFACE_LIFT x the drawn radius
-// and the axes reach GUIDE_AXIS_EXTEND x it.
+// Body orientation guides and system axes (Config.bLines). Built at the flatten
+// seam, once the camera fixes each body's or system's drawn size on screen, and
+// submitted as curves. Tube thickness is a fraction of each point's distance
+// from the eye (a constant on-screen width); the rings sit GUIDE_SURFACE_LIFT x
+// the drawn radius and the axes reach GUIDE_AXIS_EXTEND x it. A system's axis
+// runs its bound out each way, its points halved toward the barycenter and
+// toward the eye GUIDE_SYSTEM_HALVINGS times, and is as thin as a moon trail.
+// Curve colours are linear, not sRGB.
 static constexpr double GUIDE_SCREEN_FRAC      = 0.0010;
+static constexpr double GUIDE_SCREEN_SYSTEM    = 0.0005;
 static constexpr double GUIDE_AXIS_EXTEND      = 1.5;
 static constexpr double GUIDE_SURFACE_LIFT     = 1.002;
 static constexpr int    GUIDE_SEGMENTS         = 128;
+static constexpr int    GUIDE_SYSTEM_HALVINGS  = 24;
 static const RGB        GUIDE_RGB_X            = { 1.0f, 0.0f, 0.0f };   // body +X axis
 static const RGB        GUIDE_RGB_Y            = { 0.0f, 1.0f, 0.0f };   // body +Y axis
 static const RGB        GUIDE_RGB_Z            = { 0.0f, 0.0f, 1.0f };   // body +Z axis (spin axis)
@@ -281,6 +289,7 @@ static const RGB        GUIDE_RGB_EQUATOR      = { 1.0f, 1.0f, 0.0f };   // equa
 static const RGB        GUIDE_RGB_MERIDIAN_0   = { 0.0f, 1.0f, 1.0f };   // longitude 0 meridian, pole->+X->pole -- cyan
 static const RGB        GUIDE_RGB_MERIDIAN_180 = { 1.0f, 0.0f, 1.0f };   // longitude 180 meridian, pole->-X->pole -- magenta
 static const RGB        GUIDE_RGB_BARYCENTER   = { 1.0f, 1.0f, 1.0f };   // line toward the barycenter the body orbits -- white
+static const RGB        GUIDE_RGB_SYSTEM_Z     = { 0.16f, 0.27f, 0.6f }; // system +Z axis through its barycenter -- pastel blue (sRGB about 0.44, 0.56, 0.80)
 
 // A star is drawn only once its surface has arrived, and is never hidden: its
 // sphere is drawn at least STAR_MIN_PX across, so it shrinks with distance down
@@ -324,6 +333,88 @@ static void ColorFromPropertyFloat (float fColor, RGB& rgb)
    uint32_t nColor;
    memcpy (&nColor, &fColor, 4);
    ColorFromU32 (nColor & 0x00FFFFFF, rgb);
+}
+
+struct BLACKBODY
+{
+   double                        dR;
+   double                        dG;
+   double                        dB;
+};
+
+// One lobe of the Wyman, Sloan and Shirley (2013) fit to the CIE 1931
+// 2-degree colour matching functions: a Gaussian with a different width on
+// each side of its peak. Wavelengths in nm.
+static double Cie_Lobe (double dLambda, double dPeak, double dWidth_Below, double dWidth_Above)
+{
+   double dT = (dLambda - dPeak) / ((dLambda < dPeak) ? dWidth_Below : dWidth_Above);
+
+   return std::exp (-0.5 * dT * dT);
+}
+
+// A blackbody's colour in linear sRGB primaries, scaled to unit luminance: its
+// Planck spectrum, 380-780 nm in 5 nm steps, seen through the CIE observer.
+static BLACKBODY Blackbody_Linear (double dKelvin)
+{
+   double dX = 0.0;
+   double dY = 0.0;
+   double dZ = 0.0;
+
+   for (int nLambda = 380; nLambda <= 780; nLambda += 5)
+   {
+      double dLambda = static_cast<double> (nLambda);
+      double dMetre  = dLambda * 1.0e-9;
+      double dPlanck = 1.0 / (std::pow (dMetre, 5.0) * (std::exp (1.438777e-2 / (dMetre * dKelvin)) - 1.0));
+
+      dX += dPlanck * (1.056 * Cie_Lobe (dLambda, 599.8, 37.9, 31.0)  +  0.362 * Cie_Lobe (dLambda, 442.0, 16.0, 26.7)  -  0.065 * Cie_Lobe (dLambda, 501.1, 20.4, 26.2));
+      dY += dPlanck * (0.821 * Cie_Lobe (dLambda, 568.8, 46.9, 40.5)  +  0.286 * Cie_Lobe (dLambda, 530.9, 16.3, 31.1));
+      dZ += dPlanck * (1.217 * Cie_Lobe (dLambda, 437.0, 11.8, 36.0)  +  0.681 * Cie_Lobe (dLambda, 459.0, 26.0, 13.8));
+   }
+
+   BLACKBODY Blackbody;
+   Blackbody.dR = ( 3.2406 * dX - 1.5372 * dY - 0.4986 * dZ) / dY;
+   Blackbody.dG = (-0.9689 * dX + 1.8758 * dY + 0.0415 * dZ) / dY;
+   Blackbody.dB = ( 0.0557 * dX - 0.2040 * dY + 1.0570 * dZ) / dY;
+
+   return Blackbody;
+}
+
+static float Srgb_Encode (double dLinear)
+{
+   double dEncoded = (dLinear <= 0.0031308) ? 12.92 * dLinear : 1.055 * std::pow (dLinear, 1.0 / 2.4) - 0.055;
+
+   return static_cast<float> (std::min (std::max (dEncoded, 0.0), 1.0));
+}
+
+// A star's colour from its temperature, carried as an integer in kelvin in the
+// bits of its fColor: its blackbody colour relative to a star at STAR_WHITE_K,
+// so the Sun is white, scaled to a brightest channel of 1 and encoded like an
+// authored 0xRRGGBB (3000 K reads 0xFFC376, 10000 K 0xBFD5FF). A star with no
+// temperature is white.
+static void ColorFromKelvin (float fColor, RGB& rgb)
+{
+   uint32_t nKelvin;
+   memcpy (&nKelvin, &fColor, 4);
+
+   rgb = { 1.0f, 1.0f, 1.0f };
+
+   if (nKelvin > 0  &&  nKelvin < 1000000)
+   {
+      static const BLACKBODY Blackbody_White = Blackbody_Linear (STAR_WHITE_K);
+
+      BLACKBODY Blackbody = Blackbody_Linear (static_cast<double> (nKelvin));
+      double    dR        = std::max (Blackbody.dR / Blackbody_White.dR, 0.0);
+      double    dG        = std::max (Blackbody.dG / Blackbody_White.dG, 0.0);
+      double    dB        = std::max (Blackbody.dB / Blackbody_White.dB, 0.0);
+      double    dMax      = std::max (std::max (dR, dG), dB);
+
+      if (dMax > 0.0)
+      {
+         rgb.fR = Srgb_Encode (dR / dMax);
+         rgb.fG = Srgb_Encode (dG / dMax);
+         rgb.fB = Srgb_Encode (dB / dMax);
+      }
+   }
 }
 
 // --- Double-precision 4x4 transforms (column-major, translation in d[12..14]) ---
@@ -961,6 +1052,11 @@ struct WORLD_FRAME
 // Everything is gathered during traversal in SI metres (double); at the flatten
 // seam these are narrowed to the renderer's float structures and rendered 1:1
 // (no render scale). No AU, no per-emit scaling.
+//
+// Nothing emits a box today, but the box path (BOX_BUILD -> BOX_DATA ->
+// RENDERER::SubmitBoxes -> the ANARI box pool on GenerateUnitBox) is kept so
+// the feature can be turned back on, e.g. translucent boxes or box outlines
+// for debugging terrestrial objects.
 struct BOX_BUILD
 {
    MAT4  mWorld;                 // metres
@@ -1008,7 +1104,7 @@ struct TRAIL_BUILD
    uint64_t                           qwKey;          // Node_Key of the system node
    RMAP::MAP::MAP_OBJECT_CELESTIAL*   pCelestial;     // the orbiting system; valid while the live lock is held
    MAT4                               mParent;        // parent frame the orbit lives in, counterweight included, metres
-   RMAP::MAP::MAP_OBJECT::QUAT        qOrbit;         // the orbit plane's orientation at tmNow, in the parent frame
+   RMAP::MAP::MAP_OBJECT::QUAT        qOrbit;         // the orbit plane's orientation at ttNow, in the parent frame
    RMAP::MAP::MAP_OBJECT::VEC3        vHead;          // the system's world position, metres
    double                             dFactor;        // spread factor on the orbit points
    double                             dScreenFrac;    // tube radius as a fraction of camera distance
@@ -1019,14 +1115,15 @@ struct TRAIL_BUILD
 
 struct GUIDE_BUILD
 {
-   uint64_t                      qwKey;                // Node_Key of the surface node, slot 0; each guide adds its own slot
+   uint64_t                      qwKey;                // Node_Key of the surface or system node, slot 0; each guide adds its own slot
    RMAP::MAP::MAP_OBJECT::VEC3   vCenter;              // metres
-   RMAP::MAP::MAP_OBJECT::VEC3   vAxisX;               // body axes, world, unit
+   RMAP::MAP::MAP_OBJECT::VEC3   vAxisX;               // body or system axes, world, unit
    RMAP::MAP::MAP_OBJECT::VEC3   vAxisY;
    RMAP::MAP::MAP_OBJECT::VEC3   vAxisZ;
-   double                        dRadiusM;             // true body radius, metres
+   double                        dRadiusM;             // true body radius, or the system's bound, metres
    RMAP::MAP::MAP_OBJECT::VEC3   vBaryDir;             // toward the barycenter, world, unit
    bool                          bBary;
+   bool                          bSystem;              // a system's +Z axis through its barycenter, not a body's guides
 };
 
 struct LIGHT_BUILD
@@ -1154,30 +1251,58 @@ static int Node_CelestialType (NODE* pNode)
 
 // The shift a system node applies to each of its children so that its origin is
 // its barycentre (see MAP_OBJECT_CELESTIAL::Counterweight), added to a child's
-// position after spread. Zero under anything that is not such a system.
-static RMAP::MAP::MAP_OBJECT::VEC3 Node_Counterweight (NODE* pNode, int64_t tmNow)
+// position after spread. Map balances the children's true positions; spread
+// pulls the massive child systems in by their factor, so the shift is scaled by
+// the same factor to keep the drawn origin their balance point. The factor is
+// that of the first massive child system: in every system so far all of them
+// share one. Zero under anything that is not such a system.
+static RMAP::MAP::MAP_OBJECT::VEC3 Node_Counterweight (NODE* pNode, int64_t ttNow, double dSpread)
 {
    RMAP::MAP::MAP_OBJECT::VEC3 vShift = { 0.0, 0.0, 0.0 };
    RMAP::MAP::MAP_OBJECT*      pObj   = pNode ? pNode->Map_Object () : nullptr;
 
    if (pObj  &&  pObj->m_wClass == RMAP::MAP::MAP_OBJECT_CLASS_CELESTIAL  &&  static_cast<RMAP::MAP::MAP_OBJECT_CELESTIAL*> (pObj)->IsCounterweight ())
    {
-      static_cast<RMAP::MAP::MAP_OBJECT_CELESTIAL*> (pObj)->Counterweight (tmNow, static_cast<uint32_t> (pNode->Node_Count ()), [pNode] (uint32_t n) -> const RMAP::MAP::MAP_OBJECT*
+      static_cast<RMAP::MAP::MAP_OBJECT_CELESTIAL*> (pObj)->Counterweight (ttNow, static_cast<uint32_t> (pNode->Node_Count ()), [pNode] (uint32_t n) -> const RMAP::MAP::MAP_OBJECT*
       {
          NODE* pChild = pNode->Child (static_cast<int> (n));
 
          return pChild ? pChild->Map_Object () : nullptr;
       }, vShift);
+
+      int    nType   = Node_CelestialType (pNode);
+      double dFactor = 1.0;
+      bool   bFound  = false;
+
+      for (int i = 0; i < pNode->Node_Count ()  &&  !bFound; i++)
+      {
+         NODE*                  pChild    = pNode->Child (i);
+         RMAP::MAP::MAP_OBJECT* pChildObj = pChild ? pChild->Map_Object () : nullptr;
+
+         if (pChildObj  &&  pChildObj->m_wClass == RMAP::MAP::MAP_OBJECT_CLASS_CELESTIAL  &&  static_cast<RMAP::MAP::MAP_OBJECT_CELESTIAL*> (pChildObj)->IsSystem ())
+         {
+            RMAP::MAP::MAP_OBJECT_POD Pod;
+            pChildObj->GetPOD (Pod);
+
+            if (Pod.Properties.Celestial.fMass > 0.0f)
+            {
+               dFactor = Spread_Factor (pChildObj, Pod.Type.bType, nType, dSpread);
+               bFound  = true;
+            }
+         }
+      }
+
+      vShift = vShift * dFactor;
    }
 
    return vShift;
 }
 
 // nType is pNode's own celestial type (its children's parent type), or -1.
-static double Node_ExtentMeasured (NODE* pNode, int nType, const MAT4& mWorld, const RMAP::MAP::MAP_OBJECT::VEC3& vWorld, double dExtentOwn, int64_t tmNow, double dSpread)
+static double Node_ExtentMeasured (NODE* pNode, int nType, const MAT4& mWorld, const RMAP::MAP::MAP_OBJECT::VEC3& vWorld, double dExtentOwn, int64_t ttNow, double dSpread)
 {
    double                      dExtent = dExtentOwn;
-   RMAP::MAP::MAP_OBJECT::VEC3 vShift  = Node_Counterweight (pNode, tmNow);
+   RMAP::MAP::MAP_OBJECT::VEC3 vShift  = Node_Counterweight (pNode, ttNow, dSpread);
 
    for (int i = 0; i < pNode->Node_Count (); i++)
    {
@@ -1193,8 +1318,8 @@ static double Node_ExtentMeasured (NODE* pNode, int nType, const MAT4& mWorld, c
          RMAP::MAP::MAP_OBJECT::QUAT qRotation;
          RMAP::MAP::MAP_OBJECT::VEC3 vScale;
 
-         pChildObj->Position (tmNow, vPosition);
-         pChildObj->Rotation (tmNow, qRotation);
+         pChildObj->Position (ttNow, vPosition);
+         pChildObj->Rotation (ttNow, qRotation);
          pChildObj->Scale (vScale);
 
          vPosition = vPosition * Spread_Factor (pChildObj, ChildPod.Type.bType, nType, dSpread) + vShift;
@@ -1227,14 +1352,14 @@ static double Node_ExtentMeasured (NODE* pNode, int nType, const MAT4& mWorld, c
 }
 
 // A node's own local transform (metres). The object computes its own position and
-// rotation at tmNow (MAP_OBJECT_CELESTIAL folds in the orbit, spin and precession),
+// rotation at ttNow (MAP_OBJECT_CELESTIAL folds in the orbit, spin and precession),
 // so this single helper is the authoritative placement of a node relative to its
 // parent: every walk and every frame transform places a node with it. The spread
 // slider pulls orbits in (see Spread_Factor), then the parent system's
 // counterweight is added (see Node_Counterweight); everything else stays 1:1
 // (metres). The parent's type is read from the node's own parent, not from the
 // walk.
-static MAT4 Node_LocalTRS (NODE* pNode, int64_t tmNow, double dSpread)
+static MAT4 Node_LocalTRS (NODE* pNode, int64_t ttNow, double dSpread)
 {
    MAT4 mLocal = Mat4_Identity ();
 
@@ -1249,11 +1374,11 @@ static MAT4 Node_LocalTRS (NODE* pNode, int64_t tmNow, double dSpread)
       RMAP::MAP::MAP_OBJECT::QUAT qRotation = { 0.0, 0.0, 0.0, 1.0 };
       RMAP::MAP::MAP_OBJECT::VEC3 vScale    = { 1.0, 1.0, 1.0 };
 
-      pObj->Position (tmNow, vPosition);
-      pObj->Rotation (tmNow, qRotation);
+      pObj->Position (ttNow, vPosition);
+      pObj->Rotation (ttNow, qRotation);
       pObj->Scale (vScale);
 
-      vPosition = vPosition * Spread_Factor (pObj, Pod.Type.bType, Node_CelestialType (pNode->Parent ()), dSpread) + Node_Counterweight (pNode->Parent (), tmNow);
+      vPosition = vPosition * Spread_Factor (pObj, Pod.Type.bType, Node_CelestialType (pNode->Parent ()), dSpread) + Node_Counterweight (pNode->Parent (), ttNow, dSpread);
 
       mLocal = Mat4_FromTRS (vPosition, qRotation, vScale);
    }
@@ -1261,10 +1386,81 @@ static MAT4 Node_LocalTRS (NODE* pNode, int64_t tmNow, double dSpread)
    return mLocal;
 }
 
+// Walks the tree carrying each node's world transform twice -- at true distances
+// and at the viewport's spread -- and keeps the pair for the smallest celestial
+// node whose bounding sphere, at true distances, contains vPoint. Nodes without a
+// map object pass their parent's frames through.
+static void Spread_Point_Container (NODE* pNode, const MAT4& mTrue, const MAT4& mSpread, int64_t ttNow, double dSpread, const RMAP::MAP::MAP_OBJECT::VEC3& vPoint, MAT4& mTrue_Container, MAT4& mSpread_Container, double& dContainer)
+{
+   if (pNode)
+   {
+      MAT4                   mTrue_Node   = mTrue;
+      MAT4                   mSpread_Node = mSpread;
+      RMAP::MAP::MAP_OBJECT* pObj         = pNode->Map_Object ();
+
+      if (pObj)
+      {
+         mTrue_Node   = Mat4_Multiply (mTrue,   Node_LocalTRS (pNode, ttNow, 1.0));
+         mSpread_Node = Mat4_Multiply (mSpread, Node_LocalTRS (pNode, ttNow, dSpread));
+
+         if (pObj->m_wClass == RMAP::MAP::MAP_OBJECT_CLASS_CELESTIAL)
+         {
+            RMAP::MAP::MAP_OBJECT_POD Pod;
+            pObj->GetPOD (Pod);
+
+            double dRadius = std::max (std::max (std::max (Pod.Bound.d3Max[0], Pod.Bound.d3Max[1]), Pod.Bound.d3Max[2]), static_cast<RMAP::MAP::MAP_OBJECT_CELESTIAL*> (pObj)->Radius ());
+            double dDx     = mTrue_Node.d[12] - vPoint.dX;
+            double dDy     = mTrue_Node.d[13] - vPoint.dY;
+            double dDz     = mTrue_Node.d[14] - vPoint.dZ;
+            double dDist   = std::sqrt (dDx * dDx + dDy * dDy + dDz * dDz);
+
+            if (dRadius > 0.0  &&  dDist <= dRadius  &&  (dContainer < 0.0  ||  dRadius < dContainer))
+            {
+               mTrue_Container   = mTrue_Node;
+               mSpread_Container = mSpread_Node;
+               dContainer        = dRadius;
+            }
+         }
+      }
+
+      for (int i = 0; i < pNode->Node_Count (); i++)
+         Spread_Point_Container (pNode->Child (i), mTrue_Node, mSpread_Node, ttNow, dSpread, vPoint, mTrue_Container, mSpread_Container, dContainer);
+
+      FABRIC* pAttached = pNode->Fabric_Attachment ();
+      if (pAttached  &&  pAttached->Node_Root ())
+         Spread_Point_Container (pAttached->Node_Root (), mTrue_Node, mSpread_Node, ttNow, dSpread, vPoint, mTrue_Container, mSpread_Container, dContainer);
+   }
+}
+
+// Maps a point authored in true world metres (a fabric's camera pose) into the
+// spread world the walk draws. Spread moves nodes, not the space inside them, so
+// the point keeps its true offset from the smallest celestial node that contains
+// it: a universe pose 1.5 AU from the Sun stays 1.5 AU from the Solar System
+// however far spread has pulled that system in. A point no node contains is
+// used as is. The identity at spread 1.
+static RMAP::MAP::MAP_OBJECT::VEC3 Spread_Point (NODE* pSomRoot, int64_t ttNow, double dSpread, const RMAP::MAP::MAP_OBJECT::VEC3& vPoint)
+{
+   MAT4   mTrue_Container   = Mat4_Identity ();
+   MAT4   mSpread_Container = Mat4_Identity ();
+   double dContainer        = -1.0;
+
+   Spread_Point_Container (pSomRoot, Mat4_Identity (), Mat4_Identity (), ttNow, dSpread, vPoint, mTrue_Container, mSpread_Container, dContainer);
+
+   return Mat4_Point (mSpread_Container, Mat4_Point (Mat4_Inverse (mTrue_Container), vPoint));
+}
+
+// A guide's tube thickness as a fraction of each point's distance from the eye.
+static double Guide_ScreenFrac (const GUIDE_BUILD& Guide_Build)
+{
+   return Guide_Build.bSystem ? GUIDE_SCREEN_SYSTEM : GUIDE_SCREEN_FRAC;
+}
+
 // Build the orientation guides for one body: its three axes (X red, Y green, Z
 // blue), its equator (body XY plane, yellow), its two half-meridians in the body
 // XZ plane (longitude 0 through +X cyan, longitude 180 through -X magenta), and --
-// when bBary -- a white line toward the barycenter the body orbits. Runs at the
+// when bBary -- a white line toward the barycenter the body orbits. For a system
+// (bSystem), one pastel-blue line along its +Z through its origin, which the
+// counterweight makes its barycenter, out to its bound each way. Runs at the
 // flatten seam: vEye and the emitted curves are world metres (the cache keeps
 // them there; the emit makes them submit-relative), and the rings hug the same
 // radius the sphere emit draws. Axes run from the centre out past the surface;
@@ -1279,6 +1475,7 @@ static void Guides_Build (const GUIDE_BUILD& Guide_Build, const RMAP::MAP::MAP_O
 
    // Each guide has a fixed slot, so its key holds whether or not the
    // barycenter line is drawn.
+   double dScreenFrac = Guide_ScreenFrac (Guide_Build);
    auto fnPush = [&] (const std::vector<RMAP::MAP::MAP_OBJECT::VEC3>& aPt, const RGB& rgb, uint64_t qwSlot)
    {
       CURVE_DATA Curve_Data;
@@ -1290,44 +1487,79 @@ static void Guides_Build (const GUIDE_BUILD& Guide_Build, const RMAP::MAP::MAP_O
          RMAP::MAP::MAP_OBJECT::VEC3 vToEye = { vPt.dX - vEye.dX, vPt.dY - vEye.dY, vPt.dZ - vEye.dZ };
          CURVE_POINT Curve_Point;
          Curve_Point.vPosition = vPt;
-         Curve_Point.fRadius   = static_cast<float> (GUIDE_SCREEN_FRAC * vToEye.Length ());
+         Curve_Point.fRadius   = static_cast<float> (dScreenFrac * vToEye.Length ());
          Curve_Data.aPoints.push_back (Curve_Point);
       }
       aCurve_Data.push_back (std::move (Curve_Data));
    };
 
-   double dAxisEnd = dRadius * GUIDE_AXIS_EXTEND;
-   fnPush ({ vCenter, { vCenter.dX + vX.dX * dAxisEnd, vCenter.dY + vX.dY * dAxisEnd, vCenter.dZ + vX.dZ * dAxisEnd } }, GUIDE_RGB_X, 1);
-   fnPush ({ vCenter, { vCenter.dX + vY.dX * dAxisEnd, vCenter.dY + vY.dY * dAxisEnd, vCenter.dZ + vY.dZ * dAxisEnd } }, GUIDE_RGB_Y, 2);
-   fnPush ({ vCenter, { vCenter.dX + vZ.dX * dAxisEnd, vCenter.dY + vZ.dY * dAxisEnd, vCenter.dZ + vZ.dZ * dAxisEnd } }, GUIDE_RGB_Z, 3);
-
-   if (Guide_Build.bBary)
+   if (Guide_Build.bSystem)
    {
-      const RMAP::MAP::MAP_OBJECT::VEC3& vBaryDir = Guide_Build.vBaryDir;
-      fnPush ({ vCenter, { vCenter.dX + vBaryDir.dX * dAxisEnd, vCenter.dY + vBaryDir.dY * dAxisEnd, vCenter.dZ + vBaryDir.dZ * dAxisEnd } }, GUIDE_RGB_BARYCENTER, 4);
-   }
+      // Each point's tube radius follows its own distance from the eye and the
+      // tube interpolates between points, so a long span between two far points
+      // would swell into a wedge. Halving the spacing toward the barycenter and
+      // toward the point nearest the eye keeps every span short next to its
+      // distance.
+      double dLength = Guide_Build.dRadiusM;
+      double dFoot   = (vEye.dX - vCenter.dX) * vZ.dX + (vEye.dY - vCenter.dY) * vZ.dY + (vEye.dZ - vCenter.dZ) * vZ.dZ;
+      dFoot = std::max (-dLength, std::min (dLength, dFoot));
 
-   // Rings as arcs over two basis vectors: center + R*(cos t * A + sin t * B).
-   auto fnArc = [&] (double dStart, double dEnd, int nSeg, const RMAP::MAP::MAP_OBJECT::VEC3& vA, const RMAP::MAP::MAP_OBJECT::VEC3& vB, const RGB& rgb, uint64_t qwSlot)
-   {
-      std::vector<RMAP::MAP::MAP_OBJECT::VEC3> aPt;
-      aPt.reserve (nSeg + 1);
-      for (int i = 0; i <= nSeg; i++)
+      std::vector<double> adS = { -dLength, 0.0, dFoot, dLength };
+      for (int k = 0; k <= GUIDE_SYSTEM_HALVINGS; k++)
       {
-         double dT   = dStart + (dEnd - dStart) * (static_cast<double> (i) / static_cast<double> (nSeg));
-         double dCos = std::cos (dT) * dRadius;
-         double dSin = std::sin (dT) * dRadius;
-         aPt.push_back ({ vCenter.dX + vA.dX * dCos + vB.dX * dSin, vCenter.dY + vA.dY * dCos + vB.dY * dSin, vCenter.dZ + vA.dZ * dCos + vB.dZ * dSin });
-      }
-      fnPush (aPt, rgb, qwSlot);
-   };
+         double dStep = dLength * std::ldexp (1.0, -k);
 
-   // Equator over the full turn in (X, Y); each half-meridian over a half turn in
-   // (X, Z): longitude 0 runs pole -> +X -> pole, longitude 180 pole -> -X -> pole.
-   double dHalfPi = TWO_PI * 0.25;
-   fnArc (0.0,       TWO_PI,                 GUIDE_SEGMENTS,     vX, vY, GUIDE_RGB_EQUATOR,      5);
-   fnArc (-dHalfPi,  dHalfPi,                GUIDE_SEGMENTS / 2, vX, vZ, GUIDE_RGB_MERIDIAN_0,   6);
-   fnArc ( dHalfPi,  dHalfPi + TWO_PI * 0.5, GUIDE_SEGMENTS / 2, vX, vZ, GUIDE_RGB_MERIDIAN_180, 7);
+         adS.push_back (-dStep);
+         adS.push_back (dStep);
+         if (dFoot - dStep > -dLength)
+            adS.push_back (dFoot - dStep);
+         if (dFoot + dStep < dLength)
+            adS.push_back (dFoot + dStep);
+      }
+      std::sort (adS.begin (), adS.end ());
+      adS.erase (std::unique (adS.begin (), adS.end ()), adS.end ());
+
+      std::vector<RMAP::MAP::MAP_OBJECT::VEC3> aPt;
+      aPt.reserve (adS.size ());
+      for (double dS : adS)
+         aPt.push_back ({ vCenter.dX + vZ.dX * dS, vCenter.dY + vZ.dY * dS, vCenter.dZ + vZ.dZ * dS });
+      fnPush (aPt, GUIDE_RGB_SYSTEM_Z, 1);
+   }
+   else
+   {
+      double dAxisEnd = dRadius * GUIDE_AXIS_EXTEND;
+      fnPush ({ vCenter, { vCenter.dX + vX.dX * dAxisEnd, vCenter.dY + vX.dY * dAxisEnd, vCenter.dZ + vX.dZ * dAxisEnd } }, GUIDE_RGB_X, 1);
+      fnPush ({ vCenter, { vCenter.dX + vY.dX * dAxisEnd, vCenter.dY + vY.dY * dAxisEnd, vCenter.dZ + vY.dZ * dAxisEnd } }, GUIDE_RGB_Y, 2);
+      fnPush ({ vCenter, { vCenter.dX + vZ.dX * dAxisEnd, vCenter.dY + vZ.dY * dAxisEnd, vCenter.dZ + vZ.dZ * dAxisEnd } }, GUIDE_RGB_Z, 3);
+
+      if (Guide_Build.bBary)
+      {
+         const RMAP::MAP::MAP_OBJECT::VEC3& vBaryDir = Guide_Build.vBaryDir;
+         fnPush ({ vCenter, { vCenter.dX + vBaryDir.dX * dAxisEnd, vCenter.dY + vBaryDir.dY * dAxisEnd, vCenter.dZ + vBaryDir.dZ * dAxisEnd } }, GUIDE_RGB_BARYCENTER, 4);
+      }
+
+      // Rings as arcs over two basis vectors: center + R*(cos t * A + sin t * B).
+      auto fnArc = [&] (double dStart, double dEnd, int nSeg, const RMAP::MAP::MAP_OBJECT::VEC3& vA, const RMAP::MAP::MAP_OBJECT::VEC3& vB, const RGB& rgb, uint64_t qwSlot)
+      {
+         std::vector<RMAP::MAP::MAP_OBJECT::VEC3> aPt;
+         aPt.reserve (nSeg + 1);
+         for (int i = 0; i <= nSeg; i++)
+         {
+            double dT   = dStart + (dEnd - dStart) * (static_cast<double> (i) / static_cast<double> (nSeg));
+            double dCos = std::cos (dT) * dRadius;
+            double dSin = std::sin (dT) * dRadius;
+            aPt.push_back ({ vCenter.dX + vA.dX * dCos + vB.dX * dSin, vCenter.dY + vA.dY * dCos + vB.dY * dSin, vCenter.dZ + vA.dZ * dCos + vB.dZ * dSin });
+         }
+         fnPush (aPt, rgb, qwSlot);
+      };
+
+      // Equator over the full turn in (X, Y); each half-meridian over a half turn in
+      // (X, Z): longitude 0 runs pole -> +X -> pole, longitude 180 pole -> -X -> pole.
+      double dHalfPi = TWO_PI * 0.25;
+      fnArc (0.0,       TWO_PI,                 GUIDE_SEGMENTS,     vX, vY, GUIDE_RGB_EQUATOR,      5);
+      fnArc (-dHalfPi,  dHalfPi,                GUIDE_SEGMENTS / 2, vX, vZ, GUIDE_RGB_MERIDIAN_0,   6);
+      fnArc ( dHalfPi,  dHalfPi + TWO_PI * 0.5, GUIDE_SEGMENTS / 2, vX, vZ, GUIDE_RGB_MERIDIAN_180, 7);
+   }
 }
 
 // A body's drawn diameter in pixels; from inside, the body spans a half turn.
@@ -1355,25 +1587,55 @@ static void Guide_Axes (const GUIDE_BUILD& Guide_Build, double adAxis[12])
    }
 }
 
-// How far, in pixels, a body's drawn guides are from the guides a rebuild would
-// draw now. The centre's motion, the axes' turn and the radius change bound how
-// far any guide point moved; a camera move changes the tube thickness. Metres.
-static double Guide_Error (const VIEWPORT::COMPOSITOR_STATE::SURFACE_CACHE& Surface_Cache, const RMAP::MAP::MAP_OBJECT::VEC3& vCenter, const double adAxis[12], double dRadius, double dEye, double dPixelPerRad)
+// How far a body's or system's guides reach from their centre: a body's axes
+// run GUIDE_AXIS_EXTEND x its radius, a system's axis its bound. Metres.
+static double Guide_Reach (const GUIDE_BUILD& Guide_Build)
+{
+   return Guide_Build.bSystem ? Guide_Build.dRadiusM : Guide_Build.dRadiusM * GUIDE_AXIS_EXTEND;
+}
+
+// How near the guides come to the eye. A body's guides lie within its reach of
+// its centre (floored at CURVE_NEAR_FLOOR x the reach); a system's axis is a
+// segment, measured directly (floored at its finest point spacing). Metres.
+static double Guide_Near (const GUIDE_BUILD& Guide_Build, const RMAP::MAP::MAP_OBJECT::VEC3& vEye, double dReach)
+{
+   const RMAP::MAP::MAP_OBJECT::VEC3& vCenter = Guide_Build.vCenter;
+   const RMAP::MAP::MAP_OBJECT::VEC3& vZ      = Guide_Build.vAxisZ;
+   double                             dNear   = 0.0;
+
+   if (Guide_Build.bSystem)
+   {
+      double dFoot = (vEye.dX - vCenter.dX) * vZ.dX + (vEye.dY - vCenter.dY) * vZ.dY + (vEye.dZ - vCenter.dZ) * vZ.dZ;
+      dFoot = std::max (-dReach, std::min (dReach, dFoot));
+
+      RMAP::MAP::MAP_OBJECT::VEC3 vFoot = { vCenter.dX + vZ.dX * dFoot, vCenter.dY + vZ.dY * dFoot, vCenter.dZ + vZ.dZ * dFoot };
+      dNear = std::max (Vec3_Distance (vEye, vFoot), dReach * std::ldexp (1.0, -GUIDE_SYSTEM_HALVINGS));
+   }
+   else
+      dNear = std::max (Vec3_Distance (vEye, vCenter) - dReach, dReach * CURVE_NEAR_FLOOR);
+
+   return dNear;
+}
+
+// How far, in pixels, drawn guides are from the guides a rebuild would draw now.
+// The centre's motion, the axes' turn and the reach's change bound how far any
+// guide point moved. A camera move changes each point's tube thickness by up to
+// its length times the thickness fraction, which shows most at the nearest
+// point; it also moves where a system's axis packs its points. dNear is the
+// guides' nearest distance to the eye (Guide_Near). Metres.
+static double Guide_Error (const VIEWPORT::COMPOSITOR_STATE::SURFACE_CACHE& Surface_Cache, const RMAP::MAP::MAP_OBJECT::VEC3& vCenter, const double adAxis[12], double dReach, const RMAP::MAP::MAP_OBJECT::VEC3& vEye, double dNear, double dScreenFrac, double dPixelPerRad)
 {
    double dError = CURVE_UNBUILT_PX;
 
-   if (!Surface_Cache.aGuide.empty ()  &&  Surface_Cache.dEye > 0.0  &&  dEye > 0.0)
+   if (!Surface_Cache.aGuide.empty ()  &&  dNear > 0.0)
    {
       double dTurn = 0.0;
       for (int i = 0; i < 12; i++)
          dTurn = std::max (dTurn, std::fabs (adAxis[i] - Surface_Cache.adAxis[i]));
 
-      double dReach   = dRadius * GUIDE_AXIS_EXTEND;
-      double dMove    = Vec3_Distance (vCenter, Surface_Cache.vCenter) + dTurn * dReach + std::fabs (dRadius - Surface_Cache.dRadius) * GUIDE_AXIS_EXTEND;
-      double dNear    = std::max (dEye - dReach, dReach * CURVE_NEAR_FLOOR);
-      double dRatio   = std::max (dEye / Surface_Cache.dEye, Surface_Cache.dEye / dEye);
+      double dMove    = Vec3_Distance (vCenter, Surface_Cache.vCenter) + dTurn * dReach + std::fabs (dReach - Surface_Cache.dReach);
       double dShapePx = dMove / dNear * dPixelPerRad;
-      double dThickPx = 2.0 * GUIDE_SCREEN_FRAC * dPixelPerRad * (dRatio - 1.0);
+      double dThickPx = 2.0 * dScreenFrac * dPixelPerRad * Vec3_Distance (vEye, Surface_Cache.vEye) / dNear;
 
       dError = std::max (dShapePx, dThickPx);
    }
@@ -1467,7 +1729,7 @@ struct TRAIL_POINT
    RMAP::MAP::MAP_OBJECT::VEC3   vPosition;
 };
 
-static TRAIL_POINT Trail_Point (const TRAIL_BUILD& Trail_Build, int64_t tmNow, double dE, double dT)
+static TRAIL_POINT Trail_Point (const TRAIL_BUILD& Trail_Build, int64_t ttNow, double dE, double dT)
 {
    TRAIL_POINT Point;
    Point.dE        = dE;
@@ -1481,17 +1743,17 @@ static TRAIL_POINT Trail_Point (const TRAIL_BUILD& Trail_Build, int64_t tmNow, d
 // it is long against its camera distance (see TRAIL_SPLIT_RATIO). Each emitted
 // point's tube radius is dScreenFrac of its own camera distance, tapered toward
 // the tail.
-static void Trail_Segment (const TRAIL_BUILD& Trail_Build, int64_t tmNow, const RMAP::MAP::MAP_OBJECT::VEC3& vEye, const TRAIL_POINT& Point_A, const TRAIL_POINT& Point_B, int nDepth, VIEWPORT::COMPOSITOR_STATE::TRAIL_CACHE& Trail_Cache, double& dEyeNear)
+static void Trail_Segment (const TRAIL_BUILD& Trail_Build, int64_t ttNow, const RMAP::MAP::MAP_OBJECT::VEC3& vEye, const TRAIL_POINT& Point_A, const TRAIL_POINT& Point_B, int nDepth, VIEWPORT::COMPOSITOR_STATE::TRAIL_CACHE& Trail_Cache, double& dEyeNear)
 {
    double dLength = Vec3_Distance (Point_A.vPosition, Point_B.vPosition);
    double dEye    = Segment_Distance (vEye, Point_A.vPosition, Point_B.vPosition);
 
    if (nDepth < TRAIL_SPLIT_DEPTH  &&  Trail_Cache.aPoints.size () < TRAIL_POINT_MAX  &&  dLength > TRAIL_SPLIT_RATIO * dEye)
    {
-      TRAIL_POINT Point_Mid = Trail_Point (Trail_Build, tmNow, 0.5 * (Point_A.dE + Point_B.dE), 0.5 * (Point_A.dT + Point_B.dT));
+      TRAIL_POINT Point_Mid = Trail_Point (Trail_Build, ttNow, 0.5 * (Point_A.dE + Point_B.dE), 0.5 * (Point_A.dT + Point_B.dT));
 
-      Trail_Segment (Trail_Build, tmNow, vEye, Point_A,   Point_Mid, nDepth + 1, Trail_Cache, dEyeNear);
-      Trail_Segment (Trail_Build, tmNow, vEye, Point_Mid, Point_B,   nDepth + 1, Trail_Cache, dEyeNear);
+      Trail_Segment (Trail_Build, ttNow, vEye, Point_A,   Point_Mid, nDepth + 1, Trail_Cache, dEyeNear);
+      Trail_Segment (Trail_Build, ttNow, vEye, Point_Mid, Point_B,   nDepth + 1, Trail_Cache, dEyeNear);
    }
    else
    {
@@ -1511,7 +1773,7 @@ static void Trail_Segment (const TRAIL_BUILD& Trail_Build, int64_t tmNow, const 
 // tube radius is dScreenFrac of its own camera distance -- a constant on-screen
 // thickness the whole length of the trail -- tapering toward the tail. Segments
 // near the camera are split (see TRAIL_SPLIT_RATIO). Metres.
-static void Trail_Compute (const TRAIL_BUILD& Trail_Build, int64_t tmNow, double dTrailLength, const RMAP::MAP::MAP_OBJECT::VEC3& vEye, VIEWPORT::COMPOSITOR_STATE::TRAIL_CACHE& Trail_Cache)
+static void Trail_Compute (const TRAIL_BUILD& Trail_Build, int64_t ttNow, double dTrailLength, const RMAP::MAP::MAP_OBJECT::VEC3& vEye, VIEWPORT::COMPOSITOR_STATE::TRAIL_CACHE& Trail_Cache)
 {
    RMAP::MAP::MAP_OBJECT::VEC3 vOrigin = { Trail_Build.mParent.d[12], Trail_Build.mParent.d[13], Trail_Build.mParent.d[14] };
 
@@ -1530,15 +1792,15 @@ static void Trail_Compute (const TRAIL_BUILD& Trail_Build, int64_t tmNow, double
 
    RMAP::MAP::MAP_OBJECT_CELESTIAL::ORBIT_POSITION pos;
 
-   if (Trail_Build.pCelestial->PositionAtTick (tmNow, pos))
+   if (Trail_Build.pCelestial->PositionAtTick (ttNow, pos))
    {
       TRAIL_POINT Point_Prev = { pos.dE, 0.0, Trail_Build.vHead };
 
       for (int i = 1; i <= nTrailPoints; i++)
       {
-         TRAIL_POINT Point_Next = Trail_Point (Trail_Build, tmNow, pos.dE - dTrailLength * TWO_PI * static_cast<double> (i) / static_cast<double> (nTrailPoints), static_cast<double> (i) / static_cast<double> (nTrailPoints));
+         TRAIL_POINT Point_Next = Trail_Point (Trail_Build, ttNow, pos.dE - dTrailLength * TWO_PI * static_cast<double> (i) / static_cast<double> (nTrailPoints), static_cast<double> (i) / static_cast<double> (nTrailPoints));
 
-         Trail_Segment (Trail_Build, tmNow, vEye, Point_Prev, Point_Next, 0, Trail_Cache, dEyeNear);
+         Trail_Segment (Trail_Build, ttNow, vEye, Point_Prev, Point_Next, 0, Trail_Cache, dEyeNear);
 
          dReach     = std::max (dReach, Vec3_Distance (Point_Next.vPosition, vOrigin));
          Point_Prev = Point_Next;
@@ -1562,7 +1824,7 @@ static void Trail_Compute (const TRAIL_BUILD& Trail_Build, int64_t tmNow, double
 // strength. A trail not rebuilt is re-emitted from its cache unchanged. Inside a
 // body's atmosphere, or at a trail length of 0, no trail is drawn. vEye and the
 // cache are world metres.
-static void Trails_Build (const std::vector<TRAIL_BUILD>& aTrail_Build, VIEWPORT::COMPOSITOR_STATE& rState, int64_t tmNow, const RMAP::MAP::MAP_OBJECT::VEC3& vEye, const RMAP::MAP::MAP_OBJECT::VEC3& vSubmit, double dPixelPerRad, double dTrailLength, bool bAtmosphere, std::vector<CURVE_DATA>& aCurve_Data)
+static void Trails_Build (const std::vector<TRAIL_BUILD>& aTrail_Build, VIEWPORT::COMPOSITOR_STATE& rState, int64_t ttNow, const RMAP::MAP::MAP_OBJECT::VEC3& vEye, const RMAP::MAP::MAP_OBJECT::VEC3& vSubmit, double dPixelPerRad, double dTrailLength, bool bAtmosphere, std::vector<CURVE_DATA>& aCurve_Data)
 {
    struct TRAIL_STALE
    {
@@ -1595,7 +1857,7 @@ static void Trails_Build (const std::vector<TRAIL_BUILD>& aTrail_Build, VIEWPORT
    std::partial_sort (aStale.begin (), aStale.begin () + nBuild, aStale.end (), [] (const TRAIL_STALE& a, const TRAIL_STALE& b) { return a.dError > b.dError; });
 
    for (size_t i = 0; i < nBuild; i++)
-      Trail_Compute (aTrail_Build[aStale[i].nIx], tmNow, dTrailLength, vEye, *apTrail_Cache[aStale[i].nIx]);
+      Trail_Compute (aTrail_Build[aStale[i].nIx], ttNow, dTrailLength, vEye, *apTrail_Cache[aStale[i].nIx]);
 
    for (size_t i = 0; i < aTrail_Build.size (); i++)
    {
@@ -1649,7 +1911,7 @@ static NODE* Barycenter_Owner (NODE* pSurface)
    return pOwner;
 }
 
-static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t tmNow, double dSpread, SNEEZE::ENGINE* pEngine, std::vector<SPHERE_BUILD>& aSphere, std::vector<TRAIL_BUILD>& aTrail_Build, std::vector<GUIDE_BUILD>& aGuide, std::vector<LIGHT_BUILD>& aLight, std::vector<BOX_BUILD>& aBox, std::vector<PANEL_BUILD>& aPanel, std::vector<MESH_BUILD>& aMesh, std::vector<RING_BUILD>& aRing, std::vector<BOUND_BUILD>& aBound, double& dMaxReach, const RMAP::MAP::MAP_OBJECT::VEC3& vEyeMetre, double dAngularRatio, std::vector<std::pair<CONTAINER*, uint64_t>>& aExpand, std::vector<std::pair<CONTAINER*, uint64_t>>& aCollapse, bool bLines, bool bPoseReady, std::unordered_map<uint64_t, double>& mapExtent)
+static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, double dSpread, SNEEZE::ENGINE* pEngine, std::vector<SPHERE_BUILD>& aSphere, std::vector<TRAIL_BUILD>& aTrail_Build, std::vector<GUIDE_BUILD>& aGuide, std::vector<LIGHT_BUILD>& aLight, std::vector<BOX_BUILD>& aBox, std::vector<PANEL_BUILD>& aPanel, std::vector<MESH_BUILD>& aMesh, std::vector<RING_BUILD>& aRing, std::vector<BOUND_BUILD>& aBound, double& dMaxReach, const RMAP::MAP::MAP_OBJECT::VEC3& vEyeMetre, double dAngularRatio, std::vector<std::pair<CONTAINER*, uint64_t>>& aExpand, std::vector<std::pair<CONTAINER*, uint64_t>>& aCollapse, bool bLines, bool bPoseReady, std::unordered_map<uint64_t, double>& mapExtent)
 {
    RMAP::MAP::MAP_OBJECT* pObj = pNode->Map_Object ();
    WORLD_FRAME wfChild = frame;
@@ -1666,7 +1928,7 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t tmNow, 
       // Universal TRS: every node, root to leaf, composes its local
       // translation/rotation/scale onto its parent's world transform. No class
       // is exempt -- celestial, terrestrial and physical all inherit identically.
-      MAT4 mLocal = Node_LocalTRS (pNode, tmNow, dSpread);
+      MAT4 mLocal = Node_LocalTRS (pNode, ttNow, dSpread);
 
       wfChild.mWorld = Mat4_Multiply (frame.mWorld, mLocal);
       wfChild.nType  = nType;
@@ -1720,7 +1982,7 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t tmNow, 
          // by orders of magnitude and re-expand the node -- one frame on, one frame
          // off, indefinitely. A node's real size does not change, so once learned it
          // is kept.
-         double dExtentGate = Node_ExtentMeasured (pNode, nType, wfChild.mWorld, vWorld, dExtent, tmNow, dSpread);
+         double dExtentGate = Node_ExtentMeasured (pNode, nType, wfChild.mWorld, vWorld, dExtent, ttNow, dSpread);
 
          {
             uint64_t qwExtentKey = OBJECTIX_COMPOSE (pObj->m_wClass, pNode->ObjectIx ());
@@ -1902,6 +2164,25 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t tmNow, 
          RMAP::MAP::MAP_OBJECT_CELESTIAL* pCelestial = static_cast<RMAP::MAP::MAP_OBJECT_CELESTIAL*> (pObj);
          uint8_t bType = Pod.Type.bType;
 
+         // A system's guide, gated by Config.bLines: its +Z axis through its
+         // origin, which the counterweight makes its barycenter, out to its
+         // bound (or, without one, its measured extent).
+         double dSystemReach = (wfChild.dSize > 0.0) ? wfChild.dSize : wfChild.dExtent;
+         if (bLines  &&  pCelestial->IsCounterweight ()  &&  dSystemReach > 0.0)
+         {
+            GUIDE_BUILD Guide_Build;
+            Guide_Build.qwKey    = Node_Key (pNode, 0);
+            Guide_Build.vCenter  = vWorld;
+            Guide_Build.vAxisX   = Vec3_Unit (Mat4_Column (wfChild.mWorld, 0), { 1.0, 0.0, 0.0 });
+            Guide_Build.vAxisY   = Vec3_Unit (Mat4_Column (wfChild.mWorld, 1), { 0.0, 1.0, 0.0 });
+            Guide_Build.vAxisZ   = Vec3_Unit (Mat4_Column (wfChild.mWorld, 2), { 0.0, 0.0, 1.0 });
+            Guide_Build.dRadiusM = dSystemReach;
+            Guide_Build.vBaryDir = { 0.0, 0.0, 0.0 };
+            Guide_Build.bBary    = false;
+            Guide_Build.bSystem  = true;
+            aGuide.push_back (Guide_Build);
+         }
+
          // Star systems carry no orbit trail: a galaxy view streams in thousands of
          // star systems at once, and a trail per system exhausts Filament's handle
          // pool. They are sub-pixel at galaxy scale anyway. Planet/moon/debris
@@ -1921,8 +2202,8 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t tmNow, 
                TRAIL_BUILD Trail_Build;
                Trail_Build.qwKey          = Node_Key (pNode, 0);
                Trail_Build.pCelestial     = pCelestial;
-               Trail_Build.mParent        = Mat4_Multiply (wfParent.mWorld, Mat4_FromTRS (Node_Counterweight (pNode->Parent (), tmNow), { 0.0, 0.0, 0.0, 1.0 }, { 1.0, 1.0, 1.0 }));
-               Trail_Build.qOrbit         = pCelestial->OrbitOrientation (tmNow);
+               Trail_Build.mParent        = Mat4_Multiply (wfParent.mWorld, Mat4_FromTRS (Node_Counterweight (pNode->Parent (), ttNow, dSpread), { 0.0, 0.0, 0.0, 1.0 }, { 1.0, 1.0, 1.0 }));
+               Trail_Build.qOrbit         = pCelestial->OrbitOrientation (ttNow);
                Trail_Build.vHead          = vWorld;
                Trail_Build.dFactor        = dFactor;
                Trail_Build.dScreenFrac    = (bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_MOONSYSTEM  ||  bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_DEBRISSYSTEM) ? TRAIL_SCREEN_MOON : TRAIL_SCREEN_PLANET;
@@ -1954,10 +2235,12 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t tmNow, 
                // would light its planets by the scene's arbitrary size. Its real
                // intensity is set at the flatten seam (bStar) from the camera's
                // distance to the star; fIntensity here is the reference
-               // illumination knob, scaled by STAR_GAIN.
+               // illumination knob, scaled by STAR_GAIN. Its colour is its
+               // temperature's.
                Light_Build.fIntensity  = 0.09f;
                Light_Build.bCompensate = false;
                Light_Build.bStar       = true;
+               ColorFromKelvin (Pod.Properties.Celestial.fColor, Light_Build.rgbColor);
                aLight.push_back (Light_Build);
             }
 
@@ -1975,13 +2258,18 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t tmNow, 
             }
          }
          // A surface is drawn from its own object: its own bound is the radius
-         // its texture wraps, its own colour is the untextured fallback. Its
-         // parent body contributes only what is the body's: its own bound, the
-         // top of its atmosphere, and its type -- a star's surface glows, a
-         // planet's or moon's is terrestrial. Only a body's surface is drawn as a
-         // sphere: a satellite or transport is not spherical, and draws through
-         // its 3D model instead. Filament rejects a radius-0 mesh, so a surface
-         // without a finite, positive radius draws nothing.
+         // its texture wraps. Its parent body contributes only what is the
+         // body's: its own bound, the top of its atmosphere, and its type -- a
+         // star's surface glows, a planet's or moon's is terrestrial. Only a
+         // body's surface is a sphere: a satellite or transport is not
+         // spherical, and draws through its 3D model instead. The sphere is
+         // gathered as soon as the surface is resident, since the anchor, the
+         // altitude and the surface floor need it, but a planet's or moon's is
+         // drawn only once its texture has arrived; without one it draws
+         // nothing. A star's surface is drawn at once: until it has a texture,
+         // in its star's colour (see ColorFromKelvin), the one thing a surface
+         // takes from its body's appearance. Filament rejects a radius-0 mesh,
+         // so a surface without a finite, positive radius is not gathered.
          else if (bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_SURFACE
               &&  (wfParent.nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_STAR
                ||  wfParent.nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_PLANET
@@ -2008,6 +2296,14 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t tmNow, 
 
             pCelestial->GetTexture (sphere.pTex, sphere.dimTexture.nW, sphere.dimTexture.nH);
 
+            RMAP::MAP::MAP_OBJECT* pBody = pNode->Parent () ? pNode->Parent ()->Map_Object () : nullptr;
+            if (bStar  &&  sphere.pTex == nullptr  &&  pBody)
+            {
+               RMAP::MAP::MAP_OBJECT_POD Pod_Body;
+               pBody->GetPOD (Pod_Body);
+               ColorFromKelvin (Pod_Body.Properties.Celestial.fColor, sphere.rgbColor);
+            }
+
             aSphere.push_back (sphere);
 
             // Orientation guides, on every surface, gated by Config.bLines. The
@@ -2024,6 +2320,7 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t tmNow, 
                Guide_Build.dRadiusM = dRadius;
                Guide_Build.vBaryDir = { 0.0, 0.0, 0.0 };
                Guide_Build.bBary    = false;
+               Guide_Build.bSystem  = false;
 
                // White line toward the barycenter the body orbits -- the origin of
                // the frame its nearest orbiting ancestor moves in (Earth -> the
@@ -2037,7 +2334,7 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t tmNow, 
                   NODE* pWalk  = pNode->Parent ();
                   while (pWalk  &&  pWalk != pOwner)
                   {
-                     mOwner = Mat4_Multiply (mOwner, Mat4_Inverse (Node_LocalTRS (pWalk, tmNow, dSpread)));
+                     mOwner = Mat4_Multiply (mOwner, Mat4_Inverse (Node_LocalTRS (pWalk, ttNow, dSpread)));
                      pWalk  = pWalk->Parent ();
                   }
 
@@ -2180,7 +2477,7 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t tmNow, 
       {
          NODE* pChild = pNode->Child (i);
          if (pChild)
-            TraverseNode (pChild, wfChild, tmNow, dSpread, pEngine, aSphere, aTrail_Build, aGuide, aLight, aBox, aPanel, aMesh, aRing, aBound, dMaxReach, vEyeMetre, dAngularRatio, aExpand, aCollapse, bLines, bPoseReady, mapExtent);
+            TraverseNode (pChild, wfChild, ttNow, dSpread, pEngine, aSphere, aTrail_Build, aGuide, aLight, aBox, aPanel, aMesh, aRing, aBound, dMaxReach, vEyeMetre, dAngularRatio, aExpand, aCollapse, bLines, bPoseReady, mapExtent);
       }
 
       // An attachment point spawns a child fabric; traverse it in this node's own
@@ -2188,7 +2485,7 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t tmNow, 
       FABRIC* pAttached = pNode->Fabric_Attachment ();
 
       if (pAttached  &&  pAttached->Node_Root ())
-         TraverseNode (pAttached->Node_Root (), wfChild, tmNow, dSpread, pEngine, aSphere, aTrail_Build, aGuide, aLight, aBox, aPanel, aMesh, aRing, aBound, dMaxReach, vEyeMetre, dAngularRatio, aExpand, aCollapse, bLines, bPoseReady, mapExtent);
+         TraverseNode (pAttached->Node_Root (), wfChild, ttNow, dSpread, pEngine, aSphere, aTrail_Build, aGuide, aLight, aBox, aPanel, aMesh, aRing, aBound, dMaxReach, vEyeMetre, dAngularRatio, aExpand, aCollapse, bLines, bPoseReady, mapExtent);
    }
 }
 
@@ -2284,9 +2581,9 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
    // One simulation-clock reading per frame: the viewport's clock, which starts
    // at the wall clock and runs at the tab's time scale. Every node is placed at
    // this same instant.
-   pViewport->m_tmNow = pViewport->Time ();
+   pViewport->m_ttNow = pViewport->Time ();
 
-   int64_t             tmNow        = pViewport->m_tmNow;
+   int64_t             ttNow        = pViewport->m_ttNow;
    double              dSpread      = pViewport->Spread ();
    double              dTrailLength = pViewport->TrailLength ();
 
@@ -2525,7 +2822,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       if (pSomRoot)
       {
          WORLD_FRAME rootFrame;
-         TraverseNode (pSomRoot, rootFrame, tmNow, dSpread, pEngine, aSphereBuild, aTrail_Build, aGuide_Build, aLightBuild, aBoxBuild, aPanelBuild, aMeshBuild, aRingBuild, aBoundBuild, dMaxReach, vEyeMetre, PROXIMITY_LOAD_ANGULAR_RATIO, aExpand, aCollapse, bLines, bPoseReady, rState.m_mapExtent);
+         TraverseNode (pSomRoot, rootFrame, ttNow, dSpread, pEngine, aSphereBuild, aTrail_Build, aGuide_Build, aLightBuild, aBoxBuild, aPanelBuild, aMeshBuild, aRingBuild, aBoundBuild, dMaxReach, vEyeMetre, PROXIMITY_LOAD_ANGULAR_RATIO, aExpand, aCollapse, bLines, bPoseReady, rState.m_mapExtent);
       }
 
       // Collapse/Expand drain after EndFrame. Collapsed meshes are omitted from
@@ -2658,12 +2955,14 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
 
          if (pViewport->Camera_Active (Pose))
          {
-            // Rule 2 -- place exactly. The pose is in world metres, so the eye is
-            // set against the world origin with no root; the next frame re-roots
-            // it onto the body it rides with.
+            // Rule 2 -- place exactly. The pose is in true world metres; mapped
+            // into the spread world, the eye is set against the world origin with
+            // no root, and the next frame re-roots it onto the body it rides with.
+            RMAP::MAP::MAP_OBJECT::VEC3 vPosTrue = { Pose.aPosition[0], Pose.aPosition[1], Pose.aPosition[2] };
+
             View.m_qwRoot    = 0;
             View.m_vRoot     = { 0.0, 0.0, 0.0 };
-            View.m_vPosition = { Pose.aPosition[0], Pose.aPosition[1], Pose.aPosition[2] };
+            View.m_vPosition = Spread_Point (pSomRoot, ttNow, dSpread, vPosTrue);
 
             // Look direction = pose quaternion applied to identity-forward (+X),
             // in world axes. Yaw/pitch extracted with Z as elevation; roll is
@@ -2787,7 +3086,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
          else
             Surface_Cache.bSphere = Sphere_Pixels (dRadius, dEye, dPixelPerRad) >= SPHERE_MIN_PX * dHysteresis;
 
-         if (Surface_Cache.bSphere)
+         if (Surface_Cache.bSphere  &&  (sb.pTex  ||  sb.bEmissive))
          {
             SPHERE_DATA Sphere_Data;
             Sphere_Data.qwKey           = sb.qwKey;
@@ -2810,12 +3109,12 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       std::vector<CURVE_DATA> aCurve_Data;
       aCurve_Data.reserve (aTrail_Build.size ());
 
-      Trails_Build (aTrail_Build, rState, tmNow, vEye, vSubmit, dPixelPerRad, dTrailLength, bAtmosphere, aCurve_Data);
+      Trails_Build (aTrail_Build, rState, ttNow, vEye, vSubmit, dPixelPerRad, dTrailLength, bAtmosphere, aCurve_Data);
 
-      // A body's guides are drawn once its drawn diameter passes GUIDE_MIN_PX,
-      // and are re-emitted as last built until they have visibly drifted. The
-      // cache holds them in metres in the walk's frame; each emit places them
-      // relative to the camera.
+      // A body's guides are drawn once its drawn diameter passes GUIDE_MIN_PX, a
+      // system's axis once its bound's does, and are re-emitted as last built
+      // until they have visibly drifted. The cache holds them in metres in the
+      // walk's frame; each emit places them relative to the camera.
       for (const GUIDE_BUILD& Guide_Build : aGuide_Build)
       {
          VIEWPORT::COMPOSITOR_STATE::SURFACE_CACHE& Surface_Cache = rState.m_mapSurface[Guide_Build.qwKey];
@@ -2823,6 +3122,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
 
          RMAP::MAP::MAP_OBJECT::VEC3 vCenter = Guide_Build.vCenter;
          double                      dRadius = Guide_Build.dRadiusM;
+         double                      dReach  = Guide_Reach (Guide_Build);
          double                      dEye    = Vec3_Distance (vCenter, vEye);
 
          double dMinPx = GUIDE_MIN_PX * (Surface_Cache.bGuide ? PIXEL_GATE_HYSTERESIS : 1.0);
@@ -2833,14 +3133,17 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
             double adAxis[12];
             Guide_Axes (Guide_Build, adAxis);
 
-            if (Guide_Error (Surface_Cache, vCenter, adAxis, dRadius, dEye, dPixelPerRad) >= GUIDE_ERROR_PX)
+            double dNear = Guide_Near (Guide_Build, vEye, dReach);
+
+            if (Guide_Error (Surface_Cache, vCenter, adAxis, dReach, vEye, dNear, Guide_ScreenFrac (Guide_Build), dPixelPerRad) >= GUIDE_ERROR_PX)
             {
                Surface_Cache.aGuide.clear ();
                Guides_Build (Guide_Build, vEye, Surface_Cache.aGuide);
 
                Surface_Cache.vCenter = vCenter;
-               Surface_Cache.dRadius = dRadius;
-               Surface_Cache.dEye    = dEye;
+               Surface_Cache.dReach  = dReach;
+               Surface_Cache.vEye    = vEye;
+               Surface_Cache.dNear   = dNear;
                std::memcpy (Surface_Cache.adAxis, adAxis, sizeof (adAxis));
             }
 

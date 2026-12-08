@@ -37,7 +37,7 @@
 #   Type { bType, bSubtype, bFiction }
 #   Resource { qwResource, sName, sReference }
 #   Transform { Position[3], Rotation[4], Scale[3] }
-#   Bound { Max[3] }
+#   Bound[3]
 #   aChildren [ ... ]
 # ---------------------------------------------------------------------------
 
@@ -160,9 +160,7 @@ def convert_node (jSrc, twParent, opt, stats, nDepth):
     if jTransform:
         jNode["Transform"] = jTransform
 
-    jNode["Bound"] = {
-        "Max": [bnd.get ("x", 0.0), bnd.get ("y", 0.0), bnd.get ("z", 0.0)],
-    }
+    jNode["Bound"] = [bnd.get ("x", 0.0), bnd.get ("y", 0.0), bnd.get ("z", 0.0)]
 
     aChild = jSrc.get ("children", []) or []
     if bIsAttach and not opt.inline_attachments:

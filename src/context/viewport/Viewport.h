@@ -80,19 +80,24 @@ namespace SNEEZE
       RGB                                                   rgbColor;
    };
 
-   // One point in the batched star field (the compositor currently submits
-   // none). Each point is self-luminous -- the ENTIRE field is
-   // one ANARI sphere geometry (position/radius/color arrays), so a galaxy of
-   // thousands of stars costs a constant handful of GPU handles instead of one
-   // geometry per point (which exhausts Filament's handle pool). vPosition is
-   // in render space; fRadius is render-space and is sized by the compositor to
-   // a constant on-screen angle so a point never shrinks below a pixel.
+#ifdef STARFIELD
+   // The batched star field is switched off: STARFIELD is not defined, the
+   // compositor submits no points, and stars in space are to return with the
+   // shader work. The code is kept for reference until then.
+   //
+   // One point in the batched star field. Each point is self-luminous -- the
+   // ENTIRE field is one ANARI sphere geometry with one scalar radius, so a
+   // galaxy of thousands of stars costs a constant handful of GPU handles
+   // instead of one geometry per point (which exhausts Filament's handle
+   // pool). vPosition is submit-relative metres; fRadius is sized by the
+   // compositor to a constant on-screen angle.
    struct STARFIELD_POINT
    {
       RMAP::MAP::MAP_OBJECT::VEC3                           vPosition;
       float                                                 fRadius;
       RGB                                                   rgbColor;
    };
+#endif
 
    struct BOX_DATA
    {
@@ -327,7 +332,10 @@ namespace SNEEZE
       virtual void BeginFrame    () = 0;
       virtual void SubmitSpheres (const std::vector<SPHERE_DATA>& aSphere_Data) = 0;
       virtual void SubmitCurves  (const std::vector<CURVE_DATA>&  aCurve_Data)  = 0;
+#ifdef STARFIELD
       virtual void SubmitStarfield (const std::vector<STARFIELD_POINT>& aStarfield_Data) = 0;
+#endif
+      // Boxes are kept for later use (nothing submits one today; see BOX_BUILD).
       virtual void SubmitBoxes   (const std::vector<BOX_DATA>&    aBox_Data)   { (void) aBox_Data; }
       virtual void BoundingBoxOverlay (bool bEnable) { (void) bEnable; }
       virtual void SubmitPanels  (const std::vector<PANEL_DATA>&  aPanel_Data) { (void) aPanel_Data; }
@@ -387,18 +395,19 @@ namespace SNEEZE
          double                            dTrailLength          = 0.0;      // share of a full orbit it covers
       };
 
-      // One surface: the pixel-gate latches for its sphere and guides, and the
-      // guides as last built. Guide points are world metres.
+      // One surface or system: the pixel-gate latches for its sphere and guides,
+      // and the guides as last built. Guide points are world metres.
       struct SURFACE_CACHE
       {
-         uint64_t                          nFrame                = 0;        // last frame the surface's node was traversed
+         uint64_t                          nFrame                = 0;        // last frame the node was traversed
          bool                              bSphere               = false;    // sphere drawn (pixel-gate latch; a star always is)
          bool                              bGuide                = false;    // guides drawn (pixel-gate latch)
          std::vector<CURVE_DATA>           aGuide;                           // metres
          RMAP::MAP::MAP_OBJECT::VEC3       vCenter               = { 0.0, 0.0, 0.0 };   // metres
          double                            adAxis[12]            = {};       // X, Y, Z and barycenter directions
-         double                            dRadius               = 0.0;      // drawn radius, metres
-         double                            dEye                  = 0.0;      // camera distance to the centre, metres
+         double                            dReach                = 0.0;      // how far the guides reach from the centre, metres
+         RMAP::MAP::MAP_OBJECT::VEC3       vEye                  = { 0.0, 0.0, 0.0 };   // camera at build, metres
+         double                            dNear                 = 0.0;      // guides' nearest distance to the camera at build, metres
       };
 
       // One ring: its unit geometry (see GenerateUnitRing), rebuilt only when

@@ -514,6 +514,7 @@ struct RENDERER::ANARI::SCENE_STATE
       int          nRef        = 0;
    };
 
+#ifdef STARFIELD
    // Batched star field: the whole point set is ONE ANARI sphere geometry
    // (position array + one scalar radius), one unlit material, one surface. A
    // galaxy of thousands of impostor points therefore costs a constant handful
@@ -528,6 +529,7 @@ struct RENDERER::ANARI::SCENE_STATE
    ANARIMaterial pStarMaterial = nullptr;
    ANARISurface  pStarSurface  = nullptr;
    std::vector<STARFIELD_POINT> aStarComm;   // last-committed points
+#endif
 
    uint64_t nSync = 0;
    std::unordered_map<uint64_t, SPHERE_ENTRY> mapSphere_Entry;
@@ -928,7 +930,9 @@ void RENDERER::ANARI::BeginFrame ()
 {
    m_aSphere_Data.clear ();
    m_aCurve_Data.clear ();
+#ifdef STARFIELD
    m_aStarfield_Data.clear ();
+#endif
    m_aBox_Data.clear ();
    m_aPanel_Data.clear ();
    m_aMesh_Data.clear ();
@@ -944,10 +948,12 @@ void RENDERER::ANARI::SubmitCurves (const std::vector<CURVE_DATA>& aCurve_Data)
    m_aCurve_Data.insert (m_aCurve_Data.end (), aCurve_Data.begin (), aCurve_Data.end ());
 }
 
+#ifdef STARFIELD
 void RENDERER::ANARI::SubmitStarfield (const std::vector<STARFIELD_POINT>& aStarfield_Data)
 {
    m_aStarfield_Data.insert (m_aStarfield_Data.end (), aStarfield_Data.begin (), aStarfield_Data.end ());
 }
+#endif
 
 void RENDERER::ANARI::SubmitBoxes (const std::vector<BOX_DATA>& aBox_Data)
 {
@@ -3256,6 +3262,7 @@ namespace
       return bDirty;
    }
 
+#ifdef STARFIELD
    bool Starfield_PointsSame (const std::vector<STARFIELD_POINT>& aPointA, const std::vector<STARFIELD_POINT>& aPointB)
    {
       bool bSame = (aPointA.size () == aPointB.size ());
@@ -3345,9 +3352,10 @@ namespace
 
       return bDirty;
    }
+#endif
 
-   // Binds the direct world surfaces: untextured spheres, curves and the star
-   // field. Halogen re-adds direct surfaces to the scene on every world
+   // Binds the direct world surfaces: untextured spheres, curves and, when
+   // STARFIELD is defined, the star field. Halogen re-adds direct surfaces to the scene on every world
    // finalize, so swapping the list costs no renderable rebuilds.
    void BindWorldSurfaces (ANARIDevice pDevice, ANARIWorld pWorld, SCENE_STATE& S)
    {
@@ -3366,8 +3374,10 @@ namespace
             aHandle.push_back (Pair.second.pSurface);
       }
 
+#ifdef STARFIELD
       if (S.pStarSurface)
          aHandle.push_back (S.pStarSurface);
+#endif
 
       if (aHandle != S.aWorldSurfaceHandle  ||  (!aHandle.empty ()  &&  !S.pWorldSurfaceArray))
       {
@@ -3393,11 +3403,15 @@ namespace
       }
    }
 
-   // Syncs spheres, curves and the star field against this frame's data and
+   // Syncs spheres, curves (and the star field) against this frame's data and
    // rebinds the world's direct surfaces if their set changed. Returns true
    // when the textured spheres' instance set changed; the caller rebinds the
    // world instances.
+#ifdef STARFIELD
    bool SyncDrawables (ANARIDevice pDevice, ANARIWorld pWorld, SCENE_STATE& S, const std::vector<SPHERE_DATA>& aSphere_Data, const std::vector<CURVE_DATA>& aCurve_Data, const std::vector<STARFIELD_POINT>& aStarfield_Data, const UV_SPHERE& UnitSphere, std::unordered_map<const uint8_t*, std::vector<float>>& mapColorCache)
+#else
+   bool SyncDrawables (ANARIDevice pDevice, ANARIWorld pWorld, SCENE_STATE& S, const std::vector<SPHERE_DATA>& aSphere_Data, const std::vector<CURVE_DATA>& aCurve_Data, const UV_SPHERE& UnitSphere, std::unordered_map<const uint8_t*, std::vector<float>>& mapColorCache)
+#endif
    {
       bool bInstanceDirty = false;
       bool bSurfaceDirty  = false;
@@ -3405,7 +3419,9 @@ namespace
       S.nSync++;
       SyncSpheres (pDevice, S, aSphere_Data, UnitSphere, mapColorCache, bInstanceDirty, bSurfaceDirty);
       bSurfaceDirty = SyncCurves (pDevice, S, aCurve_Data)  ||  bSurfaceDirty;
+#ifdef STARFIELD
       bSurfaceDirty = SyncStarfield (pDevice, S, aStarfield_Data)  ||  bSurfaceDirty;
+#endif
 
       if (bSurfaceDirty)
          BindWorldSurfaces (pDevice, pWorld, S);
@@ -3511,7 +3527,11 @@ void RENDERER::ANARI::EndFrame ()
          m_bUnitBoxReady = true;
       }
 
+#ifdef STARFIELD
       bool bSphereBind = SyncDrawables (m_pDevice, m_pWorld, *m_pSceneState, m_aSphere_Data, m_aCurve_Data, m_aStarfield_Data, m_pUnitSphere, m_pColorCache);
+#else
+      bool bSphereBind = SyncDrawables (m_pDevice, m_pWorld, *m_pSceneState, m_aSphere_Data, m_aCurve_Data, m_pUnitSphere, m_pColorCache);
+#endif
 
       if (SceneNeedsInstanceSync (*m_pSceneState, m_aBox_Data, m_aPanel_Data, m_aMesh_Data, m_bBoundingBoxOverlay)  &&  !m_bPresentAfterCreate)
       {
@@ -3662,6 +3682,7 @@ void RENDERER::ANARI::ReleaseScene ()
       CurveEntry_Retire (S, Pair.second);
    S.mapCurve_Entry.clear ();
 
+#ifdef STARFIELD
    // Batched star field: surface -> material -> geometry, retired outer-to-inner
    // like everything else. The vertex arrays are owned by the geometry and go
    // with it, so the next BuildScene treats the field as fresh.
@@ -3669,6 +3690,7 @@ void RENDERER::ANARI::ReleaseScene ()
    Retire (S, S.pStarMaterial); S.pStarMaterial = nullptr;
    Retire (S, S.pStarGeometry); S.pStarGeometry = nullptr;
    S.aStarComm.clear ();
+#endif
 
    for (SCENE_STATE::BOX_ENTRY& Box_Entry : S.aBox_Entry)
       BoxEntry_Retire (S, Box_Entry);
@@ -3769,10 +3791,14 @@ void RENDERER::ANARI::BuildScene (const std::vector<BOX_DATA>& aBox_Data, const 
    S.pSharedNormalArray   = anariNewArray1D (m_pDevice, m_pUnitSphere.aNormals.data (), nullptr, nullptr, ANARI_FLOAT32_VEC3, nVertexCount);
    S.pSharedIndexArray    = anariNewArray1D (m_pDevice, m_pUnitSphere.aIndices.data (), nullptr, nullptr, ANARI_UINT32_VEC3, nTriangleCount);
 
-   // --- Spheres, curves and star field (keyed; textured spheres join the
-   //     world instances bound below) ---
+   // --- Spheres and curves (keyed; textured spheres join the world
+   //     instances bound below) ---
 
+#ifdef STARFIELD
    SyncDrawables (m_pDevice, m_pWorld, S, m_aSphere_Data, m_aCurve_Data, m_aStarfield_Data, m_pUnitSphere, m_pColorCache);
+#else
+   SyncDrawables (m_pDevice, m_pWorld, S, m_aSphere_Data, m_aCurve_Data, m_pUnitSphere, m_pColorCache);
+#endif
 
    // --- Boxes (one instance per box, unit cube + per-box transform) ---
 

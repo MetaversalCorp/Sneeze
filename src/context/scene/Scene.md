@@ -122,22 +122,37 @@ reads an optional `"Primary"` block from the MSF payload:
   `Rotation` rotates the identity forward (+X) to give the direction the light
   travels (absent a rotation it defaults to +X). These are scene properties, not
   nodes, so a local object cannot alter global illumination. When neither is
-  authored the scene defaults the ambient to full-intensity white
-  (`SCENE_DEFAULT_AMBIENT = 1.0`, the top of the viewport's ambient scale); an
-  authored ambient without `fBrightness` gets the same default, and an authored
-  directional without one gets `SCENE_DEFAULT_BRIGHTNESS = 0.5`.
-- `Primary.Celestial.fSpread`, `Primary.Celestial.fTimeScale` (floats, default
-  1) and `Primary.Celestial.fTrailLength` (float, default 1/3) seed the tab's
-  celestial spread, time scale and orbit-trail length.
+  authored the scene defaults the ambient to white at the default ambient
+  intensity (below); an authored ambient without `fBrightness` gets the same
+  default, and an authored directional without one gets
+  `SCENE_DEFAULT_BRIGHTNESS = 0.5`.
+- `Primary.Celestial.fSpread`, `Primary.Celestial.fTimeScale` and
+  `Primary.Celestial.fTrailLength` (floats) seed the tab's celestial spread,
+  time scale and orbit-trail length.
+
+A value the fabric does not author takes the user's saved default
+(`ENGINE::CONFIG::Default`, an `ENGINE::USER_DEFAULT` the host app fills from
+its Settings "Save as my defaults" button), and failing that the built-in
+default: ambient `SCENE_DEFAULT_AMBIENT = 1.0` (the top of the viewport's
+ambient scale), spread and time scale 1, trail length 1/3. Each of the four
+values has its own flag in `USER_DEFAULT`, so a value the user never saved
+uses the built-in default.
+- `Primary.Celestial.ttNow` (integer, ticks since J2000.0 TT) or
+  `Primary.Celestial.sNow` (ISO-8601 UTC string, e.g. `"2027-01-01T00:00:00Z"`)
+  is the instant the simulation clock starts at. `ttNow` wins if both are
+  given; a malformed `sNow` logs a warning. With neither, the clock starts at
+  the wall clock.
 
 After reading the block, `Primary_Apply` seeds the tab's viewport with the
 resolved ambient intensity, the spread, the time scale and the trail length, and restarts its
-simulation clock at the wall clock (`Viewport.md` "Presentation values"), so
-every load starts from the fabric's values whatever the sliders were left at.
+simulation clock at the fabric's start time or the wall clock (`Viewport.md`
+"Presentation values"), so every load starts from the fabric's values whatever
+the sliders were left at.
 
 All keys are optional; a fabric with no `"Primary"` block keeps the default
-camera, the black backdrop, the default white ambient, and a spread and time
-scale of 1. Non-primary (attached child) fabrics never touch presentation.
+camera, the black backdrop, the default white ambient, and the default spread,
+time scale and trail length. Non-primary (attached child) fabrics never touch
+presentation.
 
 ### Object Identity — OBJECTIX
 
@@ -393,10 +408,10 @@ As a local transform (world = parent * local):
 
 | Kind | Types | Position | Rotation |
 |---|---|---|---|
-| System | `PLANETSYSTEM`, `MOONSYSTEM`, `DEBRISSYSTEM`, `SATELLITESYSTEM` | its orbit at the tick, `O (t) * ellipse`; `Transform.Position` as a plain offset when `tmPeriod` is 0 | identity: the orbit's turning is not passed to the children |
+| System | `PLANETSYSTEM`, `MOONSYSTEM`, `DEBRISSYSTEM`, `SATELLITESYSTEM` | its orbit at the tick, `O (t) * ellipse`; `Transform.Position` as a plain offset when `dtxPeriod` is 0 | identity: the orbit's turning is not passed to the children |
 | Body | `STAR`, `PLANET`, `MOON`, `DEBRIS` | none (the body sits at its system's origin) | `P (w, t) * Q0`: `Transform.Rotation` turned about the rate vector `w` in `Transform.Position` |
-| Surface | `SURFACE` | none | the spin, `2 pi frac ((tmOrigin + t) / tmPeriod)` about +Z (negative period = retrograde) |
-| Anything else | up to `STARSYSTEM`, `SATELLITE`, `TRANSPORT` | `Transform.Position`, or an orbit in the `Transform.Rotation` plane when `dA` and `tmPeriod` are set | `Transform.Rotation` |
+| Surface | `SURFACE` | none | the spin, `2 pi frac ((dtxOrigin + t) / dtxPeriod)` about +Z (negative period = retrograde) |
+| Anything else | up to `STARSYSTEM`, `SATELLITE`, `TRANSPORT` | `Transform.Position`, or an orbit in the `Transform.Rotation` plane when `dA` and `dtxPeriod` are set | `Transform.Rotation` |
 
 `OrbitOrientation (t)` is the orbit plane `O (t) = F * Rz (node) * Rx (inc) *
 Rz (arg)`: F turns +Z onto the node axis (`fBrightness`, `fReflectivity`, or +Z
@@ -405,7 +420,7 @@ and advance by a system's element rates (`Transform.Position`, rad/tick).
 `PositionAtTick` solves Kepler's equation in whole ticks, so the phase stays
 exact at any date. `OrbitTrailPoint (E, qOrbit)` gives a trail point at
 eccentric anomaly E. `HasOrbit` is true for a non-body, non-surface with `dA`
-and `tmPeriod` set.
+and `dtxPeriod` set.
 
 `Counterweight (t, nChild, fnChild, vShift)` puts a system's origin at its
 barycentre (star systems and the four system types; `IsCounterweight`): orbital
@@ -418,6 +433,30 @@ over the massive child systems (unspread positions), with M the system's own
 directly on a `PLANET` or `MOON` body: a flat annulus in that body's equatorial
 plane from `Orbit.dB` (inner) to `Orbit.dA` (outer), in metres, textured by its
 own resource, a radial strip with u = 0 at the inner edge.
+
+In a fabric's node tree (read by `MOCelestial_FromJson`, `RmcObject.cpp`), the
+fields that mean different things by type are written under keys that say what
+they hold, and the reader packs them into the shared fields above:
+
+| Fabric key | Written for | Map field |
+|---|---|---|
+| `Transform.Position` | a real offset: a system without an orbit, a star system, anything not celestial | `Transform.Position` |
+| `Transform.Rotation` | the object's fixed rotation in its parent's axes: an orbit's orientation at J2000.0, a body's natural tilt | `Transform.Rotation` |
+| `Orbit` `{ dA, dB, dtxPeriod, dtxOrigin }` | a system's orbit | `Orbit` |
+| `Orbit.Precession` `[x, y, z]` | the orbit's node, inclination and argument-of-periapsis rates, rad/tick | `Transform.Position` |
+| `Orbit.Axis` `[x, y]` | the pole the orbit precesses about (z implied, >= 0); omitted for +Z | `fBrightness`, `fReflectivity` |
+| `Tilt.Precession` `[x, y, z]` | a body's axial precession, an angular velocity in rad/tick | `Transform.Position` |
+| `Spin` `{ dtxPeriod, dtxOrigin }` | a surface's spin | `Orbit.dtxPeriod`, `Orbit.dtxOrigin` |
+| `Ring` `{ dInner, dOuter }` | a ring, metres | `Orbit.dB`, `Orbit.dA` |
+| `Bound` `[x, y, z]` | any node | `Bound.d3Max` |
+| `Properties.fTemperature` | a star, kelvin | `fColor` (the integer in its bits) |
+
+An orbiting system never uses its `Position` (the ellipse places it) and a body
+sits at its parent's origin, so their precession can share the field. Keys are
+read as written, whatever the type; where two share a field, the later wins:
+`Orbit.Precession`, then `Tilt.Precession`, over `Position`; `Spin` and `Ring`
+over `Orbit`; `fTemperature` over `fColor`; `Axis` over `fBrightness` /
+`fReflectivity`.
 
 The celestial type is `m_POD.Type.bType`, valued from
 `MAP_OBJECT_CELESTIAL::eTYPE` (STARSYSTEM 9, STAR 10, PLANETSYSTEM 11, PLANET 12,
@@ -483,7 +522,7 @@ every field. JSON `Properties` on a panel writes these keys (numbers, not string
 |-------|---------|
 | `nWidth`, `nHeight` | Raster size in CSS pixels. `0` on an axis follows the quad aspect. Both `0` uses a reference height of 512 and a width of `512 * aspect`. One axis set: the other follows aspect. Both set is exact, and the image stretches when that aspect differs from the quad. Each axis is capped at 4096, and `bDensity` is lowered until the raster (CSS size times density) also fits in 4096 on each axis. |
 | `bDensity` | `0` or `1` is 1x. `2`..`4` multiplies the raster and sets RmlUi's dp ratio. CSS `dp` keeps its layout and gains texels. CSS `px` is one texture pixel, so a `px` document does not get larger type from density; raise `nHeight` and the font size together, or author fonts in `dp`. |
-| `bScale` | `0` (default) is FOV size: height is `0.26` times this frame's scene reach in metres, width follows `Bound.Max.x / Bound.Max.y`. `Transform.Scale` is ignored. `1` is node size: metres are `Bound.Max.xy` times the accumulated world-matrix column lengths (this node's scale composed with its ancestors). `Bound` stays the intrinsic size; scale multiplies it. Scale defaults to 1, so `bScale: 1` makes the panel `Bound` metres. Both modes need `Bound.Max.x` and `Bound.Max.y` > 0. The quad is then placed submit-relative with the rest of the scene. |
+| `bScale` | `0` (default) is FOV size: height is `0.26` times this frame's scene reach in metres, width follows `Bound.x / Bound.y`. `Transform.Scale` is ignored. `1` is node size: metres are `Bound.xy` times the accumulated world-matrix column lengths (this node's scale composed with its ancestors). `Bound` stays the intrinsic size; scale multiplies it. Scale defaults to 1, so `bScale: 1` makes the panel `Bound` metres. Both modes need `Bound.x` and `Bound.y` > 0. The quad is then placed submit-relative with the rest of the scene. |
 | `bBillboard` | `0` (default) looks at the eye with world up `(0,0,1)`. `1` looks at the eye and rolls so panel up matches the camera's screen up (the view-plane up, not world up). A look direction parallel to that up hint falls back to world up. `2` turns billboarding off and honors the node's world rotation. Position is the world translation in metres. |
 | `bFilter` | `0` (default) samples linearly across a mip chain, so a panel drawn smaller than its raster reads from a lower mip (steady glyphs while moving and at a distance). `1` is nearest, with no mips (texel-exact, blocky when enlarged, aliased when small). `2` samples linearly from the full-size level only (crisp at about one texel per screen pixel, swims when small); it uses Halogen's `mipmap` sampler extension, and other devices keep mipmaps. Other values are treated as `0`. A change on a live node rebuilds the panel's renderer entry. |
 

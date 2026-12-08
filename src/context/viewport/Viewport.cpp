@@ -398,20 +398,20 @@ public:
    bool                    m_bCamera_Active = false;
 
    // Presentation (set from any thread, read by the compositor). The clock
-   // read m_tmBase at m_tpBase and advances at m_fTimeScale from there.
+   // read m_ttBase at m_tpBase and advances at m_fTimeScale from there.
    mutable std::mutex                    m_mxPresent;
    float                                 m_fAmbient     = 0.0f;
    float                                 m_fSpread      = 1.0f;
    float                                 m_fTimeScale   = 1.0f;
    float                                 m_fTrailLength = 1.0f / 3.0f;
-   int64_t                               m_tmBase       = 0;
+   int64_t                               m_ttBase       = 0;
    std::chrono::steady_clock::time_point m_tpBase;
 
    int64_t Time_Locked () const
    {
       double dElapsed = std::chrono::duration<double> (std::chrono::steady_clock::now () - m_tpBase).count ();
 
-      return m_tmBase + std::llround (dElapsed * m_fTimeScale * 64.0);
+      return m_ttBase + std::llround (dElapsed * m_fTimeScale * 64.0);
    }
 
    // Set once the primary fabric's presentation block has been applied (with or
@@ -426,7 +426,7 @@ public:
 
 VIEWPORT::VIEWPORT (CONTEXT* pContext) :
    m_pImpl         (new Impl (this, pContext)),
-   m_tmNow         (0),
+   m_ttNow         (0),
    m_nFrameCount   (0),
    m_nPresentCount (0),
    m_dFpsAccum     (0.0),
@@ -558,7 +558,7 @@ void VIEWPORT::TimeScale (float fTimeScale)
 
    if (std::isfinite (fTimeScale))
    {
-      m_pImpl->m_tmBase     = m_pImpl->Time_Locked ();
+      m_pImpl->m_ttBase     = m_pImpl->Time_Locked ();
       m_pImpl->m_tpBase     = std::chrono::steady_clock::now ();
       m_pImpl->m_fTimeScale = fTimeScale;
    }
@@ -586,11 +586,11 @@ float VIEWPORT::TrailLength () const
    return m_pImpl->m_fTrailLength;
 }
 
-// tm is 1/64 s of TT since J2000.0 (2000-01-01 12:00:00 TT), the timeline the
-// celestial data is stated on. system_clock is Unix time: ms since 1970 UTC with
-// leap seconds left out. J2000.0 fell at 2000-01-01 11:58:55.816 UTC (TT - UTC
-// was 64.184 s then), and every leap second since is a real second Unix time
-// skips, so each one passed is added back. Add an entry when IERS announces one.
+// tt is 1/64 s of TT since J2000.0 (2000-01-01 12:00:00 TT), the timeline the
+// celestial data is stated on. Unix time is ms since 1970 UTC with leap seconds
+// left out. J2000.0 fell at 2000-01-01 11:58:55.816 UTC (TT - UTC was 64.184 s
+// then), and every leap second since is a real second Unix time skips, so each
+// one passed is added back. Add an entry when IERS announces one.
 static const int64_t s_anLeap_Unix[] =
 {
    1136073600LL,   // 2006-01-01
@@ -600,10 +600,21 @@ static const int64_t s_anLeap_Unix[] =
    1483228800LL,   // 2017-01-01
 };
 
+static const int64_t MS_UNIX_J2000 = 946727935816LL;
+static const int64_t MS_PER_DAY    = 86400000LL;
+
+static int64_t Floor_Div (int64_t nNumerator, int64_t nDenominator)
+{
+   int64_t nQuotient = nNumerator / nDenominator;
+
+   if ((nNumerator % nDenominator != 0)  &&  ((nNumerator < 0) != (nDenominator < 0)))
+      nQuotient--;
+
+   return nQuotient;
+}
+
 static int64_t Tick_J2000 (int64_t nMsUnix)
 {
-   const int64_t kMsUnix_J2000 = 946727935816LL;
-
    int64_t nLeap = 0;
    for (int64_t nLeap_Unix : s_anLeap_Unix)
    {
@@ -611,16 +622,66 @@ static int64_t Tick_J2000 (int64_t nMsUnix)
          nLeap++;
    }
 
-   return ((nMsUnix - kMsUnix_J2000 + nLeap * 1000LL) * 64LL + 500LL) / 1000LL;
+   return Floor_Div ((nMsUnix - MS_UNIX_J2000 + nLeap * 1000LL) * 64LL + 500LL, 1000LL);
+}
+
+// Tick_J2000's inverse, to the millisecond. During a leap second it repeats
+// the second before.
+static int64_t Ms_Unix (int64_t ttTime)
+{
+   int64_t nMs   = Floor_Div (ttTime * 1000LL, 64LL) + MS_UNIX_J2000;
+   int64_t nLeap = 0;
+
+   for (int64_t nLeap_Unix : s_anLeap_Unix)
+   {
+      if (nMs - (nLeap + 1) * 1000LL >= nLeap_Unix * 1000LL)
+         nLeap++;
+   }
+
+   return nMs - nLeap * 1000LL;
+}
+
+// Days since 1970-01-01 for a proleptic Gregorian date, and back (Howard
+// Hinnant's civil-date algorithms; months 1-12).
+static int64_t Days_From_Civil (int64_t nYear, int nMonth, int nDay)
+{
+   nYear -= (nMonth <= 2) ? 1 : 0;
+
+   int64_t nEra = Floor_Div (nYear, 400);
+   int64_t nYoe = nYear - nEra * 400;
+   int64_t nDoy = (153 * (nMonth + (nMonth > 2 ? -3 : 9)) + 2) / 5 + nDay - 1;
+   int64_t nDoe = nYoe * 365 + nYoe / 4 - nYoe / 100 + nDoy;
+
+   return nEra * 146097 + nDoe - 719468;
+}
+
+static void Civil_From_Days (int64_t nDays, int64_t& nYear, int& nMonth, int& nDay)
+{
+   nDays += 719468;
+
+   int64_t nEra = Floor_Div (nDays, 146097);
+   int64_t nDoe = nDays - nEra * 146097;
+   int64_t nYoe = (nDoe - nDoe / 1460 + nDoe / 36524 - nDoe / 146096) / 365;
+   int64_t nDoy = nDoe - (365 * nYoe + nYoe / 4 - nYoe / 100);
+   int64_t nMp  = (5 * nDoy + 2) / 153;
+
+   nDay   = static_cast<int> (nDoy - (153 * nMp + 2) / 5 + 1);
+   nMonth = static_cast<int> (nMp < 10 ? nMp + 3 : nMp - 9);
+   nYear  = nYoe + nEra * 400 + (nMonth <= 2 ? 1 : 0);
 }
 
 void VIEWPORT::Time_Reset ()
 {
    int64_t nMsUnix = std::chrono::duration_cast<std::chrono::milliseconds> (std::chrono::system_clock::now ().time_since_epoch ()).count ();
 
+   Time (Tick_J2000 (nMsUnix));
+}
+
+void VIEWPORT::Time (int64_t ttNow)
+{
    std::lock_guard<std::mutex> guard (m_pImpl->m_mxPresent);
 
-   m_pImpl->m_tmBase = Tick_J2000 (nMsUnix);
+   m_pImpl->m_ttBase = ttNow;
    m_pImpl->m_tpBase = std::chrono::steady_clock::now ();
 }
 
@@ -629,6 +690,68 @@ int64_t VIEWPORT::Time () const
    std::lock_guard<std::mutex> guard (m_pImpl->m_mxPresent);
 
    return m_pImpl->Time_Locked ();
+}
+
+bool VIEWPORT::Time_Parse (const std::string& sTime, int64_t& ttTime)
+{
+   bool bResult = false;
+   int  nYear   = 0;
+   int  nMonth  = 0;
+   int  nDay    = 0;
+   int  nHour   = 0;
+   int  nMinute = 0;
+   int  nSecond = 0;
+   int  nLength = 0;
+
+   if (std::sscanf (sTime.c_str (), "%4d-%2d-%2dT%2d:%2d:%2d%n", &nYear, &nMonth, &nDay, &nHour, &nMinute, &nSecond, &nLength) == 6  &&  nLength == 19)
+   {
+      const char* pszRest = sTime.c_str () + nLength;
+      int64_t     nMilli  = 0;
+      int64_t     nScale  = 100;
+
+      if (*pszRest == '.')
+      {
+         pszRest++;
+         while (*pszRest >= '0'  &&  *pszRest <= '9')
+         {
+            nMilli += (*pszRest - '0') * nScale;
+            nScale /= 10;
+            pszRest++;
+         }
+      }
+
+      int64_t nDays       = Days_From_Civil (nYear, nMonth, nDay);
+      int64_t nYear_Back  = 0;
+      int     nMonth_Back = 0;
+      int     nDay_Back   = 0;
+
+      Civil_From_Days (nDays, nYear_Back, nMonth_Back, nDay_Back);
+
+      if (pszRest[0] == 'Z'  &&  pszRest[1] == '\0'  &&  nMonth >= 1  &&  nMonth <= 12  &&  nMonth_Back == nMonth  &&  nDay_Back == nDay  &&  nHour <= 23  &&  nMinute <= 59  &&  nSecond <= 59)
+      {
+         ttTime  = Tick_J2000 (nDays * MS_PER_DAY + ((nHour * 60LL + nMinute) * 60LL + nSecond) * 1000LL + nMilli);
+         bResult = true;
+      }
+   }
+
+   return bResult;
+}
+
+std::string VIEWPORT::Time_Format (int64_t ttTime)
+{
+   int64_t nMs     = Ms_Unix (ttTime);
+   int64_t nDays   = Floor_Div (nMs, MS_PER_DAY);
+   int64_t nSecond = (nMs - nDays * MS_PER_DAY) / 1000LL;
+   int64_t nYear   = 0;
+   int     nMonth  = 0;
+   int     nDay    = 0;
+   char    acTime[48];
+
+   Civil_From_Days (nDays, nYear, nMonth, nDay);
+
+   std::snprintf (acTime, sizeof (acTime), "%04lld-%02d-%02dT%02d:%02d:%02dZ", static_cast<long long> (nYear), nMonth, nDay, static_cast<int> (nSecond / 3600), static_cast<int> (nSecond / 60 % 60), static_cast<int> (nSecond % 60));
+
+   return std::string (acTime);
 }
 
 void VIEWPORT::Primary_Resolved ()

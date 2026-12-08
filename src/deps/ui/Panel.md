@@ -12,7 +12,7 @@ The class letter is `N`. `"N-?"` asks the container for the next free index.
 {
    "Head": { "Self": "N-?" },
    "Name": "Panel",
-   "Bound": { "Max": [1.6, 0.9, 0] },
+   "Bound": [1.6, 0.9, 0],
    "Transform": {
       "Position": [0, 0, 1.5],
       "Rotation": [0, 0, 0, 1],
@@ -29,7 +29,7 @@ The class letter is `N`. `"N-?"` asks the container for the next free index.
 }
 ```
 
-`Bound.Max.x` and `Bound.Max.y` must both be greater than 0 or the panel is not drawn. `z` is unused. Every `Properties` value is a JSON number.
+`Bound.x` and `Bound.y` must both be greater than 0 or the panel is not drawn. `z` is unused. Every `Properties` value is a JSON number.
 
 The RML source is separate from these fields. A fabric passes it through the panel module (`Data.sPanel` for `panel.wasm`) or through `Node_Panel`. If no source is set, the engine uses its built-in document.
 
@@ -58,7 +58,7 @@ Panels do not change how the 3D scene is framed. Their position is the node's wo
 - Only `nWidth` set. Height follows the aspect.
 - Both set. Those exact dimensions. If they do not match the quad, the image stretches.
 
-Aspect is `Bound.Max.x / Bound.Max.y` in FOV mode. In node-size mode it is `(Bound.Max.x * scaleX) / (Bound.Max.y * scaleY)`, so a non-uniform scale makes a wider or taller canvas.
+Aspect is `Bound.x / Bound.y` in FOV mode. In node-size mode it is `(Bound.x * scaleX) / (Bound.y * scaleY)`, so a non-uniform scale makes a wider or taller canvas.
 
 Each axis is capped at 4096. `bDensity` is lowered until width and height times density also fit in 4096.
 
@@ -110,21 +110,21 @@ Percentage width and height plus padding need `box-sizing: border-box` and `disp
 
 ## On-screen size
 
-`bScale: 0` (FOV). The panel keeps a constant fraction of the framed view. Height is 1.3 render units. Width is that height times `Bound.Max.x / Bound.Max.y`. `Transform.Scale` is not used. This is the right default for a label that should stay readable in a room and in a solar system.
+`bScale: 0` (FOV). The panel keeps a constant fraction of the framed view. Height is 1.3 render units. Width is that height times `Bound.x / Bound.y`. `Transform.Scale` is not used. This is the right default for a label that should stay readable in a room and in a solar system.
 
 `bScale: 1` (node). The panel has a real size in metres:
 
 ```
-width  = Bound.Max.x * accumulated scale X
-height = Bound.Max.y * accumulated scale Y
+width  = Bound.x * accumulated scale X
+height = Bound.y * accumulated scale Y
 ```
 
-Accumulated scale is this node's `Transform.Scale` composed with its ancestors. Scale defaults to `[1, 1, 1]`, so the panel is `Bound.Max` metres until you change scale. A parent scaled by 2 doubles the panel. The same metres are then fitted into the scene like any other object, so a 1.6 m panel is large in a room and tiny across a planetary scene.
+Accumulated scale is this node's `Transform.Scale` composed with its ancestors. Scale defaults to `[1, 1, 1]`, so the panel is `Bound` metres until you change scale. A parent scaled by 2 doubles the panel. The same metres are then fitted into the scene like any other object, so a 1.6 m panel is large in a room and tiny across a planetary scene.
 
 Example: a 3.2 m by 0.9 m sign.
 
 ```json
-"Bound": { "Max": [1.6, 0.9, 0] },
+"Bound": [1.6, 0.9, 0],
 "Transform": { "Scale": [2, 1, 1] },
 "Properties": { "bScale": 1 }
 ```
@@ -144,7 +144,7 @@ Position follows the node in every mode.
 Readable overlay, default size, camera-aligned, sharper type. Fonts in `dp`.
 
 ```json
-"Bound": { "Max": [1.6, 0.9, 0] },
+"Bound": [1.6, 0.9, 0],
 "Properties": {
    "nHeight": 720,
    "bDensity": 2,
@@ -156,7 +156,7 @@ Readable overlay, default size, camera-aligned, sharper type. Fonts in `dp`.
 Wall plate, 1.6 m by 0.9 m, facing from the node. Identity rotation faces local +X with +Z up; set `Rotation` to aim the plate.
 
 ```json
-"Bound": { "Max": [1.6, 0.9, 0] },
+"Bound": [1.6, 0.9, 0],
 "Transform": {
    "Position": [4, 0, 1.2],
    "Rotation": [0, 0, 0, 1],

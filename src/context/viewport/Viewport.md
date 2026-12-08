@@ -40,7 +40,7 @@ Owned by CONTEXT. pImpl pattern.
   `COMPOSITOR_STATE` (declared in the private `Viewport.h`): the last frame's
   scene reach, the one-shot placement flag, learned node extents, the last
   `SCENE*` seen, a frame counter, and the trail cache (`TRAIL_CACHE` per orbit
-  trail) and surface cache (`SURFACE_CACHE` per celestial surface: pixel-gate
+  trail) and surface cache (`SURFACE_CACHE` per celestial surface or system: pixel-gate
   latches and built guides), plus the ring cache (`RING_CACHE` per ring: its
   unit annulus and mesh draw). The trail and surface caches hold world metres. It lives here, not
   on JOB_COMPOSITOR, because the job is destroyed and recreated on every
@@ -64,7 +64,6 @@ SetSceneLighting (SCENE_LIGHT Ambient, SCENE_LIGHT Directional)
 BeginFrame ()
 SubmitSpheres (vector<SPHERE_DATA>)
 SubmitCurves (vector<CURVE_DATA>)
-SubmitStarfield (vector<STARFIELD_POINT>)
 SubmitBoxes (vector<BOX_DATA>)
 SubmitPanels (vector<PANEL_DATA>)
 SubmitMeshes (vector<MESH_DATA>)
@@ -86,7 +85,7 @@ framebuffer publish path is skipped entirely.
 | `SPHERE_DATA` | Position, radius, color, optional texture pixels, emissive flag, `mOrient` (body rotation the textured sphere follows; identity by default) |
 | `CURVE_POINT` | Vertex with position and radius |
 | `CURVE_DATA` | Polyline (vector of CURVE_POINTs) with color |
-| `STARFIELD_POINT` | One point in the batched star field (the compositor currently submits none): submit-relative position, radius (sized by the compositor to a constant on-screen angle), color |
+| `STARFIELD_POINT` | One point in the batched star field: submit-relative position, radius, color. Compiled only when `STARFIELD` is defined (nothing defines it), together with `SubmitStarfield` |
 | `BOX_DATA` | Column-major world transform (`mWorld`) + color |
 | `PANEL_DATA` | Column-major world transform (`mWorld`, size baked in) + straight-alpha RGBA8 pixels + width/height + `nSerial` (engine-wide unique raster generation) + `qwObjectIx` (emitting node's composed OBJECTIX — the panel's identity across frames) |
 | `MESH_DATA` | One drawable glTF surface: column-major `mWorld`, borrowed vertex streams (position/normal/TEXCOORD_0/TEXCOORD_1/tangent + uint32 indices), metallic-roughness PBR factors, optional decoded RGBA8 maps (base color, emissive, ORM, normal, occlusion) with wrap/filter/texCoord/`KHR_texture_transform`, `bUnlit`, `bDoubleSided`, `eAlpha` / `fAlphaCutoff` (glTF MASK/BLEND), `nSkin` / `nNode` |
@@ -122,7 +121,8 @@ any thread (one mutex) and read by the compositor every frame:
 | `Spread (float)` / `Spread ()` | [`SPREAD_MIN`, `SPREAD_MAX`] = [0.1, 1] | Celestial spread; pulls celestial systems toward their parents (`Control.md` "Celestial spread"). |
 | `TimeScale (float)` / `TimeScale ()` | any finite value | Simulated seconds per real second; 0 freezes, negative runs backward. |
 | `TrailLength (float)` / `TrailLength ()` | [`TRAIL_LENGTH_MIN`, `TRAIL_LENGTH_MAX`] = [0, 1] | Share of a full orbit each orbit trail covers; 0 draws no trails (`Control.md` "Orbit trails"). |
-| `Time_Reset ()` / `Time ()` | | The simulation clock in ticks (1/64 s of TT since J2000.0, the timeline the celestial data is stated on). `Time_Reset` sets it to the wall clock, converting UTC to TT with a table of the leap seconds since 2000; `Time` advances it from there by the elapsed real time times the time scale. |
+| `Time_Reset ()` / `Time (int64_t)` / `Time ()` | | The simulation clock in ticks (1/64 s of TT since J2000.0, the timeline the celestial data is stated on). `Time_Reset` sets it to the wall clock, converting UTC to TT with a table of the leap seconds since 2000; `Time (ttNow)` sets it to a given instant; `Time ()` advances it from there by the elapsed real time times the time scale. |
+| `Time_Parse (sTime, ttTime)` / `Time_Format (ttTime)` | static | ISO-8601 UTC (`"2027-01-01T00:00:00Z"`, optional fraction, trailing `Z` required) to and from clock ticks, through the same leap-second table. `Time_Format` writes whole seconds. |
 
 The setters clamp to the range and ignore non-finite values. Changing the time
 scale rebases the clock at the current simulated time, so the clock never jumps.
@@ -130,7 +130,7 @@ scale rebases the clock at the current simulated time, so the clock never jumps.
 ambient from the resolved `Primary.Ambient`, spread and time scale from
 `Primary.Celestial` (default 1), and a clock reset (`Scene.md`). A host's
 Settings sliders read them when shown and write them on change; nothing is
-persisted. The compositor copies `Time ()` into the public `m_tmNow` once per
+persisted. The compositor copies `Time ()` into the public `m_ttNow` once per
 frame so every reader in that frame sees the same instant.
 
 In `BuildScene` the ANARI backend switches on each placed light's `eType`:
@@ -396,12 +396,12 @@ no geometry, `BuildScene()` clears the world's `"instance"` and `"surface"`
 parameters so a transition to an empty scene leaves nothing on screen. Timing
 exposed via `GetLastSubmitSeconds()` / `GetLastRenderSeconds()`.
 
-### Keyed sync of spheres, curves and the star field
+### Keyed sync of spheres and curves
 
 `SPHERE_DATA` and `CURVE_DATA` carry `qwKey`, their identity across frames. The
 compositor derives it from the emitting node (`Node_Key`: the node's address
 times eight plus a slot, so a surface's seven guide curves and a system's trail
-get distinct keys; each guide has a fixed slot, so the barycenter line coming
+and axis get distinct keys; each guide has a fixed slot, so the barycenter line coming
 and going does not shift the others). Every frame `SyncDrawables` matches the
 submitted data to entries by key: a new key creates one entry, a vanished key
 retires one, a kept key is updated in place. Nothing about a change in count
@@ -420,7 +420,7 @@ or texture rebuilds the scene.
 - A sphere whose texture, emissive flag or colour changes is recreated on its
   own.
 
-Untextured spheres, curves and the star field are **direct world surfaces**
+Untextured spheres and curves are **direct world surfaces**
 (the world's `"surface"` array, no instance). Halogen re-adds direct surfaces
 to its scene on every world finalize and a surface whose geometry is
 re-uploaded rebuilds only its own renderable, so membership changes and
@@ -444,7 +444,10 @@ world instance / light array handle (unset then set) so the next world commit
 finalizes the change. It does not notice box, panel or mesh content changes
 (colors, materials) when the structure is unchanged.
 
-The star field is one `"sphere"` geometry holding every impostor point, one
+The batched star field is switched off: it is compiled only when `STARFIELD`
+is defined, nothing defines it, and the compositor submits no points. It is
+kept for reference until stars in space return with the shader work. It is
+one `"sphere"` geometry holding every impostor point, one
 `"unlit"` material and one direct world surface, so thousands of points cost a
 constant handful of handles. Halogen honours only a scalar radius on sphere
 geometry, so the batch uses the largest submitted `fRadius`. `SyncDrawables`

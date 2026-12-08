@@ -55,17 +55,18 @@ using namespace SNEEZE;
 #define PRIMARY_KEY_CELESTIAL_SPREAD                 "fSpread"
 #define PRIMARY_KEY_CELESTIAL_TIMESCALE              "fTimeScale"
 #define PRIMARY_KEY_CELESTIAL_TRAILLENGTH            "fTrailLength"
+#define PRIMARY_KEY_CELESTIAL_TTNOW                  "ttNow"
+#define PRIMARY_KEY_CELESTIAL_SNOW                   "sNow"
 
 // The "fabric couldn't load" error page: a single panel node injected via
 // Branch_Add when a PRIMARY fabric fails to fetch/parse/open. The node JSON
 // keys mirror the SOM node schema (kept as their own constants per the
-// per-context key convention); the page is sized by aspect only (Bound.Max)
+// per-context key convention); the page is sized by aspect only (Bound)
 // and carries a constant RML document.
 #define ERROR_KEY_HEAD          "Head"
 #define ERROR_KEY_HEAD_SELF     "Self"
 #define ERROR_KEY_NAME          "Name"
 #define ERROR_KEY_BOUND         "Bound"
-#define ERROR_KEY_BOUND_MAX     "Max"
 
 #define ERROR_PAGE_NAME         "Error"
 #define ERROR_PAGE_ASPECT_W     1.6
@@ -300,27 +301,43 @@ public:
    // Applies the primary fabric's "Primary" presentation block: the initial
    // camera pose (absolute world position metres + orientation quaternion), the
    // background colour ("RRGGBB" hex), the two scene-global lights (ambient
-   // and the directional "sun"), and the celestial presentation values (spread
-   // and time scale). Every key is optional. Global lighting always resolves,
-   // even absent a "Primary" block: with ambient and directional now scene
-   // properties rather than nodes, a fabric commonly carries no lights and
-   // leans on this setup, so if neither is authored the scene is seeded with a
-   // full white ambient and is never dark by accident. A fabric that authors
-   // either (even to zero brightness) takes full ownership of its lighting.
-   // The tab's viewport is re-seeded with the ambient intensity, spread and
-   // time scale on every load, and its clock restarts at the wall clock.
+   // and the directional "sun"), and the celestial presentation values (spread,
+   // time scale, trail length, start time). Every key is optional. Global
+   // lighting always resolves, even absent a "Primary" block: with ambient and
+   // directional now scene properties rather than nodes, a fabric commonly
+   // carries no lights and leans on this setup, so if neither is authored the
+   // scene is seeded with the default white ambient and is never dark by
+   // accident. A fabric that authors either (even to zero brightness) takes
+   // full ownership of its lighting.
+   // The tab's viewport is re-seeded with the ambient intensity, spread, time
+   // scale and trail length on every load, and its clock restarts at the wall
+   // clock (or the fabric's start time). Each value comes from the fabric, else
+   // the user's saved default (ENGINE::CONFIG::Default), else the built-in
+   // SCENE_DEFAULT_*.
    void Primary_Apply (MSF* pMsf, const std::string& sUrl)
    {
       const nlohmann::json& jPayload = pMsf->Payload ();
+
+      ENGINE::CONFIG Config;
+
+      m_pContext->Engine ()->GetConfig (Config);
+
+      float fAmbient_Default     = Config.Default.bAmbient     ? Config.Default.fAmbient     : SCENE_DEFAULT_AMBIENT;
+      float fSpread_Default      = Config.Default.bSpread      ? Config.Default.fSpread      : SCENE_DEFAULT_SPREAD;
+      float fTimeScale_Default   = Config.Default.bTimeScale   ? Config.Default.fTimeScale   : SCENE_DEFAULT_TIMESCALE;
+      float fTrailLength_Default = Config.Default.bTrailLength ? Config.Default.fTrailLength : SCENE_DEFAULT_TRAILLENGTH;
 
       SCENE_LIGHT Scene_Light_Ambient;         // struct default: white, brightness 0
       SCENE_LIGHT Scene_Light_Directional;     // struct default: white, brightness 0, +X (identity forward)
 
       bool  bAmbient     = false;
       bool  bDirectional = false;
-      float fSpread      = SCENE_DEFAULT_SPREAD;
-      float fTimeScale   = SCENE_DEFAULT_TIMESCALE;
-      float fTrailLength = SCENE_DEFAULT_TRAILLENGTH;
+      float fSpread      = fSpread_Default;
+      float fTimeScale   = fTimeScale_Default;
+      float fTrailLength = fTrailLength_Default;
+
+      bool    bNow  = false;
+      int64_t ttNow = 0;
 
       if (jPayload.is_object ()  &&  jPayload.contains (PRIMARY_KEY_BLOCK)  &&  jPayload[PRIMARY_KEY_BLOCK].is_object ())
       {
@@ -358,7 +375,7 @@ public:
          {
             const nlohmann::json& jAmbient = jPrimary[PRIMARY_KEY_AMBIENT];
 
-            Scene_Light_Ambient.fIntensity = jAmbient.value (PRIMARY_KEY_AMBIENT_BRIGHTNESS, SCENE_DEFAULT_AMBIENT);
+            Scene_Light_Ambient.fIntensity = jAmbient.value (PRIMARY_KEY_AMBIENT_BRIGHTNESS, fAmbient_Default);
             HexColor (jAmbient.value (PRIMARY_KEY_AMBIENT_COLOR, std::string (SCENE_DEFAULT_LIGHT_COLOR)), Scene_Light_Ambient.rgbColor);
 
             bAmbient = true;
@@ -391,14 +408,30 @@ public:
          {
             const nlohmann::json& jCelestial = jPrimary[PRIMARY_KEY_CELESTIAL];
 
-            fSpread      = jCelestial.value (PRIMARY_KEY_CELESTIAL_SPREAD,      SCENE_DEFAULT_SPREAD);
-            fTimeScale   = jCelestial.value (PRIMARY_KEY_CELESTIAL_TIMESCALE,   SCENE_DEFAULT_TIMESCALE);
-            fTrailLength = jCelestial.value (PRIMARY_KEY_CELESTIAL_TRAILLENGTH, SCENE_DEFAULT_TRAILLENGTH);
+            fSpread      = jCelestial.value (PRIMARY_KEY_CELESTIAL_SPREAD,      fSpread_Default);
+            fTimeScale   = jCelestial.value (PRIMARY_KEY_CELESTIAL_TIMESCALE,   fTimeScale_Default);
+            fTrailLength = jCelestial.value (PRIMARY_KEY_CELESTIAL_TRAILLENGTH, fTrailLength_Default);
+
+            // The clock's start: ttNow (an integer, ticks since J2000.0 TT) or
+            // sNow (an ISO-8601 UTC string); ttNow wins if both are given, and
+            // with neither the clock starts at the wall clock.
+            if (jCelestial.contains (PRIMARY_KEY_CELESTIAL_TTNOW)  &&  jCelestial[PRIMARY_KEY_CELESTIAL_TTNOW].is_number_integer ())
+            {
+               ttNow = jCelestial[PRIMARY_KEY_CELESTIAL_TTNOW].get<int64_t> ();
+               bNow  = true;
+            }
+            else if (jCelestial.contains (PRIMARY_KEY_CELESTIAL_SNOW)  &&  jCelestial[PRIMARY_KEY_CELESTIAL_SNOW].is_string ())
+            {
+               bNow = VIEWPORT::Time_Parse (jCelestial[PRIMARY_KEY_CELESTIAL_SNOW].get<std::string> (), ttNow);
+
+               if (!bNow)
+                  m_pContext->Engine ()->Log (IENGINE::kLOGLEVEL_Warning, "SCENE", "Primary.Celestial.sNow is not an ISO-8601 UTC time (e.g. 2027-01-01T00:00:00Z); using the wall clock");
+            }
          }
       }
 
       if (!bAmbient  &&  !bDirectional)
-         Scene_Light_Ambient.fIntensity = SCENE_DEFAULT_AMBIENT;
+         Scene_Light_Ambient.fIntensity = fAmbient_Default;
 
       Ambient     (Scene_Light_Ambient);
       Directional (Scene_Light_Directional);
@@ -410,7 +443,11 @@ public:
          pViewport->Spread      (fSpread);
          pViewport->TimeScale   (fTimeScale);
          pViewport->TrailLength (fTrailLength);
-         pViewport->Time_Reset  ();
+
+         if (bNow)
+            pViewport->Time (ttNow);
+         else
+            pViewport->Time_Reset ();
       }
 
       // Data.Camera and the opening URL's query. A query key wins over the
@@ -538,12 +575,12 @@ public:
          if (pFabric_Error)
          {
             // make a json tree: one PANEL node at the origin, sized to a 16:9
-            // aspect (Bound.Max carries only the quad's aspect). Head.Self is the
+            // aspect (Bound carries only the quad's aspect). Head.Self is the
             // composed PANEL objectix with the "assign me an index" sentinel.
             nlohmann::json jBranch;
             jBranch[ERROR_KEY_HEAD][ERROR_KEY_HEAD_SELF] = OBJECTIX_COMPOSE (RMAP::MAP::MAP_OBJECT_CLASS_PANEL, OBJECTIX_IDENTITY);
             jBranch[ERROR_KEY_NAME]                      = ERROR_PAGE_NAME;
-            jBranch[ERROR_KEY_BOUND][ERROR_KEY_BOUND_MAX] = { ERROR_PAGE_ASPECT_W, ERROR_PAGE_ASPECT_H, 0.0 };
+            jBranch[ERROR_KEY_BOUND]                     = { ERROR_PAGE_ASPECT_W, ERROR_PAGE_ASPECT_H, 0.0 };
 
             uint64_t twPanelIx = pFabric_Error->Container ()->Branch_Add (pFabric_Error->FabricIx (), jBranch);
 

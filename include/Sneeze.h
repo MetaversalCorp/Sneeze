@@ -130,10 +130,26 @@ namespace SNEEZE
    class ENGINE
    {
    public:
+      // The user's preferred presentation values, used when a primary fabric
+      // does not author its own. A value whose flag is false falls back to the
+      // engine's built-in default.
+      struct USER_DEFAULT
+      {
+         bool                          bAmbient     = false;
+         float                         fAmbient     = 0.0f;
+         bool                          bSpread      = false;
+         float                         fSpread      = 0.0f;
+         bool                          bTimeScale   = false;
+         float                         fTimeScale   = 0.0f;
+         bool                          bTrailLength = false;
+         float                         fTrailLength = 0.0f;
+      };
+
       struct CONFIG
       {
          bool                          bLines;   // True = Draw orientation guide lines (equator, meridians, tilt axes) around bodies, False = Hides them
          bool                          bMovement;      // True = Show Movement in Logs, False = Doesn't Write them
+         USER_DEFAULT                  Default;
       };
 
    public:
