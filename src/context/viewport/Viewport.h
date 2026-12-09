@@ -418,6 +418,20 @@ namespace SNEEZE
          MESH_DATA                         Mesh_Data;
       };
 
+      // One body label: its name drawn into straight-alpha RGBA8 pixels (top
+      // row first) at full strength, and the copy submitted at its fade. A new
+      // fade rewrites the copy in place under a new serial.
+      struct LABEL_CACHE
+      {
+         uint64_t                          nFrame                = 0;        // last frame the label was gathered
+         std::string                       sName;                            // the name aPixel holds; empty = not yet drawn
+         std::vector<uint8_t>              aPixel;
+         std::vector<uint8_t>              aPixel_Fade;
+         DIM2                              dim                   = { 0, 0 };
+         int                               nFade                 = -1;       // fade step aPixel_Fade holds, -1 = none
+         uint32_t                          nSerial               = 0;
+      };
+
       double                               m_dReach              = 0.0;      // scene reach last frame, metres
       bool                                 m_bFramed             = false;    // camera placed once for this scene
 
@@ -461,6 +475,7 @@ namespace SNEEZE
       std::unordered_map<uint64_t, TRAIL_CACHE>   m_mapTrail;
       std::unordered_map<uint64_t, SURFACE_CACHE> m_mapSurface;
       std::unordered_map<uint64_t, RING_CACHE>    m_mapRing;
+      std::unordered_map<uint64_t, LABEL_CACHE>   m_mapLabel;
 
       // The resources this viewport draws, one hold per node and slot (slot 0
       // the node's resource, 1 its VRMA animation, 2 the animation retargeted

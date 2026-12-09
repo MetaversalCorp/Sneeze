@@ -45,12 +45,16 @@
 #include "resource/Tileset.h"
 #include "scene/RmcObject.h"
 #include "wasm/Chrono.h"
+#include "ui/Ui_Panel.h"
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <memory>
 #include <thread>
+#include <unordered_set>
 #include <utility>
 
 using namespace SNEEZE;
@@ -303,6 +307,27 @@ static const RGB        GUIDE_RGB_ORBIT_MINOR  = { 0.8f, 0.8f, 0.1f };   // orbi
 static const RGB        GUIDE_RGB_ORBIT_Z      = { 0.1f, 0.25f, 0.8f };  // orbit normal (orbit +Z) through the focus -- light blue (sRGB about 0.35, 0.54, 0.91)
 static const RGB        GUIDE_RGB_EQUINOX      = { 0.1f, 0.8f, 0.8f };   // equinox line through the focus -- light cyan (sRGB about 0.35, 0.91, 0.91)
 static const RGB        GUIDE_RGB_SOLSTICE     = { 0.8f, 0.1f, 0.8f };   // solstice line through the focus -- light magenta (sRGB about 0.91, 0.35, 0.91)
+
+// Body labels (Config.bLabels_Body): a body's name in Inter Light,
+// LABEL_FONT_PX high, over a tick LABEL_TICK_PX long that starts LABEL_GAP_PX
+// above the body's drawn disk, the same size on screen at any distance. A
+// label's quad and tick keys carry LABEL_KEY, which no node key or object
+// index sets. A label shows as strongly as its orbit trail, in
+// LABEL_FADE_STEPS steps: text and tick are grey, from LABEL_GREY_DIM (the
+// first step) to LABEL_GREY_FULL (sRGB byte values). At most
+// LABEL_RASTER_BUDGET names are drawn into pixels a frame.
+static constexpr uint64_t LABEL_KEY            = 1ull << 63;
+static constexpr int      LABEL_FONT_PX        = 13;
+static constexpr int      LABEL_GREY_DIM       = 0x11;
+static constexpr int      LABEL_GREY_FULL      = 0xAA;
+static constexpr int      LABEL_HEIGHT_PX      = 16;      // raster height; the name's width is its own
+static constexpr int      LABEL_RASTER_W       = 512;     // widest name drawn
+static constexpr double   LABEL_GAP_PX         = 3.0;
+static constexpr double   LABEL_TICK_PX        = 12.0;
+static constexpr double   LABEL_WIDTH_PX       = 1.0;     // tick width
+static constexpr int      LABEL_FADE_STEPS     = 8;
+static constexpr int      LABEL_RASTER_BUDGET  = 8;
+static constexpr double   LABEL_ANGLE_MAX      = 1.5;     // radians above the view axis past which a disk's top has no place on screen
 
 // A star is drawn only once its surface has arrived, and is never hidden: its
 // sphere is drawn at least STAR_MIN_PX across, so it shrinks with distance down
@@ -1119,7 +1144,9 @@ struct BOUND_BUILD
 };
 
 // A node that can say which way is up (see View_Up): the universe, a galaxy, a
-// star system, a body, a body's surface, or a terrestrial object.
+// star system, a body, a body's surface, or a terrestrial object; or another
+// region (a supercluster down to a black hole), which only decides which
+// labels show (see Labels_Build).
 struct FRAME_BUILD
 {
    NODE*                         pNode;
@@ -1143,6 +1170,23 @@ struct TRAIL_BUILD
    double                             dRatio;         // the system's bound over its parent system's bound (both as authored)
    double                             dSize_Parent;   // the parent system's bound as drawn (spread factor applied), metres
    RGB                                rgbColor;
+};
+
+// One label gathered during traversal (see Labels_Build): an orbiting
+// system's body, faded like the system's trail, or a star or a region (a star
+// system up to a supercluster), not faded. Labels_Build applies the region
+// rule to all of them.
+struct LABEL_BUILD
+{
+   uint64_t                      qwKey;          // Node_Key of pNode, slot 0, with LABEL_KEY
+   NODE*                         pNode;          // the orbiting system, star or region; valid while the live lock is held
+   std::string                   sName;          // UTF-8
+   const NODE*                   pBody;          // the body, once streamed in; its drawn sphere places the label
+   RMAP::MAP::MAP_OBJECT::VEC3   vPosition;      // pNode's world position, metres, while the body has no sphere
+   bool                          bFade;          // fades with its orbit trail
+   RMAP::MAP::MAP_OBJECT::VEC3   vOrigin;        // fade only: as Orbit_Fade
+   double                        dRatio;         // fade only: as TRAIL_BUILD
+   double                        dSize_Parent;   // fade only: as TRAIL_BUILD
 };
 
 struct GUIDE_BUILD
@@ -1297,6 +1341,19 @@ static int Node_CelestialType (NODE* pNode)
    }
 
    return nType;
+}
+
+// A region: a star system up to the universe, subtype 0 (or 255, an attachment
+// point). Any other subtype is a sub-object of a region (a star subsystem, for
+// one) and is not a region of its own.
+static bool Node_IsRegion (NODE* pNode)
+{
+   int nType    = Node_CelestialType (pNode);
+   int nSubtype = pNode ? pNode->Subtype () : 0;
+
+   return nType >= RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_UNIVERSE
+      &&  nType <= RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_STARSYSTEM
+      &&  (nSubtype == 0  ||  nSubtype == 255);
 }
 
 // The shift a system node applies to each of its children so that its origin is
@@ -2216,6 +2273,47 @@ static NODE* Barycenter_Owner (NODE* pSurface)
    return pOwner;
 }
 
+// A system's body: its first star, planet, moon or debris child, or null
+// while none is streamed in.
+static NODE* System_Body (NODE* pSystem)
+{
+   NODE* pBody = nullptr;
+
+   for (int i = 0; i < pSystem->Node_Count ()  &&  !pBody; i++)
+   {
+      NODE* pChild      = pSystem->Child (i);
+      int   nType_Child = Node_CelestialType (pChild);
+      if (nType_Child == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_STAR
+      ||  nType_Child == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_PLANET
+      ||  nType_Child == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_MOON
+      ||  nType_Child == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_DEBRIS)
+         pBody = pChild;
+   }
+
+   return pBody;
+}
+
+static const NODE* Region_Key (NODE* pNode);
+
+// A label's name: its body's, or while the body is not streamed in, its
+// system's without a trailing " System".
+static std::string Label_Name (NODE* pSystem, NODE* pBody)
+{
+   static const std::string sSuffix = " System";
+
+   std::string sName = pBody ? pBody->Name () : std::string ();
+
+   if (sName.empty ())
+   {
+      sName = pSystem->Name ();
+
+      if (sName.size () > sSuffix.size ()  &&  sName.compare (sName.size () - sSuffix.size (), sSuffix.size (), sSuffix) == 0)
+         sName.resize (sName.size () - sSuffix.size ());
+   }
+
+   return sName;
+}
+
 // A node's bounding radius in its own frame, in metres; 0 when it has no
 // bound. A celestial bound is a set of semi-axes (the largest is the radius);
 // any other is a box's extent (half its diagonal is the radius).
@@ -2536,7 +2634,7 @@ static void Model_Emit (const MODEL_BUILD& Model_Build, VIEWPORT::COMPOSITOR_STA
    }
 }
 
-static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, double dSpread, SNEEZE::ENGINE* pEngine, std::vector<SPHERE_BUILD>& aSphere, std::vector<TRAIL_BUILD>& aTrail_Build, std::vector<GUIDE_BUILD>& aGuide, std::vector<LIGHT_BUILD>& aLight, std::vector<BOX_BUILD>& aBox, std::vector<PANEL_BUILD>& aPanel, std::vector<MODEL_BUILD>& aModel, std::vector<RING_BUILD>& aRing, std::vector<BOUND_BUILD>& aBound, std::vector<FRAME_BUILD>& aFrame, double& dMaxReach, const RMAP::MAP::MAP_OBJECT::VEC3& vEyeMetre, double dAngularRatio, std::vector<std::pair<CONTAINER*, uint64_t>>& aExpand, std::vector<std::pair<CONTAINER*, uint64_t>>& aCollapse, bool bGuides_Body, bool bGuides_Orbit, std::unordered_map<uint64_t, double>& mapExtent)
+static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, double dSpread, SNEEZE::ENGINE* pEngine, std::vector<SPHERE_BUILD>& aSphere, std::vector<TRAIL_BUILD>& aTrail_Build, std::vector<GUIDE_BUILD>& aGuide, std::vector<LIGHT_BUILD>& aLight, std::vector<BOX_BUILD>& aBox, std::vector<PANEL_BUILD>& aPanel, std::vector<MODEL_BUILD>& aModel, std::vector<RING_BUILD>& aRing, std::vector<BOUND_BUILD>& aBound, std::vector<FRAME_BUILD>& aFrame, std::vector<LABEL_BUILD>& aLabel, double& dMaxReach, const RMAP::MAP::MAP_OBJECT::VEC3& vEyeMetre, double dAngularRatio, std::vector<std::pair<CONTAINER*, uint64_t>>& aExpand, std::vector<std::pair<CONTAINER*, uint64_t>>& aCollapse, bool bGuides_Body, bool bGuides_Orbit, bool bLabels_Body, std::unordered_map<uint64_t, double>& mapExtent)
 {
    RMAP::MAP::MAP_OBJECT* pObj = pNode->Map_Object ();
    WORLD_FRAME wfChild = frame;
@@ -2562,8 +2660,10 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
       // The frame of the node's parent: the frame the node was reached in.
       WORLD_FRAME wfParent = frame;
 
-      // The nodes that can say which way is up (see View_Up). A ring is a
-      // debris body but holds nothing: the eye flies through it.
+      // The nodes that can say which way is up (see View_Up), and the regions
+      // that decide which labels show (see Labels_Build; it skips sub-objects,
+      // see Node_IsRegion). A ring is a debris body but holds nothing: the eye
+      // flies through it.
       {
          double dInner;
          double dOuter;
@@ -2572,7 +2672,13 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
          switch (nType)
          {
             case RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_UNIVERSE:
+            case RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_SUPERCLUSTER:
+            case RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_GALAXYCLUSTER:
             case RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_GALAXY:
+            case RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_SECTOR:
+            case RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_NEBULA:
+            case RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_STARCLUSTER:
+            case RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_BLACKHOLE:
             case RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_STARSYSTEM:
             case RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_STAR:
             case RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_PLANET:
@@ -2784,6 +2890,25 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
          RMAP::MAP::MAP_OBJECT_CELESTIAL* pCelestial = static_cast<RMAP::MAP::MAP_OBJECT_CELESTIAL*> (pObj);
          uint8_t bType = Pod.Type.bType;
 
+         // A region's label, gated by Config.bLabels_Body: a star system up to
+         // a supercluster (Node_IsRegion; never a sub-object such as a star
+         // subsystem), always shown (Labels_Build decides where). An attached
+         // fabric's root is labelled by its attachment point.
+         if (bLabels_Body  &&  bType != RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_UNIVERSE  &&  Node_IsRegion (pNode)  &&  Region_Key (pNode) == pNode)
+         {
+            LABEL_BUILD Label_Build;
+            Label_Build.qwKey        = Node_Key (pNode, 0) | LABEL_KEY;
+            Label_Build.pNode        = pNode;
+            Label_Build.sName        = pNode->Name ();
+            Label_Build.pBody        = nullptr;
+            Label_Build.vPosition    = vWorld;
+            Label_Build.bFade        = false;
+            Label_Build.vOrigin      = { 0.0, 0.0, 0.0 };
+            Label_Build.dRatio       = 0.0;
+            Label_Build.dSize_Parent = 0.0;
+            aLabel.push_back (Label_Build);
+         }
+
          // A system's guide, gated by Config.bGuides_Body: its +Z axis through
          // its origin, which the counterweight makes its barycenter, out to its
          // bound (or, without one, its measured extent).
@@ -2841,6 +2966,25 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
                Trail_Build.rgbColor = Trail_Build.rgbColor * (ORBIT_TRAIL_DIM * fOpacity);
                aTrail_Build.push_back (Trail_Build);
 
+               // The body's label, gated by Config.bLabels_Body, shown as
+               // strongly as this trail.
+               if (bLabels_Body)
+               {
+                  NODE* pBody = System_Body (pNode);
+
+                  LABEL_BUILD Label_Build;
+                  Label_Build.qwKey        = Trail_Build.qwKey | LABEL_KEY;
+                  Label_Build.pNode        = pNode;
+                  Label_Build.sName        = Label_Name (pNode, pBody);
+                  Label_Build.pBody        = pBody;
+                  Label_Build.vPosition    = vWorld;
+                  Label_Build.bFade        = true;
+                  Label_Build.vOrigin      = { Trail_Build.mParent.d[12], Trail_Build.mParent.d[13], Trail_Build.mParent.d[14] };
+                  Label_Build.dRatio       = Trail_Build.dRatio;
+                  Label_Build.dSize_Parent = Trail_Build.dSize_Parent;
+                  aLabel.push_back (Label_Build);
+               }
+
                // The orbit's guides, gated by Config.bGuides_Orbit, for the orbits
                // of a star system's children only (a planet with a hundred moons
                // would bury itself in lines); only the nearest is drawn (see
@@ -2879,17 +3023,7 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
                   // spins about its own +Z. Its equinoxes fall where its equator
                   // crosses the orbit plane, along spin axis x orbit normal; an
                   // untilted body has none.
-                  NODE* pBody = nullptr;
-                  for (int i = 0; i < pNode->Node_Count ()  &&  !pBody; i++)
-                  {
-                     NODE* pChild      = pNode->Child (i);
-                     int   nType_Child = Node_CelestialType (pChild);
-                     if (nType_Child == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_STAR
-                     ||  nType_Child == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_PLANET
-                     ||  nType_Child == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_MOON
-                     ||  nType_Child == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_DEBRIS)
-                        pBody = pChild;
-                  }
+                  NODE* pBody = System_Body (pNode);
 
                   if (pBody)
                   {
@@ -2935,6 +3069,22 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
                Light_Build.bStar       = true;
                ColorFromKelvin (Pod.Properties.Celestial.fColor, Light_Build.rgbColor);
                aLight.push_back (Light_Build);
+
+               // A star's label, gated by Config.bLabels_Body, always shows.
+               if (bLabels_Body)
+               {
+                  LABEL_BUILD Label_Build;
+                  Label_Build.qwKey        = Node_Key (pNode, 0) | LABEL_KEY;
+                  Label_Build.pNode        = pNode;
+                  Label_Build.sName        = pNode->Name ();
+                  Label_Build.pBody        = pNode;
+                  Label_Build.vPosition    = vWorld;
+                  Label_Build.bFade        = false;
+                  Label_Build.vOrigin      = { 0.0, 0.0, 0.0 };
+                  Label_Build.dRatio       = 0.0;
+                  Label_Build.dSize_Parent = 0.0;
+                  aLabel.push_back (Label_Build);
+               }
             }
 
             // A ring is drawn from its own object: the band between its inner
@@ -3190,7 +3340,7 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
       {
          NODE* pChild = pNode->Child (i);
          if (pChild)
-            TraverseNode (pChild, wfChild, ttNow, dSpread, pEngine, aSphere, aTrail_Build, aGuide, aLight, aBox, aPanel, aModel, aRing, aBound, aFrame, dMaxReach, vEyeMetre, dAngularRatio, aExpand, aCollapse, bGuides_Body, bGuides_Orbit, mapExtent);
+            TraverseNode (pChild, wfChild, ttNow, dSpread, pEngine, aSphere, aTrail_Build, aGuide, aLight, aBox, aPanel, aModel, aRing, aBound, aFrame, aLabel, dMaxReach, vEyeMetre, dAngularRatio, aExpand, aCollapse, bGuides_Body, bGuides_Orbit, bLabels_Body, mapExtent);
       }
 
       // An attachment point spawns a child fabric; traverse it in this node's own
@@ -3198,7 +3348,7 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
       FABRIC* pAttached = pNode->Fabric_Attachment ();
 
       if (pAttached  &&  pAttached->Node_Root ())
-         TraverseNode (pAttached->Node_Root (), wfChild, ttNow, dSpread, pEngine, aSphere, aTrail_Build, aGuide, aLight, aBox, aPanel, aModel, aRing, aBound, aFrame, dMaxReach, vEyeMetre, dAngularRatio, aExpand, aCollapse, bGuides_Body, bGuides_Orbit, mapExtent);
+         TraverseNode (pAttached->Node_Root (), wfChild, ttNow, dSpread, pEngine, aSphere, aTrail_Build, aGuide, aLight, aBox, aPanel, aModel, aRing, aBound, aFrame, aLabel, dMaxReach, vEyeMetre, dAngularRatio, aExpand, aCollapse, bGuides_Body, bGuides_Orbit, bLabels_Body, mapExtent);
    }
 }
 
@@ -3519,6 +3669,281 @@ static std::string Region_Name (const UP& Up)
    return sName;
 }
 
+// The region holding a node: its nearest ancestor that is a region
+// (Node_IsRegion), by Region_Key, or null.
+static const NODE* Label_Region (NODE* pNode)
+{
+   const NODE* pRegion = nullptr;
+   NODE*       pWalk   = pNode->Parent ();
+
+   while (pWalk  &&  !pRegion)
+   {
+      if (Node_IsRegion (pWalk))
+         pRegion = Region_Key (pWalk);
+
+      pWalk = pWalk->Parent ();
+   }
+
+   return pRegion;
+}
+
+// Draws sName in white Inter Light into straight-alpha pixels LABEL_HEIGHT_PX
+// tall, cut to the name's own width plus a pixel each side; only the alpha
+// (coverage) is used. False when nothing was drawn (no UI, or a blank name).
+static bool Label_Raster (SNEEZE::ENGINE* pEngine, DEP::UI_PANEL& Ui_Panel, const std::string& sName, std::vector<uint8_t>& aPixel, DIM2& dim)
+{
+   bool        bResult = false;
+   std::string sText;
+
+   for (char c : sName)
+   {
+      if (c == '&')
+         sText += "&amp;";
+      else if (c == '<')
+         sText += "&lt;";
+      else if (c == '>')
+         sText += "&gt;";
+      else
+         sText += c;
+   }
+
+   Ui_Panel.Source ("<rml><head><style>body { display: block; width: 100%; height: 100%; margin: 0; padding: 0 2px; font-family: Inter; font-weight: 300; font-size: " + std::to_string (LABEL_FONT_PX) + "px; line-height: " + std::to_string (LABEL_HEIGHT_PX) + "px; color: #FFFFFF; white-space: nowrap; }</style></head><body>" + sText + "</body></rml>");
+
+   if (Ui_Panel.Render (pEngine, LABEL_RASTER_W, LABEL_HEIGHT_PX, 1.0f)  &&  Ui_Panel.Pixels ())
+   {
+      const uint8_t* pbPixel = Ui_Panel.Pixels ();
+      int            nW      = Ui_Panel.Width ();
+      int            nH      = Ui_Panel.Height ();
+      int            nLeft   = nW;
+      int            nRight  = -1;
+
+      for (int y = 0; y < nH; y++)
+      {
+         for (int x = 0; x < nW; x++)
+         {
+            if (pbPixel[(static_cast<size_t> (y) * nW + x) * 4 + 3] != 0)
+            {
+               nLeft  = std::min (nLeft, x);
+               nRight = std::max (nRight, x);
+            }
+         }
+      }
+
+      if (nRight >= nLeft)
+      {
+         nLeft  = std::max (nLeft - 1, 0);
+         nRight = std::min (nRight + 1, nW - 1);
+
+         dim.nW = nRight - nLeft + 1;
+         dim.nH = nH;
+         aPixel.resize (static_cast<size_t> (dim.nW) * dim.nH * 4);
+
+         for (int y = 0; y < nH; y++)
+            std::memcpy (&aPixel[static_cast<size_t> (y) * dim.nW * 4], &pbPixel[(static_cast<size_t> (y) * nW + nLeft) * 4], static_cast<size_t> (dim.nW) * 4);
+
+         bResult = true;
+      }
+   }
+
+   return bResult;
+}
+
+// Body labels (see LABEL_*), built at the flatten seam once the camera fixes
+// each body's drawn size. A label is a quad its name's own size in pixels,
+// edges on pixel boundaries, centred over a tick that rises from LABEL_GAP_PX
+// above the top of the body's drawn disk; both sit at the body's depth, so
+// nearer things hide them. A body without a sphere yet is labelled at its
+// system's position, as a point. None show inside an atmosphere, like the
+// trails. Names are drawn into pixels by a UI panel made only in a frame that
+// needs one; a label stays cached while it is gathered.
+//
+// From star systems up, only what the camera's own regions hold is labelled:
+// an object shows only when the nearest region holding it (a star system up
+// to the universe; see Region_Key) also holds the camera, and a region that
+// holds the camera is not labelled. So from inside one star system another
+// shows as one label, not its stars, and from inside a galaxy another galaxy
+// shows as one label, not what it holds. A region holds the camera when its
+// bound does (Frame_Inside); the universe always does.
+static void Labels_Build (const std::vector<LABEL_BUILD>& aLabel_Build, const std::vector<SPHERE_BUILD>& aSphereBuild, const std::vector<FRAME_BUILD>& aFrameBuild, VIEWPORT::COMPOSITOR_STATE& rState, SNEEZE::ENGINE* pEngine, const CAMERA_DATA& Camera, const RMAP::MAP::MAP_OBJECT::VEC3& vEye, const RMAP::MAP::MAP_OBJECT::VEC3& vSubmit, int nW, int nH, double dPixelPerRad, bool bAtmosphere, std::vector<PANEL_DATA>& aPanel_Data, std::vector<CURVE_DATA>& aCurve_Data)
+{
+   static std::atomic<uint32_t> s_nSerial { 0 };
+
+   std::unordered_map<const NODE*, const SPHERE_BUILD*> umpSphere;
+   for (const SPHERE_BUILD& Sphere_Build : aSphereBuild)
+   {
+      if (Sphere_Build.pAnchor)
+         umpSphere[Sphere_Build.pAnchor] = &Sphere_Build;
+   }
+
+   std::unordered_set<const NODE*> setRegion_Eye;
+   for (const FRAME_BUILD& Frame_Build : aFrameBuild)
+   {
+      if (Node_IsRegion (Frame_Build.pNode)  &&  (Frame_Build.nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_UNIVERSE  ||  Frame_Inside (Frame_Build, vEye)))
+         setRegion_Eye.insert (Region_Key (Frame_Build.pNode));
+   }
+
+   RMAP::MAP::MAP_OBJECT::VEC3 vForward = Vec3_Unit (Camera.vDirection, { 1.0, 0.0, 0.0 });
+   RMAP::MAP::MAP_OBJECT::VEC3 vUp      = Camera_ScreenUp (Camera.vDirection, Camera.vUp);
+   RMAP::MAP::MAP_OBJECT::VEC3 vRight   = Vec3_Cross (vForward, vUp);
+
+   std::unique_ptr<DEP::UI_PANEL> pUi_Panel;
+   int                            nRaster = 0;
+
+   for (const LABEL_BUILD& Label_Build : aLabel_Build)
+   {
+      VIEWPORT::COMPOSITOR_STATE::LABEL_CACHE& Label_Cache = rState.m_mapLabel[Label_Build.qwKey];
+      Label_Cache.nFrame = rState.m_nFrame;
+
+      // Shown whenever its trail is, so a faint trail rounds up a step.
+      double dFade = Label_Build.bFade ? Orbit_Fade (Label_Build.vOrigin, Label_Build.dRatio, Label_Build.dSize_Parent, vEye) : 1.0;
+      int    nFade = static_cast<int> (std::ceil (dFade * LABEL_FADE_STEPS - 1.0e-9));
+
+      const NODE* pRegion = Label_Region (Label_Build.pNode);
+      if ((pRegion  &&  setRegion_Eye.count (pRegion) == 0)  ||  (Node_IsRegion (Label_Build.pNode)  &&  setRegion_Eye.count (Region_Key (Label_Build.pNode)) > 0))
+         nFade = 0;
+
+      RMAP::MAP::MAP_OBJECT::VEC3 vPosition = Label_Build.vPosition;
+      double                      dRadius   = 0.0;
+      bool                        bEmissive = false;
+
+      auto itSphere = umpSphere.find (Label_Build.pBody);
+      if (itSphere != umpSphere.end ())
+      {
+         vPosition = itSphere->second->vPosition;
+         dRadius   = itSphere->second->dRadiusM;
+         bEmissive = itSphere->second->bEmissive;
+      }
+
+      RMAP::MAP::MAP_OBJECT::VEC3 vTo    = { vPosition.dX - vEye.dX, vPosition.dY - vEye.dY, vPosition.dZ - vEye.dZ };
+      double                      dDepth = Vec3_Dot (vTo, vForward);
+      double                      dUp    = Vec3_Dot (vTo, vUp);
+
+      if (bEmissive)
+         dRadius = std::max (dRadius, vTo.Length () * std::sin (0.5 * STAR_MIN_PX / dPixelPerRad));
+
+      // The disk's top on screen: the upper tangent to the body, taken in the
+      // plane through the eye that holds the screen's up.
+      double dPlane = std::sqrt (dUp * dUp + dDepth * dDepth);
+      double dAngle = (dPlane > dRadius) ? std::atan2 (dUp, dDepth) + std::asin (dRadius / dPlane) : TWO_PI;
+
+      bool bShow = !bAtmosphere  &&  nFade > 0  &&  dDepth > 0.0  &&  dAngle < LABEL_ANGLE_MAX;
+
+      double dTick_X     = 0.0;
+      double dTick_Base  = 0.0;
+      double dLabel_Base = 0.0;
+
+      if (bShow)
+      {
+         double dX = 0.5 * nW + dPixelPerRad * Vec3_Dot (vTo, vRight) / dDepth;
+         double dY = 0.5 * nH + dPixelPerRad * std::tan (dAngle);
+
+         dTick_X     = std::floor (dX) + 0.5;
+         dTick_Base  = dY + LABEL_GAP_PX;
+         dLabel_Base = std::round (dTick_Base + LABEL_TICK_PX);
+
+         bShow = dTick_X > -0.5 * LABEL_RASTER_W  &&  dTick_X < nW + 0.5 * LABEL_RASTER_W  &&  dLabel_Base > -LABEL_HEIGHT_PX  &&  dTick_Base < nH;
+      }
+
+      if (bShow  &&  Label_Cache.sName != Label_Build.sName  &&  nRaster < LABEL_RASTER_BUDGET)
+      {
+         nRaster++;
+
+         if (!pUi_Panel)
+            pUi_Panel.reset (new DEP::UI_PANEL ());
+
+         Label_Cache.aPixel.clear ();
+         Label_Cache.dim   = { 0, 0 };
+         Label_Raster (pEngine, *pUi_Panel, Label_Build.sName, Label_Cache.aPixel, Label_Cache.dim);
+         Label_Cache.sName = Label_Build.sName;
+         Label_Cache.nFade = -1;
+      }
+
+      if (bShow  &&  !Label_Cache.aPixel.empty ())
+      {
+         int   nGrey  = LABEL_GREY_DIM + (LABEL_GREY_FULL - LABEL_GREY_DIM) * (nFade - 1) / (LABEL_FADE_STEPS - 1);
+         float fSrgb  = nGrey / 255.0f;
+         float fLinear = (fSrgb <= 0.04045f) ? fSrgb / 12.92f : std::pow ((fSrgb + 0.055f) / 1.055f, 2.4f);
+
+         if (Label_Cache.nFade != nFade)
+         {
+            Label_Cache.aPixel_Fade.resize (Label_Cache.aPixel.size ());
+            for (size_t i = 0; i < Label_Cache.aPixel.size (); i += 4)
+            {
+               Label_Cache.aPixel_Fade[i + 0] = static_cast<uint8_t> (nGrey);
+               Label_Cache.aPixel_Fade[i + 1] = static_cast<uint8_t> (nGrey);
+               Label_Cache.aPixel_Fade[i + 2] = static_cast<uint8_t> (nGrey);
+               Label_Cache.aPixel_Fade[i + 3] = Label_Cache.aPixel[i + 3];
+            }
+            Label_Cache.nFade   = nFade;
+            Label_Cache.nSerial = ++s_nSerial;
+         }
+
+         // A screen pixel position at the body's depth, in metres.
+         double dMetre  = dDepth / dPixelPerRad;
+         auto   fnPoint = [&] (double dX, double dY)
+         {
+            double dRight = (dX - 0.5 * nW) * dMetre;
+            double dAbove = (dY - 0.5 * nH) * dMetre;
+
+            RMAP::MAP::MAP_OBJECT::VEC3 vPoint = { vEye.dX + vForward.dX * dDepth + vRight.dX * dRight + vUp.dX * dAbove,
+                                                   vEye.dY + vForward.dY * dDepth + vRight.dY * dRight + vUp.dY * dAbove,
+                                                   vEye.dZ + vForward.dZ * dDepth + vRight.dZ * dRight + vUp.dZ * dAbove, };
+            return Submit_Relative (vSubmit, vPoint);
+         };
+
+         double                      dLabel_Left = std::round (dTick_X - 0.5 * Label_Cache.dim.nW);
+         RMAP::MAP::MAP_OBJECT::VEC3 vAxisX      = vRight   * (Label_Cache.dim.nW * dMetre);
+         RMAP::MAP::MAP_OBJECT::VEC3 vAxisY      = vUp      * (Label_Cache.dim.nH * dMetre);
+         RMAP::MAP::MAP_OBJECT::VEC3 vAxisZ      = vForward * -1.0;
+         RMAP::MAP::MAP_OBJECT::VEC3 vAnchor     = fnPoint (dLabel_Left + 0.5 * Label_Cache.dim.nW, dLabel_Base + 0.5 * Label_Cache.dim.nH);
+
+         PANEL_DATA Panel_Data;
+         Panel_Data.mWorld.f[0]  = static_cast<float> (vAxisX.dX);
+         Panel_Data.mWorld.f[1]  = static_cast<float> (vAxisX.dY);
+         Panel_Data.mWorld.f[2]  = static_cast<float> (vAxisX.dZ);
+         Panel_Data.mWorld.f[3]  = 0.0f;
+         Panel_Data.mWorld.f[4]  = static_cast<float> (vAxisY.dX);
+         Panel_Data.mWorld.f[5]  = static_cast<float> (vAxisY.dY);
+         Panel_Data.mWorld.f[6]  = static_cast<float> (vAxisY.dZ);
+         Panel_Data.mWorld.f[7]  = 0.0f;
+         Panel_Data.mWorld.f[8]  = static_cast<float> (vAxisZ.dX);
+         Panel_Data.mWorld.f[9]  = static_cast<float> (vAxisZ.dY);
+         Panel_Data.mWorld.f[10] = static_cast<float> (vAxisZ.dZ);
+         Panel_Data.mWorld.f[11] = 0.0f;
+         Panel_Data.mWorld.f[12] = static_cast<float> (vAnchor.dX);
+         Panel_Data.mWorld.f[13] = static_cast<float> (vAnchor.dY);
+         Panel_Data.mWorld.f[14] = static_cast<float> (vAnchor.dZ);
+         Panel_Data.mWorld.f[15] = 1.0f;
+         Panel_Data.pbPixels     = Label_Cache.aPixel_Fade.data ();
+         Panel_Data.dim          = Label_Cache.dim;
+         Panel_Data.nSerial      = Label_Cache.nSerial;
+         Panel_Data.qwObjectIx   = Label_Build.qwKey;
+         Panel_Data.bFilter      = PANEL_PROPERTIES::kLINEAR;
+         aPanel_Data.push_back (Panel_Data);
+
+         CURVE_DATA Curve_Data;
+         Curve_Data.qwKey    = Label_Build.qwKey;
+         Curve_Data.rgbColor = { fLinear, fLinear, fLinear };
+
+         CURVE_POINT Curve_Point;
+         Curve_Point.fRadius   = static_cast<float> (0.5 * LABEL_WIDTH_PX * dMetre);
+         Curve_Point.vPosition = fnPoint (dTick_X, dTick_Base);
+         Curve_Data.aPoints.push_back (Curve_Point);
+         Curve_Point.vPosition = fnPoint (dTick_X, dLabel_Base);
+         Curve_Data.aPoints.push_back (Curve_Point);
+         aCurve_Data.push_back (std::move (Curve_Data));
+      }
+   }
+
+   for (auto it = rState.m_mapLabel.begin (); it != rState.m_mapLabel.end ();)
+   {
+      if (it->second.nFrame != rState.m_nFrame)
+         it = rState.m_mapLabel.erase (it);
+      else
+         ++it;
+   }
+}
+
 // The up frame in WORLD axes (see VIEW::m_adFrame): the source's rotation
 // (the walk's frame is the world's).
 static void Up_Frame (const UP& Up, double adFrame[9])
@@ -3784,6 +4209,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       std::vector<RING_BUILD>   aRingBuild;
       std::vector<BOUND_BUILD>  aBoundBuild;
       std::vector<FRAME_BUILD>  aFrameBuild;
+      std::vector<LABEL_BUILD>  aLabel_Build;
 
       // Proximity-driven lazy loading: nodes whose children should stream in, or
       // out, this frame (collected read-only during traversal, drained after it).
@@ -3793,9 +4219,10 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       SNEEZE::ENGINE* pEngine = pViewport->Engine ();
 
       // Config was already read once at the top of this frame (above the movement
-      // diagnostic); thread its guide flags into the traversal.
+      // diagnostic); thread its guide and label flags into the traversal.
       bool bGuides_Body  = Config.bGuides_Body;
       bool bGuides_Orbit = Config.bGuides_Orbit;
+      bool bLabels_Body  = Config.bLabels_Body;
 
       // A standalone preview asks (once, after loading a model) that the camera
       // be re-framed to fit. Everything is 1:1 in metres, so frame the model at
@@ -3864,7 +4291,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       if (pSomRoot)
       {
          WORLD_FRAME rootFrame;
-         TraverseNode (pSomRoot, rootFrame, ttNow, dSpread, pEngine, aSphereBuild, aTrail_Build, aGuide_Build, aLightBuild, aBoxBuild, aPanelBuild, aModelBuild, aRingBuild, aBoundBuild, aFrameBuild, dMaxReach, vEyeMetre, PROXIMITY_LOAD_ANGULAR_RATIO, aExpand, aCollapse, bGuides_Body, bGuides_Orbit, rState.m_mapExtent);
+         TraverseNode (pSomRoot, rootFrame, ttNow, dSpread, pEngine, aSphereBuild, aTrail_Build, aGuide_Build, aLightBuild, aBoxBuild, aPanelBuild, aModelBuild, aRingBuild, aBoundBuild, aFrameBuild, aLabel_Build, dMaxReach, vEyeMetre, PROXIMITY_LOAD_ANGULAR_RATIO, aExpand, aCollapse, bGuides_Body, bGuides_Orbit, bLabels_Body, rState.m_mapExtent);
       }
 
       // The eye rides with its root to where that node stands this frame (the
@@ -4518,6 +4945,10 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
          Panel_Data.bFilter = pb.bFilter;
          aPanel_Data.push_back (Panel_Data);
       }
+
+      // Body labels join the submitted panels and curves, but not aPanelBuild,
+      // so a ray never stops on one.
+      Labels_Build (aLabel_Build, aSphereBuild, aFrameBuild, rState, pEngine, Camera, vEye, vSubmit, nW, nH, dPixelPerRad, bAtmosphere, aPanel_Data, aCurve_Data);
 
       if (bRay)
       {

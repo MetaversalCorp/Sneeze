@@ -327,7 +327,7 @@ Refs below are copied from `deps/dependencies.json` (the authoritative source â€
 | Dependency | Ref | Purpose |
 |------------|-----|---------|
 | ANARI-SDK | next_release (branch) | Rendering abstraction API |
-| Halogen | v1.1.28 (tag, Metaversal) | ANARI device on Filament |
+| Halogen | v1.1.29 (tag, Metaversal) | ANARI device on Filament |
 | Filament | v1.71.0.mv.7 (tag, Metaversal fork) | PBR rendering engine |
 | Vox | main (branch, Metaversal) | GPU compute dispatch (Vulkan/DX12/Metal) |
 | SPIRV-Headers | vulkan-sdk-1.4.341.0 (tag) | SPIR-V spec headers (dep of SPIRV-Tools) |
@@ -930,9 +930,9 @@ under "Remaining work".
   Write) on those paths instead. Byte-verify edited files with
   `node <agent-tools>\port\verify.mjs <file>` (ASCII, UTF-8 no BOM, CRLF).
 - A change to the universe/solarsystem fabrics is also made to the live database
-  through `E:\Dev\msf_convert\patch_db.sql`, which collects every data patch in one
-  re-runnable transaction (Dean runs it), and to `build_universe.mjs` so a rebuild
-  reproduces it.
+  through `E:\Dev\msf_convert\patch_db.sql`, which holds only the patches Dean has
+  not yet applied, in one re-runnable transaction (he runs it; applied patches are
+  dropped), and to `build_universe.mjs` so a rebuild reproduces it.
 
 ### Standing goal (Dean, verbatim)
 
@@ -1175,16 +1175,18 @@ object's methods, not the compositor.
   32 nodes. The Solar System node (C-94) is an attachment point (`bSubtype` 255,
   `Resource.sReference` `solarsystem.msf.json`, resolved beside the universe file), so
   the universe spawns the solarsystem fabric in its place. C-94 carries the Solar
-  System's galactic orientation (`build_universe.mjs` `ROTATION` table, row 94 in
-  `patch_db.sql`): R = diag (-1, -1, 1) * A_G (ICRS -> galactic) * Rx (23.4392911 deg),
+  System's galactic orientation (`build_universe.mjs` `ROTATION` table, and the
+  database): R = diag (-1, -1, 1) * A_G (ICRS -> galactic) * Rx (23.4392911 deg),
   quaternion `[0.334192173425583, 0.373820806487731, -0.576905732705747,
   0.644789400835027]`; the Milky Way frame has +Z at the north galactic pole and the
   galactic centre along -X from the Sun. The ecliptic is tilted 60.19 deg to the disk.
-  Alpha Centauri sits in its true place (`POSITION` table, rows 548 and 560 in
-  `patch_db.sql`; Kervella et al. 2017): the AB barycentre at l 315.74 deg,
-  b -0.69 deg, 4.365 ly from the Sun, Proxima 12,949 AU from it. Star subsystems
+  Alpha Centauri sits in its true place (`POSITION` table, and the database;
+  Kervella et al. 2017): the AB barycentre at l 315.74 deg, b -0.69 deg, 4.365 ly
+  from the Sun, Proxima 12,949 AU from it. Star subsystems (type 9, `bSubtype` 1)
   take no counterweight, so the system origin is offset so the A/B mass centre
-  lands on the barycentre. The three star surfaces spin (`SPIN`: Rigil Kentaurus
+  lands on the barycentre. The system's bound is a sphere of 2.2e15 m (`BOUND`
+  table, row 548 in `patch_db.sql`), so it holds Proxima; the database's held only
+  A and B (about 122 AU). The three star surfaces spin (`SPIN`: Rigil Kentaurus
   28.3 d, Toliman 36.7 d, Proxima 84.9 d, phase unknown). Fiction masses match
   their gravity, M = g R^2 / G from fGravity and the surface radius, and each
   system is the sum of its members (`MASS`: Patcotu, Karona, Simetra, Go, Kira,
@@ -1216,7 +1218,7 @@ object's methods, not the compositor.
   `Primary.Ambient` (still authored, 0.01, in both).
 - Patcotu Surface (universe only) has the texture
   `https://cdn.rp1.com/res/texture/celestial/patcotu.jpg` (fabric, `build_universe.mjs`
-  `RESOURCE` table, and `patch_db.sql` for the DB).
+  `RESOURCE` table, and the database).
 - Camera pose written into both by me (Dean: "Your guess is a million times better than
   mine"): about 1.5 AU from the Sun, 26.6 deg above the ecliptic, looking at the Sun, no
   roll. Rotation `[-0.162459848116, 0.162459848116, 0.688190960236, 0.688190960236]`
@@ -1235,7 +1237,7 @@ object's methods, not the compositor.
 - The three comet systems (Halley, Encke, Hale-Bopp: C-2001/2004/2007) carried no
   `fColor`, so their orbit trails drew black (the production artemis fabric gave
   them `0x888888`). They take their bodies' colour, `0x88CCFF` (`build_universe.mjs`
-  `COLOR`, `patch_db.sql`). The trail between Mars and Jupiter is Ceres's.
+  `COLOR`, and the database). The trail between Mars and Jupiter is Ceres's.
 - `fColor` is written as `"0xRRGGBB"` strings; `RmcObject.cpp` accepts an int,
   `"0xRRGGBB"` or `"#RRGGBB"` identically. A star body carries its temperature as
   `Properties.fTemperature` in kelvin (Sol 5900), packed into `fColor`'s bits;
@@ -1556,21 +1558,23 @@ Inspector diagnostics page:
 
 The anchor file log (`anchor_diag.log`) was deleted from Gezundheit on 2026-12-06.
 
-### Commit state (2026-12-08)
+### Commit state (2026-12-09)
 
-- **Pushed (2026-12-07):** Halogen `v1.1.28` (`9abac49` on `master`; both
-  manifests pin it) and Map `phase2-celestial` `7d7a4e1`. Both checkouts of Map
-  and of Halogen sit on those commits.
+- **Pushed:** Map `phase2-celestial` `7d7a4e1` (2026-12-07) and Halogen
+  `v1.1.29` (`7dc19c1` on `master`, 2026-12-09; both manifests pin it). Both
+  checkouts of Map and of Halogen sit on those commits.
 - **Committed and pushed 2026-12-08:** the build-break fix (`<mutex>`), the
   resource manager, per-store single-flight and which way is up, in Sneeze,
   Gezundheit (on top of Dave's XYZRP commits), Rubidium and Artemis (on top of
   Dave's commits); later the same day, the developer guides in all four.
-- **Committed 2026-12-09, not pushed:** guides 1 px wide, and the body's
-  barycenter line light orange, in Sneeze and Gezundheit.
-- Debug Map and Debug Halogen were built before `7d7a4e1` and `v1.1.28`; only
+- **Committed and pushed 2026-12-09:** guides 1 px wide and the body's
+  barycenter line light orange (Sneeze, Gezundheit); body labels (all four).
+- Debug Map and Debug Halogen were built before `7d7a4e1` and `v1.1.29`; only
   Release has been rebuilt since. A `-Sync` will not see them (the checkouts
   were moved by hand and already match the pins), so rebuild those two deps in
   Debug explicitly (`-Only <dep> -Rebuild -Config Debug`) before a Debug run.
+- **Dean to do (not in any repo):** upload `universe.msf.json` (Alpha Centauri
+  System's 2.2e15 m bound) to `cdn.rp1.com/test/`, and run `patch_db.sql`.
 - The dependency checkouts that show local edits (ANARI-SDK, filament, RmlUi,
   socketio) carry only the patches their `deps/*.cmake` recipes apply on every
   build; that is by design.
@@ -1795,6 +1799,23 @@ and normal through the focus, and the equinox and solstice lines (spin axis x
 orbit normal), fading with the trail. Full description in `Control.md`
 "Guides".
 
+### Body labels (2026-12-09, both engines + both apps)
+
+A third Developer-menu item, "Show Body Labels", saved as
+`developer.labels.body` and passed as `ENGINE::CONFIG::bLabels_Body`. Each
+body's name in Inter Light 13 px over a short tick above its drawn disk, the
+same size on screen at any distance; a system's label fades with its trail as
+a colour (grey `#111111` to `#AAAAAA`), stars and regions don't fade. Only
+what the camera's own regions hold is labelled (another star system or galaxy
+is one label); a region is subtype 0 or 255, so star subsystems (type 9,
+`bSubtype` 1) are never labelled, though they still say which way is up. The
+name is drawn by RmlUi's software renderer at 1:1 into straight-alpha pixels,
+and the quad sits on whole screen pixels at the body's depth. Crisp text
+needed Halogen v1.1.29: Filament's `fade` blending expects premultiplied
+colour and premultiplies only lit shading, so the unlit blend material now
+does `color.rgb *= color.a` itself. Full description in `Control.md`
+"Labels".
+
 ### Real-world checks (2026-12-08, Dean, done)
 
 Read off the orbit guides in Artemis against USNO and NASA times:
@@ -1815,7 +1836,7 @@ Read off the orbit guides in Artemis against USNO and NASA times:
  eclipse (15:59:38 UTC), five weeks from the fit, which should land within
  minutes.
 
-### Remaining work (2026-12-08)
+### Remaining work (2026-12-09)
 
 Commits, pushes and the Debug Map/Halogen rebuilds are handled at commit time and are
 not listed.

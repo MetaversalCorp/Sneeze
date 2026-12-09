@@ -554,6 +554,47 @@ camera's move would change them by `GUIDE_ERROR_PX = 0.5` on screen
 (`Guide_Near`: the eye's distance to the nearest line or ring), and otherwise
 re-emitted from the cache, placed relative to the camera.
 
+**Labels.** With `ENGINE::CONFIG::bLabels_Body`, each body shows its name in
+Inter Light (`LABEL_FONT_PX = 13`) over a 1 px tick (`LABEL_TICK_PX = 12`
+long) that starts `LABEL_GAP_PX = 3` above the top of its drawn disk, the same
+size on screen at any distance. Traversal records a `LABEL_BUILD` for every
+orbiting system that gathers a trail (its body's name, or while the body is
+not streamed in, the system's name without " System"), for every star, and
+for every region from a star system up to a supercluster (by its name; an
+attached fabric's root is labelled by its attachment point). A region is
+subtype 0 (or 255, an attachment point); any other subtype is a sub-object,
+such as a star subsystem, and is neither labelled nor a region that holds
+anything for labels (it still says which way is up). A system's label shows
+exactly when its trail's fade (`Orbit_Fade`) is above 0, at that strength in
+`LABEL_FADE_STEPS = 8` steps, rounded up so a faint trail still shows its
+label. The fade is a colour, not a transparency: text and tick are grey, from
+`LABEL_GREY_DIM` (`#111111`, the first step) to `LABEL_GREY_FULL` (`#AAAAAA`,
+full strength), and the text's alpha is only the glyphs' coverage. Stars and
+regions are not faded. From star systems up, only what the camera's own
+regions hold is labelled: a label shows only when the nearest region holding
+its node (`Label_Region`, by `Region_Key`) also holds the camera, and a region
+that holds the camera is not labelled. A region holds the camera when its
+bound does (`Frame_Inside`; the regions are gathered with the up frames as
+`FRAME_BUILD`), and the universe always does. So from inside the Solar System
+Alpha Centauri is one label, not its three stars, and another galaxy is one
+label, not what it holds. Labels never drop as a body grows, and none show
+inside an atmosphere, like the trails.
+`Labels_Build` places each at the flatten seam: at its body's drawn sphere
+(the star minimum included), or without one at its system's position as a
+point; the disk's top is the upper tangent to the sphere in the plane through
+the eye holding the screen's up. The label is a panel quad (`PANEL_DATA`,
+linear filter, straight alpha; Halogen's unlit blend premultiplies it) its
+name's own size in pixels with its edges on pixel boundaries, and the tick a
+curve, both at the body's depth, so nearer things hide them. Both keys are the
+label's `Node_Key` with `LABEL_KEY` (bit 63) set, apart from every node key
+and object index; labels are not in `aPanelBuild`, so the pointer ray never
+hits one. The label cache (`COMPOSITOR_STATE::m_mapLabel`) keeps each name as
+drawn into pixels by a `UI_PANEL` made only in a frame that needs one
+(`Label_Raster`: a `LABEL_RASTER_W` x `LABEL_HEIGHT_PX` document, cut to the
+name's width) and the faded copy submitted, rewritten under a new serial when
+the fade step changes. At most `LABEL_RASTER_BUDGET = 8` names are drawn a
+frame; a label leaves the cache in the first frame that does not gather it.
+
 **Resources.** The compositor never opens a file. Each frame it asks the
 engine's `RESOURCE_MANAGER` (`src/sneeze/resource/Resource.md`) for the
 resources of the nodes big enough to draw, under one `RESOURCE_HOLD` per node
