@@ -596,8 +596,11 @@ collider (e.g. DFW's multi-km "Sector Floor Collider") from dominating
 The test is Cesium's base screen-space error: geometric error, scaled into
 world metres, times `dPixelPerRad`, divided by the eye's distance to the
 tile's bounding volume. Above `TILESET_SSE_MAX` (16) the tile refines. A finer level that is already loaded stays until the error falls under half of that (`TILESET_SSE_HYSTERESIS`), and it stays on screen until the coarser model is loaded again, so the threshold does not blank and reload every frame. A tile that is no longer drawn drops its hold that frame; the model itself is freed after `RESOURCE_RETAIN_SEC`, or sooner if unused memory passes the cap.
-`REPLACE` draws the children once they can be drawn, and this tile's content
-until then. That content file is opened only while a child cannot be drawn. `ADD` draws this tile as well. A tile with children and no content
+`REPLACE` draws the children once every one of them can be drawn, and only
+this tile's content until then, never the parent together with part of its
+children. A tile that cannot be drawn leaves no draws behind for the ancestor
+drawn in its place. That content file is opened only while a child cannot be
+drawn. `ADD` draws this tile as well. A tile with children and no content
 refines even when the error is already small, so an empty ancestor does not
 hide the GLBs under it. A content URL that is itself a tileset is walked the
 same way. Each selected URL is asked through `m_mapHold_Tile` (the node and

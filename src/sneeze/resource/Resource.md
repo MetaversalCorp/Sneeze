@@ -80,8 +80,9 @@ tile's local Z-up frame. A `region` is WGS84 and is stored as an ECEF sphere
 (`bAbsolute`), which the tile transform does not move. `asset.gltfUpAxis`
 `"Z"` is recorded so the compositor can cancel the glTF loader's Y-up
 conversion; the default, and 3D Tiles 1.1, is Y-up content in a Z-up tileset.
-`b3dm` is unwrapped (`Tileset_B3dm`) to the GLB it contains, and `RTC_CENTER`
-is applied in that GLB's Y-up frame. `i3dm`, `pnts`, `cmpt`, and implicit
+`b3dm` is unwrapped (`Tileset_B3dm`) to the GLB it contains. `RTC_CENTER` is
+in the tile's Z-up space, applied after the GLB's Y-up conversion, so it
+becomes the loader's placement translation unchanged. `i3dm`, `pnts`, `cmpt`, and implicit
 tiling are not walked.
 
 Which of those URLs to draw is decided each frame by the compositor

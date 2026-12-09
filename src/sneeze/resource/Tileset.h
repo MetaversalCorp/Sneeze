@@ -128,10 +128,12 @@ namespace SNEEZE
    void Tileset_Select (const TILESET& Tileset, const MAT4& mNode, const double adEye[3], double dPixelPerRad, FN_TILESET_CONTENT fnContent, FN_TILESET_RELEASE fnRelease, FN_TILESET_HELD fnHeld, void* pUser, std::vector<TILESET_DRAW>& aDraw, double* pdReach);
 
    // Splits a b3dm payload (3D Tiles batched model: header, feature table,
-   // batch table, then a GLB). pGlb points into pData. adRtc is RTC_CENTER in
-   // glTF Y-up, or zeroes. Returns false unless the magic is b3dm and the
-   // header fits.
-   bool Tileset_B3dm (const uint8_t* pData, size_t nLen, const uint8_t*& pGlb, size_t& nGlb, double adRtc[3]);
+   // batch table, then a GLB). pGlb points into pData. mPlacement is the
+   // translation by RTC_CENTER (identity without one). RTC_CENTER is in the
+   // tile's Z-up space, applied after the glTF's Y-up to Z-up conversion, so
+   // it is passed to the glTF loader as the placement unchanged. Returns
+   // false unless the magic is b3dm and the header fits.
+   bool Tileset_B3dm (const uint8_t* pData, size_t nLen, const uint8_t*& pGlb, size_t& nGlb, MAT4& mPlacement);
 }
 
 #endif // SNEEZE_TILESET_H

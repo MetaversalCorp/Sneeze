@@ -913,19 +913,10 @@ private:
       {
          const uint8_t* pGlb = nullptr;
          size_t         nGlb = 0;
-         double         adRtc[3] = { 0.0, 0.0, 0.0, };
+         MAT4           mPlacement;
 
-         if (Tileset_B3dm (aData.data (), aData.size (), pGlb, nGlb, adRtc)  &&  pGlb != nullptr  &&  nGlb > 0)
-         {
-            MAT4 mPlacement = Mat4_Identity ();
-
-            // RTC_CENTER is glTF Y-up. The loader applies Y-up to Z-up after
-            // the placement, so the centre is converted the same way first.
-            mPlacement.d[12] = adRtc[0];
-            mPlacement.d[13] = -adRtc[2];
-            mPlacement.d[14] = adRtc[1];
+         if (Tileset_B3dm (aData.data (), aData.size (), pGlb, nGlb, mPlacement)  &&  pGlb != nullptr  &&  nGlb > 0)
             pResource = Build_Gltf (m_pEngine, pGlb, nGlb, mPlacement, sUrl);
-         }
          else
             m_pEngine->Log (IENGINE::kLOGLEVEL_Error, "TILESET", "b3dm payload is truncated (" + std::to_string (aData.size ()) + " bytes) " + sUrl);
       }

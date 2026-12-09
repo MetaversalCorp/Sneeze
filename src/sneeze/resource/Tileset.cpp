@@ -445,9 +445,12 @@ namespace
       return bReady;
    }
 
+   // A tile that cannot be drawn leaves nothing in aDraw, so the ancestor
+   // that draws in its place is never on screen together with part of it.
    static bool Visit (SELECT& Sel, const TILESET& Tileset, int nTile, const MAT4& mParent, int nDepth)
    {
-      bool bResult = true;
+      bool   bResult = true;
+      size_t nMark   = Sel.paDraw->size ();
 
       if (nDepth > 64  ||  nTile < 0  ||  nTile >= static_cast<int> (Tileset.aTile.size ()))
          bResult = true;
@@ -518,15 +521,22 @@ namespace
                   bChildren = false;
             }
 
+            // REPLACE: the children are drawn only when all of them can be,
+            // otherwise this tile is drawn alone.
             if (bChildren)
             {
                Release_Unused (Sel, Tile);
                bResult = true;
             }
-            else if (!Tile.aContent.empty ())
-               bResult = Draw (Sel, Tileset, nTile, mLocal, nDepth);
             else
-               bResult = false;
+            {
+               Sel.paDraw->erase (Sel.paDraw->begin () + static_cast<std::ptrdiff_t> (nMark), Sel.paDraw->end ());
+
+               if (!Tile.aContent.empty ())
+                  bResult = Draw (Sel, Tileset, nTile, mLocal, nDepth);
+               else
+                  bResult = false;
+            }
          }
          else if (Tile.aContent.empty ())
             bResult = Tile.aChild.empty ();
@@ -541,6 +551,8 @@ namespace
             {
                bool bChildren = true;
 
+               Sel.paDraw->erase (Sel.paDraw->begin () + static_cast<std::ptrdiff_t> (nMark), Sel.paDraw->end ());
+
                for (int nChild : Tile.aChild)
                {
                   if (!Visit (Sel, Tileset, nChild, mLocal, nDepth + 1))
@@ -551,6 +563,9 @@ namespace
             }
          }
       }
+
+      if (!bResult)
+         Sel.paDraw->erase (Sel.paDraw->begin () + static_cast<std::ptrdiff_t> (nMark), Sel.paDraw->end ());
 
       return bResult;
    }
@@ -649,13 +664,13 @@ void SNEEZE::Tileset_Select (const TILESET& Tileset, const MAT4& mNode, const do
    }
 }
 
-bool SNEEZE::Tileset_B3dm (const uint8_t* pData, size_t nLen, const uint8_t*& pGlb, size_t& nGlb, double adRtc[3])
+bool SNEEZE::Tileset_B3dm (const uint8_t* pData, size_t nLen, const uint8_t*& pGlb, size_t& nGlb, MAT4& mPlacement)
 {
-   bool bOk = false;
+   bool   bOk = false;
+   double adRtc[3] = { 0.0, 0.0, 0.0, };
 
    pGlb = nullptr;
    nGlb = 0;
-   adRtc[0] = adRtc[1] = adRtc[2] = 0.0;
 
    if (pData != nullptr  &&  nLen >= 28  &&  pData[0] == 'b'  &&  pData[1] == '3'  &&  pData[2] == 'd'  &&  pData[3] == 'm')
    {
@@ -704,6 +719,11 @@ bool SNEEZE::Tileset_B3dm (const uint8_t* pData, size_t nLen, const uint8_t*& pG
          }
       }
    }
+
+   mPlacement = TILE ().mTransform;
+   mPlacement.d[12] = adRtc[0];
+   mPlacement.d[13] = adRtc[1];
+   mPlacement.d[14] = adRtc[2];
 
    return bOk;
 }

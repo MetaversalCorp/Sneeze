@@ -290,6 +290,50 @@ static void Test_Select ()
    Check (Has_Draw (aDraw, sRoot)  &&  !Has_Draw (aDraw, sChild), "pending child keeps the parent");
 }
 
+static void Test_Replace_Partial ()
+{
+   SNEEZE::TILESET Tileset;
+   std::string     sError;
+   READY           Ready;
+   std::vector<SNEEZE::TILESET_DRAW> aDraw;
+   const char*     szJson =
+      "{"
+      "\"asset\":{\"version\":\"1.1\"},"
+      "\"root\":{"
+      "\"boundingVolume\":{\"sphere\":[0,0,0,0]},"
+      "\"geometricError\":10,"
+      "\"refine\":\"REPLACE\","
+      "\"content\":{\"uri\":\"root.glb\"},"
+      "\"children\":["
+      "{\"boundingVolume\":{\"sphere\":[0,0,0,0]},\"geometricError\":0,\"content\":{\"uri\":\"a.glb\"}},"
+      "{\"boundingVolume\":{\"sphere\":[0,0,0,0]},\"geometricError\":0,\"content\":{\"uri\":\"b.glb\"}}"
+      "]"
+      "},"
+      "\"geometricError\":100"
+      "}";
+   double adNear[3] = { 0.0, 0.0, 5.0, };
+   const std::string sRoot = "https://cdn.example/tiles/root.glb";
+   const std::string sA    = "https://cdn.example/tiles/a.glb";
+   const std::string sB    = "https://cdn.example/tiles/b.glb";
+
+   std::printf ("\n--- Replace with part of the children ready ---\n");
+   Check (Load (szJson, "https://cdn.example/tiles/tileset.json", Tileset, sError) == SNEEZE::kTILESET_PARSE_OK, "two-child tileset parses");
+
+   Ready.aModel.push_back (sRoot);
+   Ready.aModel.push_back (sA);
+   Select (Tileset, adNear, Ready, aDraw);
+   Check (Has_Draw (aDraw, sRoot)  &&  !Has_Draw (aDraw, sA)  &&  !Has_Draw (aDraw, sB), "a parent with one child still loading is drawn alone");
+
+   Ready.aModel.push_back (sB);
+   Select (Tileset, adNear, Ready, aDraw);
+   Check (!Has_Draw (aDraw, sRoot)  &&  Has_Draw (aDraw, sA)  &&  Has_Draw (aDraw, sB), "once every child is ready they replace the parent");
+
+   Ready.aModel.clear ();
+   Ready.aModel.push_back (sA);
+   Select (Tileset, adNear, Ready, aDraw);
+   Check (aDraw.empty (), "with the parent not loaded either, no part of the tile is drawn");
+}
+
 static void Test_Add_And_Nested ()
 {
    SNEEZE::TILESET Tileset;
@@ -348,7 +392,7 @@ static void Test_B3dm ()
    const char*          szGlb  = "glTFtest";
    const uint8_t*       pGlb   = nullptr;
    size_t               nGlb   = 0;
-   double               adRtc[3] = { 0.0, 0.0, 0.0, };
+   MAT4                 mPlacement;
    auto                 fnU32 = [] (std::vector<uint8_t>& aByte, uint32_t nValue)
    {
       aByte.push_back (static_cast<uint8_t> (nValue));
@@ -375,9 +419,17 @@ static void Test_B3dm ()
    aData[10] = static_cast<uint8_t> (aData.size () >> 16);
    aData[11] = static_cast<uint8_t> (aData.size () >> 24);
 
-   Check (SNEEZE::Tileset_B3dm (aData.data (), aData.size (), pGlb, nGlb, adRtc), "b3dm header unwraps");
+   Check (SNEEZE::Tileset_B3dm (aData.data (), aData.size (), pGlb, nGlb, mPlacement), "b3dm header unwraps");
    Check (nGlb == std::strlen (szGlb)  &&  pGlb != nullptr  &&  std::memcmp (pGlb, szGlb, nGlb) == 0, "b3dm payload is the GLB");
-   Check (Near (adRtc[0], 1.0, 1.0e-6)  &&  Near (adRtc[1], 2.0, 1.0e-6)  &&  Near (adRtc[2], 3.0, 1.0e-6), "RTC_CENTER JSON array");
+
+   // RTC_CENTER is already Z-up tile space: it is the placement unchanged,
+   // never rotated as if it were glTF Y-up.
+   bool bRotation = true;
+   const MAT4 mIdent = Ident ();
+   for (int i = 0; i < 12; i++)
+      bRotation = bRotation  &&  Near (mPlacement.d[i], mIdent.d[i], 1.0e-12);
+   Check (Near (mPlacement.d[12], 1.0, 1.0e-6)  &&  Near (mPlacement.d[13], 2.0, 1.0e-6)  &&  Near (mPlacement.d[14], 3.0, 1.0e-6), "RTC_CENTER JSON array is a Z-up translation");
+   Check (bRotation  &&  Near (mPlacement.d[15], 1.0, 1.0e-12), "RTC_CENTER placement has no rotation");
 
    aData.clear ();
    szJson = "{\"RTC_CENTER\":{\"byteOffset\":0}}";
@@ -394,11 +446,11 @@ static void Test_B3dm ()
    fnU32 (aData, 0);
    aData.insert (aData.end (), szJson, szJson + std::strlen (szJson));
    aData.insert (aData.end (), reinterpret_cast<uint8_t*> (afRtc), reinterpret_cast<uint8_t*> (afRtc) + sizeof (afRtc));
-   Check (SNEEZE::Tileset_B3dm (aData.data (), aData.size (), pGlb, nGlb, adRtc), "b3dm binary feature table unwraps");
-   Check (Near (adRtc[0], 4.0, 1.0e-5)  &&  Near (adRtc[1], 5.0, 1.0e-5)  &&  Near (adRtc[2], 6.0, 1.0e-5), "RTC_CENTER byteOffset");
+   Check (SNEEZE::Tileset_B3dm (aData.data (), aData.size (), pGlb, nGlb, mPlacement), "b3dm binary feature table unwraps");
+   Check (Near (mPlacement.d[12], 4.0, 1.0e-5)  &&  Near (mPlacement.d[13], 5.0, 1.0e-5)  &&  Near (mPlacement.d[14], 6.0, 1.0e-5), "RTC_CENTER byteOffset is a Z-up translation");
 
    const uint8_t aGlb[4] = { 'g', 'l', 'T', 'F' };
-   Check (!SNEEZE::Tileset_B3dm (aGlb, 4, pGlb, nGlb, adRtc), "a GLB is not a b3dm");
+   Check (!SNEEZE::Tileset_B3dm (aGlb, 4, pGlb, nGlb, mPlacement), "a GLB is not a b3dm");
 }
 
 int RunTilesetTests (int /*nArgc*/, char** /*aArgv*/)
@@ -410,6 +462,7 @@ int RunTilesetTests (int /*nArgc*/, char** /*aArgv*/)
    Test_Parse ();
    Test_Volume ();
    Test_Select ();
+   Test_Replace_Partial ();
    Test_Add_And_Nested ();
    Test_B3dm ();
 
