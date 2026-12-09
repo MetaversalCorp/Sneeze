@@ -160,6 +160,7 @@ namespace SNEEZE
       {
          bool                          bGuides_Body;   // True = Draw body guides (axes, equator, meridians, barycenter line) around bodies, False = Hides them
          bool                          bGuides_Orbit;  // True = Draw orbit guides (major and minor axes, focus +Y, normal) for a star system's children, False = Hides them
+         bool                          bLines;         // Host developer flag. The engine stores it; drawing does not branch on it yet
          bool                          bMovement;      // True = Show Movement in Logs, False = Doesn't Write them
          USER_DEFAULT                  Default;
       };

@@ -120,23 +120,26 @@ namespace
 
       if (!primA.aPosition.empty ()  &&  !primB.aPosition.empty ()
        &&  primA.nMaterial == primB.nMaterial
+       &&  primA.eTopology == primB.eTopology
        &&  primA.aNormal.empty () == primB.aNormal.empty ()
        &&  primA.aTexCoord.empty () == primB.aTexCoord.empty ()
        &&  primA.aTexCoord1.empty () == primB.aTexCoord1.empty ()
        &&  primA.aTangent.empty () == primB.aTangent.empty ()
+       &&  primA.aColor.empty () == primB.aColor.empty ()
        &&  primA.aJoint.empty () == primB.aJoint.empty ()
        &&  primA.aWeight.empty () == primB.aWeight.empty ()
        &&  (primA.aPosition.size () % 3) == 0
        &&  (primB.aPosition.size () % 3) == 0)
       {
+         const uint32_t nStride = (primA.eTopology == DEP::GLTF_PRIMITIVE::kLINES) ? 2u : 3u;
          bool bIndexOk = true;
-         if (!primA.aIndex.empty ()  &&  (primA.aIndex.size () % 3) != 0)
+         if (!primA.aIndex.empty ()  &&  (primA.aIndex.size () % nStride) != 0)
             bIndexOk = false;
-         if (!primB.aIndex.empty ()  &&  (primB.aIndex.size () % 3) != 0)
+         if (!primB.aIndex.empty ()  &&  (primB.aIndex.size () % nStride) != 0)
             bIndexOk = false;
-         if (primA.aIndex.empty ()  &&  ((primA.aPosition.size () / 3) % 3) != 0)
+         if (primA.aIndex.empty ()  &&  ((primA.aPosition.size () / 3) % nStride) != 0)
             bIndexOk = false;
-         if (primB.aIndex.empty ()  &&  ((primB.aPosition.size () / 3) % 3) != 0)
+         if (primB.aIndex.empty ()  &&  ((primB.aPosition.size () / 3) % nStride) != 0)
             bIndexOk = false;
          bResult = bIndexOk;
       }
@@ -181,6 +184,7 @@ namespace
          }
 
          out.nMaterial = aPrim[aGroup[0]].nMaterial;
+         out.eTopology = aPrim[aGroup[0]].eTopology;
 
          for (size_t nG : aGroup)
          {
@@ -196,6 +200,8 @@ namespace
                out.aTexCoord1.insert (out.aTexCoord1.end (), prim.aTexCoord1.begin (), prim.aTexCoord1.end ());
             if (!prim.aTangent.empty ())
                out.aTangent.insert (out.aTangent.end (), prim.aTangent.begin (), prim.aTangent.end ());
+            if (!prim.aColor.empty ())
+               out.aColor.insert (out.aColor.end (), prim.aColor.begin (), prim.aColor.end ());
             if (!prim.aJoint.empty ())
                out.aJoint.insert (out.aJoint.end (), prim.aJoint.begin (), prim.aJoint.end ());
             if (!prim.aWeight.empty ())
@@ -856,6 +862,7 @@ namespace
          MESH_DATA data;
          data.uCount_Vertex = static_cast<uint32_t> (prim.aPosition.size () / 3);
          data.pfPosition    = prim.aPosition.data ();
+         data.eTopology     = prim.eTopology;
          data.nNode         = nNode;
          data.bBound        = prim.bBound;
          data.aBoundMin[0]  = prim.aBoundMin[0];
@@ -868,7 +875,9 @@ namespace
          if (!prim.aNormal.empty ())
             data.pfNormal = prim.aNormal.data ();
 
-         const bool bSkinned = nSkin >= 0
+         const bool bLine = prim.eTopology == DEP::GLTF_PRIMITIVE::kLINES;
+         const bool bSkinned = !bLine
+            &&  nSkin >= 0
             &&  nSkin < static_cast<int> (out.aBonePalette.size ())
             &&  !out.aBonePalette[static_cast<size_t> (nSkin)].empty ()
             &&  !prim.aJoint.empty ()
@@ -893,6 +902,8 @@ namespace
             data.pfTexCoord1 = prim.aTexCoord1.data ();
          if (!prim.aTangent.empty ())
             data.pfTangent = prim.aTangent.data ();
+         if (prim.aColor.size () == static_cast<size_t> (data.uCount_Vertex) * 4)
+            data.pfColor = prim.aColor.data ();
          if (!prim.aIndex.empty ())
          {
             data.puIndex      = prim.aIndex.data ();
@@ -962,6 +973,11 @@ namespace
                data.rgbaBaseColor.fA *= (1.0f - mat.dTransmission);
             }
          }
+
+         // A 1px line has no surface to light. The material color and alpha
+         // still apply; the Halogen line geometry multiplies in COLOR_0.
+         if (data.eTopology == DEP::GLTF_PRIMITIVE::kLINES)
+            data.bUnlit = true;
 
          out.aMesh.push_back (data);
       }

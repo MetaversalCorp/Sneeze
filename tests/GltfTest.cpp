@@ -1967,6 +1967,177 @@ static void TestRigidAnimationPose ()
 
 // ---------------------------------------------------------------------------
 
+static void Bin_Append (std::vector<uint8_t>& aBin, const void* pData, size_t nLen)
+{
+   const uint8_t* pByte = static_cast<const uint8_t*> (pData);
+   aBin.insert (aBin.end (), pByte, pByte + nLen);
+}
+
+static void Bin_Float (std::vector<uint8_t>& aBin, float fValue)
+{
+   Bin_Append (aBin, &fValue, sizeof (fValue));
+}
+
+static void Bin_U32 (std::vector<uint8_t>& aBin, uint32_t nValue)
+{
+   Bin_Append (aBin, &nValue, sizeof (nValue));
+}
+
+static std::vector<uint8_t> Glb_Pack (const std::string& sJson, const std::vector<uint8_t>& aBin)
+{
+   std::string sJsonPad = sJson;
+   while ((sJsonPad.size () % 4) != 0)
+      sJsonPad.push_back (' ');
+
+   std::vector<uint8_t> aBinPad = aBin;
+   while ((aBinPad.size () % 4) != 0)
+      aBinPad.push_back (0);
+
+   const uint32_t nJson = static_cast<uint32_t> (sJsonPad.size ());
+   const uint32_t nBin  = static_cast<uint32_t> (aBinPad.size ());
+   const uint32_t nTotal = 12u + 8u + nJson + 8u + nBin;
+   std::vector<uint8_t> aOut;
+   aOut.reserve (nTotal);
+
+   auto PushU32 = [&aOut] (uint32_t nValue)
+   {
+      aOut.push_back (static_cast<uint8_t> (nValue));
+      aOut.push_back (static_cast<uint8_t> (nValue >> 8));
+      aOut.push_back (static_cast<uint8_t> (nValue >> 16));
+      aOut.push_back (static_cast<uint8_t> (nValue >> 24));
+   };
+
+   aOut.push_back ('g');
+   aOut.push_back ('l');
+   aOut.push_back ('T');
+   aOut.push_back ('F');
+   PushU32 (2);
+   PushU32 (nTotal);
+   PushU32 (nJson);
+   PushU32 (0x4E4F534A);
+   aOut.insert (aOut.end (), sJsonPad.begin (), sJsonPad.end ());
+   PushU32 (nBin);
+   PushU32 (0x004E4942);
+   aOut.insert (aOut.end (), aBinPad.begin (), aBinPad.end ());
+   return aOut;
+}
+
+static bool Index_Is (const std::vector<uint32_t>& aIndex, const std::vector<uint32_t>& aExpect)
+{
+   bool bSame = aIndex.size () == aExpect.size ();
+   for (size_t nI = 0; bSame  &&  nI < aIndex.size (); nI++)
+      bSame = aIndex[nI] == aExpect[nI];
+   return bSame;
+}
+
+// Test 29: glTF LINES, LINE_STRIP and LINE_LOOP become a 1px line list
+static void TestLinePrimitives ()
+{
+   std::printf ("\n[Test 29] glTF line primitives\n");
+
+   std::vector<uint8_t> aBin;
+   const float aLinePos[] = { 0.0f, 0.0f, 0.0f,  1.0f, 0.0f, 0.0f,  0.0f, 1.0f, 0.0f,  0.0f, 0.0f, 1.0f };
+   const float aLineColor[] = { 1.0f, 0.0f, 0.0f, 1.0f,  0.0f, 1.0f, 0.0f, 1.0f,  0.0f, 0.0f, 1.0f, 0.5f,  1.0f, 1.0f, 1.0f, 1.0f };
+   const float aStripPos[] = { 2.0f, 0.0f, 0.0f,  3.0f, 0.0f, 0.0f,  3.0f, 1.0f, 0.0f };
+   const float aLoopPos[] = { 4.0f, 0.0f, 0.0f,  5.0f, 0.0f, 0.0f,  5.0f, 1.0f, 0.0f };
+   for (float fValue : aLinePos)
+      Bin_Float (aBin, fValue);
+   for (float fValue : aLineColor)
+      Bin_Float (aBin, fValue);
+   for (float fValue : aStripPos)
+      Bin_Float (aBin, fValue);
+   for (float fValue : aLoopPos)
+      Bin_Float (aBin, fValue);
+   Bin_U32 (aBin, 0);
+   Bin_U32 (aBin, 1);
+   Bin_U32 (aBin, 2);
+
+   const char* szJson =
+      "{"
+      "\"asset\":{\"version\":\"2.0\"},"
+      "\"scene\":0,"
+      "\"scenes\":[{\"nodes\":[0]}],"
+      "\"nodes\":[{\"mesh\":0}],"
+      "\"materials\":["
+      "{\"pbrMetallicRoughness\":{\"baseColorFactor\":[0.25,0.5,0.75,0.5]},\"alphaMode\":\"BLEND\"},"
+      "{},"
+      "{}"
+      "],"
+      "\"meshes\":[{\"primitives\":["
+      "{\"attributes\":{\"POSITION\":0,\"COLOR_0\":1},\"material\":0,\"mode\":1},"
+      "{\"attributes\":{\"POSITION\":2},\"material\":1,\"mode\":3},"
+      "{\"attributes\":{\"POSITION\":3},\"indices\":4,\"material\":2,\"mode\":2}"
+      "]}],"
+      "\"accessors\":["
+      "{\"bufferView\":0,\"componentType\":5126,\"count\":4,\"type\":\"VEC3\"},"
+      "{\"bufferView\":1,\"componentType\":5126,\"count\":4,\"type\":\"VEC4\"},"
+      "{\"bufferView\":2,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},"
+      "{\"bufferView\":3,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},"
+      "{\"bufferView\":4,\"componentType\":5125,\"count\":3,\"type\":\"SCALAR\"}"
+      "],"
+      "\"bufferViews\":["
+      "{\"buffer\":0,\"byteOffset\":0,\"byteLength\":48},"
+      "{\"buffer\":0,\"byteOffset\":48,\"byteLength\":64},"
+      "{\"buffer\":0,\"byteOffset\":112,\"byteLength\":36},"
+      "{\"buffer\":0,\"byteOffset\":148,\"byteLength\":36},"
+      "{\"buffer\":0,\"byteOffset\":184,\"byteLength\":12}"
+      "],"
+      "\"buffers\":[{\"byteLength\":196}]"
+      "}";
+
+   std::vector<uint8_t> aGlb = Glb_Pack (szJson, aBin);
+   SNEEZE::DEP::GLTF_MODEL model;
+   std::string sError;
+   bool bOk = SNEEZE::DEP::GLTF::Load (aGlb.data (), aGlb.size (), model, sError);
+   Check (bOk, "Line GLB parsed");
+   if (!bOk)
+   {
+      std::printf ("    error: %s\n", sError.c_str ());
+      return;
+   }
+
+   Check (model.aMesh.size () == 1  &&  model.aMesh[0].aPrimitive.size () == 3, "Three line primitives loaded");
+   if (model.aMesh.size () == 1  &&  model.aMesh[0].aPrimitive.size () == 3)
+   {
+      const SNEEZE::DEP::GLTF_PRIMITIVE& rList  = model.aMesh[0].aPrimitive[0];
+      const SNEEZE::DEP::GLTF_PRIMITIVE& rStrip = model.aMesh[0].aPrimitive[1];
+      const SNEEZE::DEP::GLTF_PRIMITIVE& rLoop  = model.aMesh[0].aPrimitive[2];
+
+      Check (rList.eTopology == SNEEZE::DEP::GLTF_PRIMITIVE::kLINES
+          && rStrip.eTopology == SNEEZE::DEP::GLTF_PRIMITIVE::kLINES
+          && rLoop.eTopology == SNEEZE::DEP::GLTF_PRIMITIVE::kLINES, "All three modes are a line list");
+      Check (Index_Is (rList.aIndex, { 0, 1, 2, 3 }), "LINES keeps its pairs");
+      Check (Index_Is (rStrip.aIndex, { 0, 1, 1, 2 }), "LINE_STRIP expands to pairs");
+      Check (Index_Is (rLoop.aIndex, { 0, 1, 1, 2, 2, 0 }), "LINE_LOOP closes back to the first vertex");
+      Check (rList.aColor.size () == 16
+          && rList.aColor[0] == 1.0f
+          && rList.aColor[2] == 0.0f
+          && rList.aColor[11] == 0.5f, "COLOR_0 is rgba");
+      Check (rStrip.aColor.empty ()  &&  rLoop.aColor.empty (), "Primitives without COLOR_0 stay uncolored");
+      Check (!model.aMaterial.empty ()
+          && model.aMaterial[0].eAlpha == SNEEZE::DEP::GLTF_MATERIAL::kBLEND
+          && model.aMaterial[0].baseColor[0] == 0.25f
+          && model.aMaterial[0].baseColor[3] == 0.5f, "Line material keeps base color and BLEND");
+   }
+
+   SNEEZE::GLTF_RENDER_MODEL render;
+   MAT4 matIdentity = Mat4_Identity ();
+   bool bBuilt = SNEEZE::Gltf_Render_Model_Build (std::move (model), matIdentity, render);
+   Check (bBuilt  &&  render.aMesh.size () == 3, "Build emits one draw per line primitive");
+   if (bBuilt  &&  render.aMesh.size () == 3)
+   {
+      Check (render.aMesh[0].eTopology == SNEEZE::DEP::GLTF_PRIMITIVE::kLINES
+          && render.aMesh[0].bUnlit
+          && render.aMesh[0].eAlpha == SNEEZE::DEP::GLTF_MATERIAL::kBLEND
+          && render.aMesh[0].rgbaBaseColor.fR == 0.25f
+          && render.aMesh[0].rgbaBaseColor.fA == 0.5f
+          && render.aMesh[0].pfColor != nullptr
+          && render.aMesh[0].uCount_Index == 4, "First draw is an unlit blended colored line list");
+      Check (render.aMesh[1].bUnlit  &&  render.aMesh[1].uCount_Index == 4, "Strip draw is unlit");
+      Check (render.aMesh[2].bUnlit  &&  render.aMesh[2].uCount_Index == 6, "Loop draw is unlit");
+   }
+}
+
 int RunGltfTests (int /*nArgc*/, char** /*aArgv*/)
 {
    std::printf ("=== glTF Loader Test Suite ===\n");
@@ -1997,6 +2168,7 @@ int RunGltfTests (int /*nArgc*/, char** /*aArgv*/)
    TestVrmaRetarget ();
    TestTransmissionSkip ();
    TestRigidAnimationPose ();
+   TestLinePrimitives ();
 
    std::printf ("\n=== Results: %d passed, %d failed ===\n", nPassed, nFailed);
 

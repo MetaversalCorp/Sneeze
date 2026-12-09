@@ -421,9 +421,129 @@ namespace
    }
 
    template <typename ADAPTER>
+   void Indices_Read (const fastgltf::Asset& asset, const fastgltf::Primitive& prim, GLTF_PRIMITIVE& out, const ADAPTER& adapter)
+   {
+      if (prim.indicesAccessor.has_value ())
+      {
+         const fastgltf::Accessor& accessor = asset.accessors[*prim.indicesAccessor];
+         out.aIndex.resize (accessor.count);
+         size_t nWrite = 0;
+         fastgltf::iterateAccessor<std::uint32_t> (asset, accessor,
+            [&] (std::uint32_t nIndex)
+            {
+               if (nWrite < out.aIndex.size ())
+                  out.aIndex[nWrite++] = nIndex;
+            }, adapter);
+      }
+   }
+
+   // COLOR_0 becomes rgba. Vec3 gets alpha 1. fastgltf de-normalizes integer
+   // components, so a normalized byte color arrives as 0..1.
+   template <typename ADAPTER>
+   void Color_Read (const fastgltf::Asset& asset, const fastgltf::Primitive& prim, GLTF_PRIMITIVE& out, const ADAPTER& adapter)
+   {
+      auto itColor = prim.findAttribute ("COLOR_0");
+      const size_t nVertex = out.aPosition.size () / 3;
+
+      if (itColor != prim.attributes.cend ()  &&  nVertex > 0)
+      {
+         const fastgltf::Accessor& accessor = asset.accessors[itColor->accessorIndex];
+
+         if (accessor.count == nVertex  &&  accessor.type == fastgltf::AccessorType::Vec4)
+            Stream_Read<fastgltf::math::fvec4> (asset, accessor, out.aColor, 4, adapter);
+         else if (accessor.count == nVertex  &&  accessor.type == fastgltf::AccessorType::Vec3)
+         {
+            std::vector<float> aRgb;
+            Stream_Read<fastgltf::math::fvec3> (asset, accessor, aRgb, 3, adapter);
+            if (aRgb.size () == nVertex * 3)
+            {
+               out.aColor.resize (nVertex * 4);
+               for (size_t nI = 0; nI < nVertex; nI++)
+               {
+                  out.aColor[nI * 4 + 0] = aRgb[nI * 3 + 0];
+                  out.aColor[nI * 4 + 1] = aRgb[nI * 3 + 1];
+                  out.aColor[nI * 4 + 2] = aRgb[nI * 3 + 2];
+                  out.aColor[nI * 4 + 3] = 1.0f;
+               }
+            }
+         }
+
+         if (out.aColor.size () != nVertex * 4)
+            out.aColor.clear ();
+      }
+   }
+
+   // LINES stays a pair list. LINE_STRIP and LINE_LOOP become the same list;
+   // a loop adds the segment from the last vertex back to the first.
+   void Line_Pairs (GLTF_PRIMITIVE& out, bool bStrip, bool bLoop)
+   {
+      const uint32_t nVertex = static_cast<uint32_t> (out.aPosition.size () / 3);
+      std::vector<uint32_t> aSrc = std::move (out.aIndex);
+      bool bOk = nVertex >= 2;
+
+      if (bOk  &&  aSrc.empty ())
+      {
+         aSrc.resize (nVertex);
+         for (uint32_t nI = 0; nI < nVertex; nI++)
+            aSrc[nI] = nI;
+      }
+
+      out.aIndex.clear ();
+
+      if (bOk  &&  !bStrip)
+      {
+         if ((aSrc.size () & 1u) != 0)
+            aSrc.pop_back ();
+         bOk = aSrc.size () >= 2;
+         if (bOk)
+            out.aIndex = std::move (aSrc);
+      }
+      else if (bOk)
+      {
+         bOk = aSrc.size () >= 2;
+         if (bOk)
+         {
+            out.aIndex.reserve ((aSrc.size () - 1) * 2 + (bLoop ? 2u : 0u));
+            for (size_t nI = 0; nI + 1 < aSrc.size (); nI++)
+            {
+               out.aIndex.push_back (aSrc[nI]);
+               out.aIndex.push_back (aSrc[nI + 1]);
+            }
+            if (bLoop)
+            {
+               out.aIndex.push_back (aSrc.back ());
+               out.aIndex.push_back (aSrc.front ());
+            }
+         }
+      }
+
+      if (bOk)
+      {
+         for (uint32_t nIndex : out.aIndex)
+         {
+            if (nIndex >= nVertex)
+               bOk = false;
+         }
+      }
+
+      if (bOk)
+         out.eTopology = GLTF_PRIMITIVE::kLINES;
+      else
+      {
+         out.aPosition.clear ();
+         out.aIndex.clear ();
+         out.aColor.clear ();
+         out.aTexCoord.clear ();
+      }
+   }
+
+   template <typename ADAPTER>
    bool Primitive_Map (const fastgltf::Asset& asset, const fastgltf::Primitive& prim, GLTF_PRIMITIVE& out, const ADAPTER& adapter, std::string& sError)
    {
       bool bResult = true;
+      const bool bLineList  = prim.type == fastgltf::PrimitiveType::Lines;
+      const bool bLineStrip = prim.type == fastgltf::PrimitiveType::LineStrip;
+      const bool bLineLoop  = prim.type == fastgltf::PrimitiveType::LineLoop;
 
       if (prim.type == fastgltf::PrimitiveType::Triangles)
       {
@@ -451,18 +571,7 @@ namespace
             if (itTangent != prim.attributes.cend ())
                Stream_Read<fastgltf::math::fvec4> (asset, asset.accessors[itTangent->accessorIndex], out.aTangent, 4, adapter);
 
-            if (prim.indicesAccessor.has_value ())
-            {
-               const fastgltf::Accessor& accessor = asset.accessors[*prim.indicesAccessor];
-               out.aIndex.resize (accessor.count);
-               size_t nWrite = 0;
-               fastgltf::iterateAccessor<std::uint32_t> (asset, accessor,
-                  [&] (std::uint32_t nIndex)
-                  {
-                     if (nWrite < out.aIndex.size ())
-                        out.aIndex[nWrite++] = nIndex;
-                  }, adapter);
-            }
+            Indices_Read (asset, prim, out, adapter);
          }
 
          if (bResult)
@@ -481,6 +590,29 @@ namespace
             if (out.aTangent.size () != nVertex * 4)
                out.aTangent.clear ();
 
+            out.nMaterial = prim.materialIndex.has_value () ? static_cast<int> (*prim.materialIndex) : -1;
+            Bound_FromPosition (out);
+         }
+      }
+      else if ((bLineList  ||  bLineStrip  ||  bLineLoop)  &&  !prim.dracoCompression)
+      {
+         auto itPosition = prim.findAttribute ("POSITION");
+         if (itPosition != prim.attributes.cend ())
+            Stream_Read<fastgltf::math::fvec3> (asset, asset.accessors[itPosition->accessorIndex], out.aPosition, 3, adapter);
+
+         Indices_Read (asset, prim, out, adapter);
+         Color_Read (asset, prim, out, adapter);
+
+         auto itTexCoord = prim.findAttribute ("TEXCOORD_0");
+         if (itTexCoord != prim.attributes.cend ())
+            Stream_Read<fastgltf::math::fvec2> (asset, asset.accessors[itTexCoord->accessorIndex], out.aTexCoord, 2, adapter);
+         if (out.aTexCoord.size () != (out.aPosition.size () / 3) * 2)
+            out.aTexCoord.clear ();
+
+         Line_Pairs (out, bLineStrip  ||  bLineLoop, bLineLoop);
+
+         if (!out.aPosition.empty ())
+         {
             out.nMaterial = prim.materialIndex.has_value () ? static_cast<int> (*prim.materialIndex) : -1;
             Bound_FromPosition (out);
          }

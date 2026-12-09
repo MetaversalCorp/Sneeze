@@ -1,0 +1,46 @@
+{
+   "Container": "dodeca",
+   "Services": {},
+   "Modules": [
+      {
+         "sUrl": "map.wasm"
+      }
+   ],
+   "Primary": {
+      "Ambient": {
+         "fBrightness": 0.08,
+         "fColor": "0xFFFFFF"
+      },
+      "Directional": {
+         "fBrightness": 0.35,
+         "fColor": "0xFFF4E0",
+         "Rotation": [0, 0, 0, 1]
+      },
+      "Camera": {
+         "Position": [-14, 0, 3],
+         "Rotation": [0, 0, 0, 1]
+      }
+   },
+   "Data": {
+      "Camera": {
+         "Position": [-14, 0, 3],
+         "Rotation": [0, 0, 0, 1]
+      },
+      "Scene": {
+         "Head": { "Self": "R-1" },
+         "Name": "Dodecahedra",
+         "aChildren": [
+            {
+               "Head": { "Self": "P-?" },
+               "Name": "Dodecahedra",
+               "Resource": { "sReference": "dodeca.glb" },
+               "Transform": {
+                  "Position": [0, 0, 0],
+                  "Rotation": [0, 0, 0, 1],
+                  "Scale": [1, 1, 1]
+               }
+            }
+         ]
+      }
+   }
+}

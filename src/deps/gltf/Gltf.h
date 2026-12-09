@@ -27,24 +27,37 @@ namespace SNEEZE
 
    namespace DEP
    {
-      // A single drawable surface within a mesh. Only triangle primitives are
-      // loaded. Vertex streams are flat and renderer-ready: positions/normals
-      // are x,y,z triples, texcoords are u,v pairs, indices are 32-bit.
-      // aBoundMin/Max is the position AABB (model space) when bBound is true.
-      // Normals and texcoords may be empty when the source primitive omits them.
-      // aJoint / aWeight are JOINTS_0 / WEIGHTS_0 (4 influences per vertex) when
-      // the primitive is skinned; both empty means a rigid mesh.
+      // A single drawable surface within a mesh. Triangles and the three glTF
+      // line modes are loaded. LINE_STRIP and LINE_LOOP are stored as a line
+      // list (index pairs): Filament has no line loop, and a 1px line has no
+      // join, so the closed edge is just one more segment. Points, triangle
+      // strips, triangle fans, and Draco-compressed lines are not loaded.
+      // Vertex streams are flat and renderer-ready: positions/normals are
+      // x,y,z triples, texcoords are u,v pairs, COLOR_0 is rgba, indices are
+      // 32-bit. aBoundMin/Max is the position AABB (model space) when bBound
+      // is true. Normals, texcoords, and color may be empty when the source
+      // primitive omits them. aJoint / aWeight are JOINTS_0 / WEIGHTS_0
+      // (4 influences per vertex) when the primitive is skinned; both empty
+      // means a rigid mesh. Lines are not skinned.
       struct GLTF_PRIMITIVE
       {
+         enum eTOPOLOGY
+         {
+            kTRIANGLES = 0,
+            kLINES     = 1,
+         };
+
          std::vector<float>    aPosition;
          std::vector<float>    aNormal;
          std::vector<float>    aTexCoord;
          std::vector<float>    aTexCoord1;      // TEXCOORD_1, or empty
          std::vector<float>    aTangent;        // xyzw TANGENT, or empty
+         std::vector<float>    aColor;          // COLOR_0 rgba, or empty
          std::vector<uint32_t> aIndex;
          std::vector<uint16_t> aJoint;            // 4 indices per vertex, or empty
          std::vector<float>    aWeight;           // 4 weights per vertex, or empty
-         int                   nMaterial = -1;   // index into GLTF_MODEL::aMaterial, -1 = none
+         int                   nMaterial  = -1;  // index into GLTF_MODEL::aMaterial, -1 = none
+         eTOPOLOGY             eTopology  = kTRIANGLES;
          float                 aBoundMin[3] = { 0.0f, 0.0f, 0.0f };
          float                 aBoundMax[3] = { 0.0f, 0.0f, 0.0f };
          bool                  bBound       = false;

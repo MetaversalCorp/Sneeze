@@ -236,11 +236,13 @@ struct RENDERER::ANARI::SCENE_STATE
       const float*    pfTexCoord    = nullptr;
       const float*    pfTexCoord1   = nullptr;
       const float*    pfTangent     = nullptr;
+      const float*    pfColor       = nullptr;
       const uint16_t* puJoint       = nullptr;
       const float*    pfWeight      = nullptr;
       const uint32_t* puIndex       = nullptr;
       uint32_t        uCount_Vertex = 0;
       uint32_t        uCount_Index  = 0;
+      DEP::GLTF_PRIMITIVE::eTOPOLOGY eTopology = DEP::GLTF_PRIMITIVE::kTRIANGLES;
 
       bool operator== (const MESH_GEOMETRY_KEY& other) const
       {
@@ -249,11 +251,13 @@ struct RENDERER::ANARI::SCENE_STATE
              && pfTexCoord    == other.pfTexCoord
              && pfTexCoord1   == other.pfTexCoord1
              && pfTangent     == other.pfTangent
+             && pfColor       == other.pfColor
              && puJoint       == other.puJoint
              && pfWeight      == other.pfWeight
              && puIndex       == other.puIndex
              && uCount_Vertex == other.uCount_Vertex
-             && uCount_Index  == other.uCount_Index;
+             && uCount_Index  == other.uCount_Index
+             && eTopology     == other.eTopology;
       }
    };
 
@@ -266,11 +270,13 @@ struct RENDERER::ANARI::SCENE_STATE
          n ^= reinterpret_cast<size_t> (Key.pfTexCoord)  + 0x9e3779b9u + (n << 6) + (n >> 2);
          n ^= reinterpret_cast<size_t> (Key.pfTexCoord1) + 0x9e3779b9u + (n << 6) + (n >> 2);
          n ^= reinterpret_cast<size_t> (Key.pfTangent)   + 0x9e3779b9u + (n << 6) + (n >> 2);
+         n ^= reinterpret_cast<size_t> (Key.pfColor)     + 0x9e3779b9u + (n << 6) + (n >> 2);
          n ^= reinterpret_cast<size_t> (Key.puJoint)     + 0x9e3779b9u + (n << 6) + (n >> 2);
          n ^= reinterpret_cast<size_t> (Key.pfWeight)   + 0x9e3779b9u + (n << 6) + (n >> 2);
          n ^= reinterpret_cast<size_t> (Key.puIndex)    + 0x9e3779b9u + (n << 6) + (n >> 2);
          n ^= static_cast<size_t> (Key.uCount_Vertex)    + 0x9e3779b9u + (n << 6) + (n >> 2);
          n ^= static_cast<size_t> (Key.uCount_Index)     + 0x9e3779b9u + (n << 6) + (n >> 2);
+         n ^= static_cast<size_t> (Key.eTopology)        + 0x9e3779b9u + (n << 6) + (n >> 2);
          return n;
       }
    };
@@ -439,6 +445,7 @@ struct RENDERER::ANARI::SCENE_STATE
       ANARIArray1D  pUvArray       = nullptr;
       ANARIArray1D  pUv1Array      = nullptr;
       ANARIArray1D  pTangentArray  = nullptr;
+      ANARIArray1D  pColorArray    = nullptr;
       ANARIArray1D  pJointArray    = nullptr;
       ANARIArray1D  pWeightArray   = nullptr;
       ANARIArray1D  pIndexArray    = nullptr;
@@ -994,6 +1001,7 @@ namespace
          case ANARI_FLOAT32_VEC3: nBytes = 3 * sizeof (float);     break;
          case ANARI_FLOAT32_VEC4: nBytes = 4 * sizeof (float);     break;
          case ANARI_FLOAT32_MAT4: nBytes = 16 * sizeof (float);    break;
+         case ANARI_UINT32_VEC2:  nBytes = 2 * sizeof (uint32_t);  break;
          case ANARI_UINT32_VEC3:  nBytes = 3 * sizeof (uint32_t);  break;
          case ANARI_UINT32_VEC4:  nBytes = 4 * sizeof (uint32_t);  break;
          case ANARI_UFIXED8_VEC4: nBytes = 4 * sizeof (uint8_t);   break;
@@ -1237,11 +1245,13 @@ namespace
       Key.pfTexCoord    = Mesh_Data.pfTexCoord;
       Key.pfTexCoord1   = Mesh_Data.pfTexCoord1;
       Key.pfTangent     = Mesh_Data.pfTangent;
+      Key.pfColor       = Mesh_Data.pfColor;
       Key.puJoint       = Mesh_Data.puJoint;
       Key.pfWeight      = Mesh_Data.pfWeight;
       Key.puIndex       = Mesh_Data.puIndex;
       Key.uCount_Vertex = Mesh_Data.uCount_Vertex;
       Key.uCount_Index  = Mesh_Data.uCount_Index;
+      Key.eTopology     = Mesh_Data.eTopology;
       return Key;
    }
 
@@ -1372,13 +1382,20 @@ namespace
       else
       {
          uint64_t nCount_Vertex = Mesh_Data.uCount_Vertex;
+         const bool bLine = Mesh_Data.eTopology == DEP::GLTF_PRIMITIVE::kLINES;
          SCENE_STATE::MESH_GEOMETRY_GPU Gpu;
 
          Gpu.pPositionArray = NewArray1D_Copy (pDevice, Mesh_Data.pfPosition, ANARI_FLOAT32_VEC3, nCount_Vertex);
-         Gpu.pGeometry      = anariNewGeometry (pDevice, "triangle");
+         Gpu.pGeometry      = anariNewGeometry (pDevice, bLine ? "line" : "triangle");
          anariSetParameter (pDevice, Gpu.pGeometry, "vertex.position", ANARI_ARRAY1D, &Gpu.pPositionArray);
 
-         if (Mesh_Data.pfNormal)
+         if (bLine  &&  Mesh_Data.pfColor)
+         {
+            Gpu.pColorArray = NewArray1D_Copy (pDevice, Mesh_Data.pfColor, ANARI_FLOAT32_VEC4, nCount_Vertex);
+            anariSetParameter (pDevice, Gpu.pGeometry, "vertex.color", ANARI_ARRAY1D, &Gpu.pColorArray);
+         }
+
+         if (!bLine  &&  Mesh_Data.pfNormal)
          {
             Gpu.pNormalArray = NewArray1D_Copy (pDevice, Mesh_Data.pfNormal, ANARI_FLOAT32_VEC3, nCount_Vertex);
             anariSetParameter (pDevice, Gpu.pGeometry, "vertex.normal", ANARI_ARRAY1D, &Gpu.pNormalArray);
@@ -1402,7 +1419,7 @@ namespace
             anariSetParameter (pDevice, Gpu.pGeometry, "vertex.tangent", ANARI_ARRAY1D, &Gpu.pTangentArray);
          }
 
-         if (Mesh_Data.puJoint  &&  Mesh_Data.pfWeight)
+         if (!bLine  &&  Mesh_Data.puJoint  &&  Mesh_Data.pfWeight)
          {
             std::vector<uint32_t> aJoint32 (static_cast<size_t> (nCount_Vertex) * 4);
             for (size_t nI = 0; nI < aJoint32.size (); nI++)
@@ -1416,9 +1433,12 @@ namespace
             }
          }
 
-         if (Mesh_Data.puIndex  &&  Mesh_Data.uCount_Index >= 3)
+         if (Mesh_Data.puIndex  &&  Mesh_Data.uCount_Index >= (bLine ? 2u : 3u))
          {
-            Gpu.pIndexArray = NewArray1D_Copy (pDevice, Mesh_Data.puIndex, ANARI_UINT32_VEC3, Mesh_Data.uCount_Index / 3);
+            if (bLine)
+               Gpu.pIndexArray = NewArray1D_Copy (pDevice, Mesh_Data.puIndex, ANARI_UINT32_VEC2, Mesh_Data.uCount_Index / 2);
+            else
+               Gpu.pIndexArray = NewArray1D_Copy (pDevice, Mesh_Data.puIndex, ANARI_UINT32_VEC3, Mesh_Data.uCount_Index / 3);
             anariSetParameter (pDevice, Gpu.pGeometry, "primitive.index", ANARI_ARRAY1D, &Gpu.pIndexArray);
          }
 
@@ -1436,6 +1456,7 @@ namespace
             Retire (S, Gpu.pIndexArray);
             Retire (S, Gpu.pUv1Array);
             Retire (S, Gpu.pTangentArray);
+            Retire (S, Gpu.pColorArray);
             Retire (S, Gpu.pUvArray);
             Retire (S, Gpu.pWeightArray);
             Retire (S, Gpu.pJointArray);
@@ -1459,6 +1480,7 @@ namespace
             Retire (S, it->second.pIndexArray);
             Retire (S, it->second.pUv1Array);
             Retire (S, it->second.pTangentArray);
+            Retire (S, it->second.pColorArray);
             Retire (S, it->second.pUvArray);
             Retire (S, it->second.pWeightArray);
             Retire (S, it->second.pJointArray);

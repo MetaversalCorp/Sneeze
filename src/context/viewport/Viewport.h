@@ -121,10 +121,12 @@ namespace SNEEZE
    };
 
    // One drawable surface extracted from a loaded glTF/GLB: an indexed triangle
-   // mesh with a baked world transform and a metallic-roughness material. Vertex
+   // mesh or a 1px line list, with a baked world transform and a
+   // metallic-roughness material. Line draws (eTopology kLINES) are forced
+   // unlit; pfColor is COLOR_0 and multiplies the material color. Vertex
    // streams and optional decoded maps are borrowed pointers --
    // the caller owns the backing storage for the lifetime of the submission
-   // (mirrors PANEL_DATA). Normals/texcoords/indices/texture may be absent.
+   // (mirrors PANEL_DATA). Normals/texcoords/color/indices/texture may be absent.
    // Skinned draws also borrow JOINTS_0 / WEIGHTS_0 and a per-instance bone
    // palette (16 floats per bone, column-major). Pose changes update the palette
    // only; rest-pose positions stay put.
@@ -147,11 +149,13 @@ namespace SNEEZE
       const float*                                          pfTexCoord      = nullptr;   // uv pairs (TEXCOORD_0), or null
       const float*                                          pfTexCoord1     = nullptr;   // uv pairs (TEXCOORD_1), or null
       const float*                                          pfTangent       = nullptr;   // xyzw tangents, or null
+      const float*                                          pfColor         = nullptr;   // rgba COLOR_0, or null
       const uint16_t*                                       puJoint         = nullptr;   // 4 indices per vertex, or null
       const float*                                          pfWeight        = nullptr;   // 4 weights per vertex, or null
       const float*                                          pfBoneMatrix    = nullptr;   // 16 floats per bone, or null
       uint32_t                                              uCount_Vertex   = 0;
-      uint32_t                                              uCount_Index    = 0;         // total indices (multiple of 3)
+      uint32_t                                              uCount_Index    = 0;         // total indices (multiple of 3, or of 2 for lines)
+      DEP::GLTF_PRIMITIVE::eTOPOLOGY                        eTopology       = DEP::GLTF_PRIMITIVE::kTRIANGLES;
       uint32_t                                              uCount_Bone     = 0;
       int                                                   nSkin           = -1;        // index into the model's skins, -1 = rigid
       int                                                   nNode           = -1;        // glTF node that emitted this draw, -1 = none

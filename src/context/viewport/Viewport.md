@@ -88,7 +88,7 @@ framebuffer publish path is skipped entirely.
 | `STARFIELD_POINT` | One point in the batched star field: submit-relative position, radius, color. Compiled only when `STARFIELD` is defined (nothing defines it), together with `SubmitStarfield` |
 | `BOX_DATA` | Column-major world transform (`mWorld`) + color |
 | `PANEL_DATA` | Column-major world transform (`mWorld`, size baked in) + straight-alpha RGBA8 pixels + width/height + `nSerial` (engine-wide unique raster generation) + `qwObjectIx` (emitting node's composed OBJECTIX — the panel's identity across frames) |
-| `MESH_DATA` | One drawable glTF surface: column-major `mWorld`, borrowed vertex streams (position/normal/TEXCOORD_0/TEXCOORD_1/tangent + uint32 indices), metallic-roughness PBR factors, optional decoded RGBA8 maps (base color, emissive, ORM, normal, occlusion) with wrap/filter/texCoord/`KHR_texture_transform`, `bUnlit`, `bDoubleSided`, `eAlpha` / `fAlphaCutoff` (glTF MASK/BLEND), `nSkin` / `nNode` |
+| `MESH_DATA` | One drawable glTF surface: column-major `mWorld`, borrowed vertex streams (position/normal/TEXCOORD_0/TEXCOORD_1/tangent/COLOR_0 + uint32 indices), `eTopology` (`kTRIANGLES` or `kLINES`), metallic-roughness PBR factors, optional decoded RGBA8 maps (base color, emissive, ORM, normal, occlusion) with wrap/filter/texCoord/`KHR_texture_transform`, `bUnlit` (forced for lines), `bDoubleSided`, `eAlpha` / `fAlphaCutoff` (glTF MASK/BLEND), `nSkin` / `nNode` |
 | `GLTF_RENDER_MODEL` | A loaded glTF prepared for rendering — owns the source `DEP::GLTF_MODEL`, the decoded textures, the flattened `aMesh` draw list, and a model-space bounding sphere (`vCenter`, `dRadius`) |
 | `CAMERA_DATA` | Eye, look direction, up, FOV, aspect, near/far |
 | `LIGHT_DATA` | One placed (point/spot) light: `eType` (`kPOINT`/`kSPOT`), `vPosition` (world position, `VEC3`), `vDirection` (spot aim, unit `VEC3`), `rgbColor` (`RGB`), `fIntensity`, spot cone (`fOpeningAngle`, `fFalloffAngle`, radians), `fRadius` (influence radius, metres; 0 lets the device pick) and `bGlobal` (bypass froxel culling) |
@@ -220,8 +220,10 @@ all; `UpdateScene` simply re-uploads into the existing entry.
 
 `SubmitMeshes(vector<MESH_DATA>)` carries the geometry of loaded glTF/GLB models.
 Each `MESH_DATA` is one placed draw: a column-major world transform plus
-**borrowed** pointers to flat vertex streams (position, optional normal/texcoord,
-uint32 indices, optional `JOINTS_0` / `WEIGHTS_0`), an optional per-instance bone
+**borrowed** pointers to flat vertex streams (position, optional normal/texcoord/COLOR_0,
+uint32 indices, optional `JOINTS_0` / `WEIGHTS_0`). `eTopology` `kLINES` is a
+1px line list (`LINES`, or `LINE_STRIP` / `LINE_LOOP` already expanded to pairs)
+drawn with Halogen's `line` geometry and forced unlit. An optional per-instance bone
 palette (`pfBoneMatrix`, 16 floats per bone, cap 255), metallic-roughness PBR
 factors, optional decoded RGBA8 base-color, emissive, metallic-roughness, normal, and occlusion textures (each with
 glTF `wrapS`/`wrapT`, default REPEAT, plus mag filter and a Filament `KHR_texture_transform` UV matrix), `nTextureTexCoord` / `nEmissiveTexCoord` (0 or 1), `bUnlit` (`KHR_materials_unlit` without MToon), `bDoubleSided` (glTF `doubleSided`, default false), `eAlpha` (`kOPAQUE` / `kMASK` / `kBLEND`) with `fAlphaCutoff` for MASK, and a stable instance
