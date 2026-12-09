@@ -621,9 +621,15 @@ overflowing float32. See `Viewport.md` "Lighting" for the ANARI side.
 Filament's froxel culling and lights every fragment). Any other placed light is
 promoted to global when its distance from the camera exceeds
 `GLOBAL_LIGHT_PROMOTE_M = 10000` metres, beyond which the froxel grid is
-unreliable. A global light gets `fRadius = 0`, letting Halogen derive a
-scene-spanning radius from its intensity; a froxel-culled light gets 100 metres,
-which keeps its shadow-map depth range tight.
+unreliable. Promotion changes nothing on screen: every placed light except a
+star gets the same radius either way, the distance at which its light drops to
+`LIGHT_REACH_LUX = 1` lux, `fRadius = sqrt (I / LIGHT_REACH_LUX)` (at least
+`LIGHT_REACH_MIN_M = 1` m): 10 cd reaches about 3 m, 100,000 cd about 300 m,
+10,000,000 cd about 3 km. The radius also sizes the light's shadow-map depth
+range, so it must stay tight; Halogen's own derived radius for a bright light
+(about 100 km for 10,000,000 cd) leaves the shadow map no precision and the
+ground shadows itself black. A star gets `fRadius = 0`, letting Halogen derive
+a scene-spanning radius from its intensity.
 
 **Backdrop.** After the draw lists are built, the compositor calls
 `SCENE::Background_Consume` and, only when the colour changed, pushes it to

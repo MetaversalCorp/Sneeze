@@ -329,6 +329,15 @@ static constexpr double REVERSE_Z_NEAR_M    = 0.05;      // near plane (world me
 // froxel precision degrades. Near lights stay froxel-culled (cheap, shadowed).
 static constexpr double GLOBAL_LIGHT_PROMOTE_M = 10000.0;
 
+// A point/spot light's reach (Halogen "falloff", metres) is the distance at which
+// its light on a surface facing it drops to LIGHT_REACH_LUX: r = sqrt (I / lux).
+// Filament fades the light to nothing by that distance. The same radius sizes the
+// light's shadow far plane, so it must stay tight: a 100 km plane around a light
+// 50 m above the ground leaves no depth precision and the ground shadows itself
+// black. 1 lux gives 10 cd ~3 m, 100,000 cd ~300 m, 10,000,000 cd ~3 km.
+static constexpr double LIGHT_REACH_LUX   = 1.0;
+static constexpr double LIGHT_REACH_MIN_M = 1.0;
+
 static void ColorFromU32 (uint32_t nColor, RGB& rgb)
 {
    rgb.fR = static_cast<float> ((nColor >> 16) & 0xFF) / 255.0f;
@@ -3859,16 +3868,17 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
             Light_Data.bGlobal = Light_Build.bStar  ||  (dCamLight > GLOBAL_LIGHT_PROMOTE_M);
          }
 
-         // Influence radius. In post-v1.1.12 Halogen this value ALSO sizes the
-         // point/spot shadow-map far plane, so a loose radius spreads the shadow
-         // depth range thin and wrecks precision. A froxel-culled light keeps the
-         // shadow-friendly 100 m (the pre-v1.1.12 default that gave good DFW
-         // shadows). A GLOBAL light must instead reach the whole scene, so its
-         // 1/r^2 smooth-falloff cutoff must not clip it: fRadius = 0 lets Halogen
-         // derive a scene-spanning radius from the intensity, leaving only the
-         // physical inverse-square term. Directional lights have no radius.
+         // Reach from the light's own strength (see LIGHT_REACH_LUX), the same
+         // whether the light is froxel-culled or global, so promotion changes
+         // nothing on screen. A star keeps 0: Halogen derives a scene-spanning
+         // radius from the intensity. Directional lights have no radius.
          if (bPositional)
-            Light_Data.fRadius = Light_Data.bGlobal ? 0.0f : 100.0f;
+         {
+            if (Light_Build.bStar)
+               Light_Data.fRadius = 0.0f;
+            else
+               Light_Data.fRadius = static_cast<float> (std::max (std::sqrt (Light_Data.fIntensity / LIGHT_REACH_LUX), LIGHT_REACH_MIN_M));
+         }
 
          aLight.push_back (Light_Data);
       }

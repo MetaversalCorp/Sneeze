@@ -951,8 +951,10 @@ inverted scene graph to Sneeze. Matching comments/docs across the two is part of
    culling and the froxel "light-far" fade, otherwise identical shading - same exposure,
    same inverse-square). Star lights (`LIGHT_BUILD::bStar`) are always global; any other
    positional light is promoted when its camera distance in world metres exceeds
-   `GLOBAL_LIGHT_PROMOTE_M = 10000`. Global -> `fRadius = 0`; froxel-culled ->
-   100 m. `UpdateScene` patches every positional light each frame
+  `GLOBAL_LIGHT_PROMOTE_M = 10000`. A star -> `fRadius = 0`; every other light,
+  global or not, -> `sqrt (I / LIGHT_REACH_LUX)` (1 lux, at least 1 m), so promotion
+  changes nothing on screen (a 100 km Halogen-derived radius wrecked the shadow
+  map and shrank a bright light's pool to a dot). `UpdateScene` patches every positional light each frame
    (position, intensity, colour, falloff, global, spot aim/cone) because `SetLights`
    only dirties the scene on a light-COUNT change; `S.aLight` layout is
    `[optional directional] ++ point/spot in m_aLight order`. Because helium only
@@ -1195,12 +1197,11 @@ object's methods, not the compositor.
   above the origin, a 1,000 cd spot aimed straight down at (0, 40, 0), a 10 cd point at
   (0, -40, 1), a 10,000,000 cd "stadium" point 50 m above (2000, 0), and marker
   pillars on +-X and +-Y at 100 m, 1 km and 10 km (plus two beside the stadium at
-  100 m and 1 km); ambient 1.0, sky `607080` so the dark pillars show. Tests the
-  froxel-light reach (100 m) against the global-light reach: the stadium's pool should
-  stay under 100 m until the camera is more than 10 km from it, then open to about
-  1 km. First run (100,000 cd only, dark sky): pillars invisible and no visible switch,
-  because past 100 m that light is already too dim to see. Travel speed follows the
-  distance from the origin (no bodies, so the root distance governs).
+  100 m and 1 km); ambient 1.0, sky `607080` so the dark pillars show. Tests that
+  global promotion is invisible: looking straight down and climbing over the
+  stadium, its pool must look the same just before and just after the camera
+  passes 10 km from it. Travel speed follows the distance from the origin (no
+  bodies, so the root distance governs).
 - `Primary.Celestial` (read by `SCENE::Primary_Apply` on every primary load):
   `fSpread`, `fTimeScale`, `fTrailLength`, and the start time. The start time is one of
   two keys, never a mixed-type field: `ttNow` (integer ticks since J2000.0 TT,
@@ -1786,27 +1787,23 @@ Commits, pushes and the Debug Map/Halogen rebuilds are handled at commit time an
 not listed.
 
 *Data and checks*
-1. Light test: `test-lights.msf.json` (10 million cd stadium light); the pool should
- open past 10 km. Dean's second run (2026-12-08): seen from far above, the stadium
- pool still looked like a dot, as small as the origin light's. Next: log each
- light's camera distance and global switch.
-2. Real-world checks: the Moon's position and phase, seasons, eclipse timing against
+1. Real-world checks: the Moon's position and phase, seasons, eclipse timing against
  an ephemeris. Dean will say when.
-3. Confirm `fColor` arrives correctly from the live map service.
+2. Confirm `fColor` arrives correctly from the live map service.
 
 *Camera*
-4. Which way is up (see there): built in both engines. Replace the apps' message
+3. Which way is up (see there): built in both engines. Replace the apps' message
  boxes with a small panel the engine owns (Dean's choice): an HTML/CSS panel held in
  front of the camera whose button accepts the new up (`VIEWPORT::Reorient`), clicked
  through the same ray test fabric panels use.
 
 *With Dave, or parked*
-5. Guest SDK `tmPeriod`/`tmOrigin` -> `dtx`, all five SDKs (with Dave).
-6. Network-release leftovers: GCC/Clang build of the new sources, gating the
+4. Guest SDK `tmPeriod`/`tmOrigin` -> `dtx`, all five SDKs (with Dave).
+5. Network-release leftovers: GCC/Clang build of the new sources, gating the
  live-internet tests, socket.io's unchecked TLS, progress events, Sneeze `VERSION`,
  SneezeDoc.
-7. Naming sweeps (`r` prefix, `qwComposed`), all-or-nothing. Parked.
-8. Building the tool crates against a local SDK. Parked.
+6. Naming sweeps (`r` prefix, `qwComposed`), all-or-nothing. Parked.
+7. Building the tool crates against a local SDK. Parked.
 
 For Dave, later (not in this plan): a camera position relative to an arbitrary
 object, and the Inspector diagnostics page (anchor, position, lat/long/alt, frame
