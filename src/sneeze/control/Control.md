@@ -500,7 +500,7 @@ with them.
 *Body guides* (`ENGINE::CONFIG::bGuides_Body`): every celestial surface emits
 curves showing its body frame: the three axes (X red, Y green, Z blue), the
 equator (yellow), the longitude 0 and 180 half-meridians (cyan, magenta), and
-a white line toward the barycenter the body orbits: the origin of the frame
+a light-orange line toward the barycenter the body orbits: the origin of the frame
 its nearest orbiting ancestor moves in (Earth -> the solar-system root; the
 Moon -> Earth's planet system, whether the orbit sits on the Moon or on a moon
 system). Orbit fields on the surface itself are ignored. Every system that
@@ -537,20 +537,63 @@ radius), per system (`bSystem`: the barycenter, the system's axes, its bound;
 keyed by `Node_Key` slot 7, apart from its orbit's slots 1-6) and per orbit
 (`bOrbit`: the focus, the orbit's axes, a and b as drawn, and with `bEquinox`
 the equinox direction); `Guides_Build` turns it into curves at the flatten
-seam, with the rings just above the sphere and each system or orbit line's
-points halved toward its origin and toward the eye
-(`GUIDE_LINE_HALVINGS = 24`) so no span swells into a wedge. A system's line
-is drawn once its length passes the guide pixel gate, an orbit's lines once
-its major axis does, as thin as a moon trail (`GUIDE_SCREEN_LINE`). Otherwise
-tube thickness is `GUIDE_SCREEN_FRAC` of each point's distance from the eye, a
-constant on-screen width. Guides follow the pixel gate and the atmosphere rule
-above. The surface cache keeps the guides as last built (world metres); they
-are rebuilt only once the centre's motion, the axes' turn, the reach's change
-(`Guide_Reach`) or the camera's move would change them by
-`GUIDE_ERROR_PX = 0.5` on screen (`Guide_Error`), judged at the guides'
-nearest distance to the camera (`Guide_Near`: for a system or an orbit, the
-eye's distance to the nearest line), and otherwise re-emitted from the cache,
-placed relative to the camera.
+seam, with the rings just above the sphere. Every guide is `GUIDE_WIDTH_PX = 1`
+pixel wide: each point's tube radius is half that width in radians (from the
+pixels per radian) times its distance from the eye. The tube interpolates the
+radius between points, so a long span next to the eye would swell into a
+wedge; each line's points (`Guide_Line_Points`: a body's axes and barycenter
+line, a system's or orbit's lines) are halved toward its origin and toward its
+point nearest the eye, and each ring's (`Guide_Arc_Points`) toward its point
+nearest the eye, `GUIDE_HALVINGS = 24` times. A system's line is drawn once its
+length passes the guide pixel gate, an orbit's lines once its major axis does.
+Guides follow the pixel gate and the atmosphere rule above. The surface cache
+keeps the guides as last built (world metres); they are rebuilt only once the
+centre's motion, the axes' turn, the reach's change (`Guide_Reach`) or the
+camera's move would change them by `GUIDE_ERROR_PX = 0.5` on screen
+(`Guide_Error`), judged at the guides' nearest distance to the camera
+(`Guide_Near`: the eye's distance to the nearest line or ring), and otherwise
+re-emitted from the cache, placed relative to the camera.
+
+**Labels.** With `ENGINE::CONFIG::bLabels_Body`, each body shows its name in
+Inter Light (`LABEL_FONT_PX = 13`) over a 1 px tick (`LABEL_TICK_PX = 12`
+long) that starts `LABEL_GAP_PX = 3` above the top of its drawn disk, the same
+size on screen at any distance. Traversal records a `LABEL_BUILD` for every
+orbiting system that gathers a trail (its body's name, or while the body is
+not streamed in, the system's name without " System"), for every star, and
+for every region from a star system up to a supercluster (by its name; an
+attached fabric's root is labelled by its attachment point). A region is
+subtype 0 (or 255, an attachment point); any other subtype is a sub-object,
+such as a star subsystem, and is neither labelled nor a region that holds
+anything for labels (it still says which way is up). A system's label shows
+exactly when its trail's fade (`Orbit_Fade`) is above 0, at that strength in
+`LABEL_FADE_STEPS = 8` steps, rounded up so a faint trail still shows its
+label. The fade is a colour, not a transparency: text and tick are grey, from
+`LABEL_GREY_DIM` (`#111111`, the first step) to `LABEL_GREY_FULL` (`#AAAAAA`,
+full strength), and the text's alpha is only the glyphs' coverage. Stars and
+regions are not faded. From star systems up, only what the camera's own
+regions hold is labelled: a label shows only when the nearest region holding
+its node (`Label_Region`, by `Region_Key`) also holds the camera, and a region
+that holds the camera is not labelled. A region holds the camera when its
+bound does (`Frame_Inside`; the regions are gathered with the up frames as
+`FRAME_BUILD`), and the universe always does. So from inside the Solar System
+Alpha Centauri is one label, not its three stars, and another galaxy is one
+label, not what it holds. Labels never drop as a body grows, and none show
+inside an atmosphere, like the trails.
+`Labels_Build` places each at the flatten seam: at its body's drawn sphere
+(the star minimum included), or without one at its system's position as a
+point; the disk's top is the upper tangent to the sphere in the plane through
+the eye holding the screen's up. The label is a panel quad (`PANEL_DATA`,
+linear filter, straight alpha; Halogen's unlit blend premultiplies it) its
+name's own size in pixels with its edges on pixel boundaries, and the tick a
+curve, both at the body's depth, so nearer things hide them. Both keys are the
+label's `Node_Key` with `LABEL_KEY` (bit 63) set, apart from every node key
+and object index; labels are not in `aPanelBuild`, so the pointer ray never
+hits one. The label cache (`COMPOSITOR_STATE::m_mapLabel`) keeps each name as
+drawn into pixels by a `UI_PANEL` made only in a frame that needs one
+(`Label_Raster`: a `LABEL_RASTER_W` x `LABEL_HEIGHT_PX` document, cut to the
+name's width) and the faded copy submitted, rewritten under a new serial when
+the fade step changes. At most `LABEL_RASTER_BUDGET = 8` names are drawn a
+frame; a label leaves the cache in the first frame that does not gather it.
 
 **Resources.** The compositor never opens a file. Each frame it asks the
 engine's `RESOURCE_MANAGER` (`src/sneeze/resource/Resource.md`) for the
