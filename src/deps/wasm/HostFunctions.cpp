@@ -1994,9 +1994,10 @@ static int64_t Dispatch_Network (void* pWasm_Store, wasmtime_caller_t* pCaller, 
 // ---------------------------------------------------------------------------
 // VIEWPORT dispatch - the user's camera. Reads return the live eye (world
 // metres) and the quaternion that turns identity +X onto the look direction.
-// Writes store an absolute pose and mark it active so the compositor re-seeds
-// the orbit from it. A write keeps the half it does not replace, taken from
-// the live camera.
+// Writes store an absolute pose and mark it active. The compositor applies
+// that pose once, on the next frame. A write keeps the half it does not
+// replace. A pose already stored (a second write in the same turn) supplies
+// that half; otherwise it comes from the live camera.
 //
 //   POSITION_GET : (u64 twFabricIx, i32 nOutOffset, i32 nOutLen) -> size  3 x f64
 //   POSITION_SET : (u64 twFabricIx, f64 dX, f64 dY, f64 dZ)       -> 0/1
@@ -2013,17 +2014,20 @@ static VIEWPORT* ViewportOf (void* pWasm_Store)
 
 static void Camera_Overlay (VIEWPORT* pViewport, VIEWPORT::CAMERA& Camera)
 {
-   double aPosition[3];
-   double aRotation[4];
+   if (!pViewport->Camera_Active (Camera))
+   {
+      double aPosition[3];
+      double aRotation[4];
 
-   pViewport->Camera_Live (aPosition, aRotation);
-   Camera.aPosition[0] = aPosition[0];
-   Camera.aPosition[1] = aPosition[1];
-   Camera.aPosition[2] = aPosition[2];
-   Camera.aRotation[0] = aRotation[0];
-   Camera.aRotation[1] = aRotation[1];
-   Camera.aRotation[2] = aRotation[2];
-   Camera.aRotation[3] = aRotation[3];
+      pViewport->Camera_Live (aPosition, aRotation);
+      Camera.aPosition[0] = aPosition[0];
+      Camera.aPosition[1] = aPosition[1];
+      Camera.aPosition[2] = aPosition[2];
+      Camera.aRotation[0] = aRotation[0];
+      Camera.aRotation[1] = aRotation[1];
+      Camera.aRotation[2] = aRotation[2];
+      Camera.aRotation[3] = aRotation[3];
+   }
 }
 
 static int64_t Dispatch_Viewport (void* pWasm_Store, wasmtime_caller_t* pCaller, uint16_t wMethod, PAYLOAD payload)

@@ -143,8 +143,9 @@ are the permanent registry from `sneeze_abi.h`:
 `Position_Get` / `Rotation_Get` return the live eye in world metres and the
 quaternion that turns identity +X onto the look direction (the basis published
 last frame). `Position_Set` / `Rotation_Set` write the absolute pose and mark
-it active, so the compositor re-seeds the orbit from it until the user
-moves the camera. `Pointer` (method 5) is host-to-guest only: the id of the
+it active. The compositor applies that pose once on the next frame, then
+releases it, so a panel can move the free-fly camera and the user can fly
+on from there. A second write in the same turn keeps the half already stored. `Pointer` (method 5) is host-to-guest only: the id of the
 panel element that was clicked.
 
 Registered numbers reserved but **not yet implemented** (they fall through to a

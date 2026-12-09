@@ -3297,6 +3297,37 @@ static double View_Altitude (const std::vector<SPHERE_BUILD>& aSphereBuild, cons
    return dAltitude;
 }
 
+// Place the free-fly eye on an absolute pose (true world metres, quaternion
+// that turns +X onto the look). The eye is set against the world origin and
+// the next frame re-roots it. Roll is discarded.
+static void View_Pose_Apply (VIEWPORT::VIEW& View, const std::vector<FRAME_BUILD>& aFrameBuild, NODE* pSomRoot, int64_t ttNow, double dSpread, const VIEWPORT::CAMERA& Pose)
+{
+   RMAP::MAP::MAP_OBJECT::VEC3 vPosTrue = { Pose.aPosition[0], Pose.aPosition[1], Pose.aPosition[2] };
+
+   View.m_qwRoot    = 0;
+   View.m_vRoot     = { 0.0, 0.0, 0.0 };
+   View.m_vPosition = Spread_Point (pSomRoot, ttNow, dSpread, vPosTrue);
+   View_Root_Radii (View, aFrameBuild, nullptr);
+
+   Mat4_Basis (Mat4_Identity (), View.m_adFrame);
+   RMAP::MAP::MAP_OBJECT::QUAT qPose = { Pose.aRotation[0], Pose.aRotation[1], Pose.aRotation[2], Pose.aRotation[3] };
+   RMAP::MAP::MAP_OBJECT::VEC3 vT;
+   vT.dX = 2.0 * (qPose.dY * 0.0 - qPose.dZ * 0.0);
+   vT.dY = 2.0 * (qPose.dZ * 1.0 - qPose.dX * 0.0);
+   vT.dZ = 2.0 * (qPose.dX * 0.0 - qPose.dY * 1.0);
+
+   RMAP::MAP::MAP_OBJECT::VEC3 vDir;
+   vDir.dX = 1.0 + qPose.dW * vT.dX + (qPose.dY * vT.dZ - qPose.dZ * vT.dY);
+   vDir.dY = 0.0 + qPose.dW * vT.dY + (qPose.dZ * vT.dX - qPose.dX * vT.dZ);
+   vDir.dZ = 0.0 + qPose.dW * vT.dZ + (qPose.dX * vT.dY - qPose.dY * vT.dX);
+
+   double dLen = vDir.Length ();
+   if (dLen > 1e-9) { vDir.dX /= dLen; vDir.dY /= dLen; vDir.dZ /= dLen; }
+
+   View.m_dPhi   = static_cast<float> (std::asin (std::max (-1.0, std::min (1.0, -vDir.dZ))));
+   View.m_dTheta = static_cast<float> (std::atan2 (-vDir.dY, -vDir.dX));
+}
+
 void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
 {
    VIEWPORT*           pViewport = pJob_Compositor->Viewport ();
@@ -3360,9 +3391,9 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
          dDeltaSeconds = 1.0f / 60.0f;
 
       // Evolve the free-fly camera from this frame's input: drag turns the head,
-      // the wheel and keys slide the eye. The authored pose is no longer re-seeded
-      // every frame -- it is applied ONCE at placement (below), after which the
-      // state belongs to the user, so stray input can no longer tear a pose down.
+      // the wheel and keys slide the eye. The fabric's authored pose is applied
+      // once at placement. A later guest write marks a new pose active, and that
+      // one is applied once below as well, so a panel can still move the camera.
       // A press that landed on a panel stays captured until release, so that
       // gesture drags the control instead of turning the head.
       bool bLook = Input.bMouseLeft  &&  !pViewport->Ray_Captured ();
@@ -3735,47 +3766,21 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       // pose is never applied against an empty tree. The state is set here and
       // takes effect next frame; the scene is still streaming, so the 1-2 frame
       // settle (the eye is re-rooted onto its true home body as that body loads)
-      // is invisible. After placement the camera is the user's, and input
-      // is never overridden again.
+      // is invisible. After placement the camera is the user's. A later guest
+      // write (the else branch) moves it once more, then releases it.
+      VIEWPORT::CAMERA Pose;
+
       if (!rState.m_bFramed  &&  pViewport->IsPrimaryResolved ()  &&  dReach > MIN_REACH)
       {
-         VIEWPORT::CAMERA Pose;
-
          if (pViewport->Camera_Active (Pose))
          {
             // Rule 2 -- place exactly. The pose is in true world metres; mapped
             // into the spread world, the eye is set against the world origin with
             // no root, and the next frame re-roots it onto the body it rides with.
-            RMAP::MAP::MAP_OBJECT::VEC3 vPosTrue = { Pose.aPosition[0], Pose.aPosition[1], Pose.aPosition[2] };
-
-            View.m_qwRoot    = 0;
-            View.m_vRoot     = { 0.0, 0.0, 0.0 };
-            View.m_vPosition = Spread_Point (pSomRoot, ttNow, dSpread, vPosTrue);
-            View_Root_Radii (View, aFrameBuild, nullptr);
-
-            // Look direction = pose quaternion applied to identity-forward (+X),
-            // in world axes. Yaw/pitch extracted in the world's axes with Z as
-            // elevation; roll is discarded, so the view can never load tilted.
+            // Look direction = pose quaternion applied to identity-forward (+X).
             // The next frame carries the look into the up there (see "Which way
             // is up" below).
-            Mat4_Basis (Mat4_Identity (), View.m_adFrame);
-            RMAP::MAP::MAP_OBJECT::QUAT qPose = { Pose.aRotation[0], Pose.aRotation[1], Pose.aRotation[2], Pose.aRotation[3] };
-            RMAP::MAP::MAP_OBJECT::VEC3 vT;
-            vT.dX = 2.0 * (qPose.dY * 0.0 - qPose.dZ * 0.0);
-            vT.dY = 2.0 * (qPose.dZ * 1.0 - qPose.dX * 0.0);
-            vT.dZ = 2.0 * (qPose.dX * 0.0 - qPose.dY * 1.0);
-
-            RMAP::MAP::MAP_OBJECT::VEC3 vDir;
-            vDir.dX = 1.0 + qPose.dW * vT.dX + (qPose.dY * vT.dZ - qPose.dZ * vT.dY);
-            vDir.dY = 0.0 + qPose.dW * vT.dY + (qPose.dZ * vT.dX - qPose.dX * vT.dZ);
-            vDir.dZ = 0.0 + qPose.dW * vT.dZ + (qPose.dX * vT.dY - qPose.dY * vT.dX);
-
-            double dLen = vDir.Length ();
-            if (dLen > 1e-9) { vDir.dX /= dLen; vDir.dY /= dLen; vDir.dZ /= dLen; }
-
-            View.m_dPhi   = static_cast<float> (std::asin (std::max (-1.0, std::min (1.0, -vDir.dZ))));
-            View.m_dTheta = static_cast<float> (std::atan2 (-vDir.dY, -vDir.dX));
-
+            View_Pose_Apply (View, aFrameBuild, pSomRoot, ttNow, dSpread, Pose);
             pViewport->Camera_Deactivate ();
          }
          else
@@ -3795,6 +3800,15 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
 
          rState.m_bFramed = true;
          bPlaced          = true;
+      }
+      else if (rState.m_bFramed  &&  pViewport->Camera_Active (Pose))
+      {
+         // A guest write after placement (a panel button). One shot, same as the
+         // authored pose: the free-fly camera takes it on the next frame, then
+         // the pose is released so the user can fly on from there.
+         View_Pose_Apply (View, aFrameBuild, pSomRoot, ttNow, dSpread, Pose);
+         pViewport->Camera_Deactivate ();
+         bPlaced = true;
       }
 
       // DISABLED -- camera-pose capture. Re-enable (uncomment the block below) to
