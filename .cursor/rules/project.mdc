@@ -1000,11 +1000,10 @@ bounding-box code are identical apart from two comments about the inversion
 hop; the box overlay is off by default in both. CI files differ and are left
 alone.
 
-Gezundheit-only for now (Dave, 2026-12-08): the XYZRP dependency
-(`deps/xyzrp.cmake`, the manifest, `src/CMakeLists.txt`, the msvc projects) and the
-`MAPAUTH` map-service login in `MapSvc.cpp`, which nothing instantiates yet and
-which carries a hardcoded login string. Whether XYZRP belongs in Sneeze (login
-is an Artemis-type feature) is Dean's call.
+Gezundheit-only, an Artemis-private feature like login (Dean, 2026-12-08): the
+XYZRP dependency (`deps/xyzrp.cmake`, the manifest, `src/CMakeLists.txt`, the msvc
+projects) and the `MAPAUTH` map-service login in `MapSvc.cpp`, which nothing
+instantiates yet and which carries a hardcoded login string (Dave's).
 
 Artemis is Rubidium plus Artemis-private items only: branding (`branding/`,
 NOTICE, README, RELEASE, VERSION, `pkg/` logos, licenses, manifest, signing
@@ -1179,8 +1178,15 @@ object's methods, not the compositor.
   quaternion `[0.334192173425583, 0.373820806487731, -0.576905732705747,
   0.644789400835027]`; the Milky Way frame has +Z at the north galactic pole and the
   galactic centre along -X from the Sun. The ecliptic is tilted 60.19 deg to the disk.
-  Alpha Centauri still sits at +Y 4.068e16 m, not its true direction
-  (l 315.73 deg, b -0.68 deg).
+  Alpha Centauri sits in its true place (`POSITION` table, rows 548 and 560 in
+  `patch_db.sql`; Kervella et al. 2017): the AB barycentre at l 315.74 deg,
+  b -0.69 deg, 4.365 ly from the Sun, Proxima 12,949 AU from it. Star subsystems
+  take no counterweight, so the system origin is offset so the A/B mass centre
+  lands on the barycentre. The three star surfaces spin (`SPIN`: Rigil Kentaurus
+  28.3 d, Toliman 36.7 d, Proxima 84.9 d, phase unknown). Fiction masses match
+  their gravity, M = g R^2 / G from fGravity and the surface radius, and each
+  system is the sum of its members (`MASS`: Patcotu, Karona, Simetra, Go, Kira,
+  Kori and the systems above them).
 - **`solarsystem.msf.json`** (container `solarsystem`, for Rubidium, and attached by the
   universe): Solar System at the root, 1,438 nodes (1,437 exporter rows plus Saturn
   Rings).
@@ -1467,13 +1473,12 @@ zone".
   Saturn ~1/2.5, Pluto ~1/4.4. Unlit trails: Dean, "they look magnificent". Replaces "the lit body nearest the
   camera" (flipped between bodies, a 175x jump: the "trails go white" bug) and a
   weighted-average stopgap. A constant physical Sun (true 1/r^2) was tried: Jupiter
-  barely visible, Saturn black, because Halogen fixes exposure. The principled
-  alternative, a constant Sun plus camera auto-exposure (needs Halogen to expose
-  exposure through ANARI), is for later. `STAR_FALLOFF` is the tuning dial.
-- Open (Dean, "add to your mental to-do list"): an odd brightness change at certain
-  distances; planet trails still look fairly bright - simplest fix is a lower planet
-  factor chosen by eye. Dean on dense moon trails: "They can be overwhelming for planets
-  with a hundred moons, but what can you do."
+  barely visible, Saturn black, because Halogen fixes exposure. This rule is the
+  answer to the Sun's brightness (Dean, 2026-12-08); a constant Sun plus camera
+  auto-exposure is not planned. `STAR_FALLOFF` is the tuning dial.
+- Trail brightness is settled (Dean, 2026-12-08: the trails are perfect). On dense
+  moon trails: "They can be overwhelming for planets with a hundred moons, but what
+  can you do."
 
 ### Surfaces draw from their own object (ghost-sphere fix)
 
@@ -1732,7 +1737,8 @@ terrestrial objects in the data. The "stuck on the way back from Alpha
 Centauri" bug was the Solar System's attachment point (C-94, no children of its
 own) counting as an unloaded system, so travel slowed toward its bound without
 end; an attachment point whose fabric has arrived no longer gathers a
-`BOUND_BUILD`. The message boxes are to be discussed.
+`BOUND_BUILD`. The message boxes are to be replaced by an engine-owned panel
+(Remaining work).
 How it is built is in `Control.md` "Which way is up" and
 `Viewport.md` "VIEW" (`VIEW::m_adFrame`, `m_bHalted`, `IVIEWPORT::OnReorient`,
 `VIEWPORT::Reorient`; the apps show a message box). Choices made while building
@@ -1780,56 +1786,27 @@ Commits, pushes and the Debug Map/Halogen rebuilds are handled at commit time an
 not listed.
 
 *Data and checks*
-1. Alpha Centauri in its true direction (l 315.73 deg, b -0.68 deg); it sits at +Y.
-2. Light test: `test-lights.msf.json` (10 million cd stadium light); the pool should
- open past 10 km. Dean to load it and report.
-3. Real-world checks: the Moon's position and phase, seasons, eclipse timing against
+1. Light test: `test-lights.msf.json` (10 million cd stadium light); the pool should
+ open past 10 km. Dean's second run (2026-12-08): seen from far above, the stadium
+ pool still looked like a dot, as small as the origin light's. Next: log each
+ light's camera distance and global switch.
+2. Real-world checks: the Moon's position and phase, seasons, eclipse timing against
  an ephemeris. Dean will say when.
-4. Confirm `fColor` arrives correctly from the live map service.
+3. Confirm `fColor` arrives correctly from the live map service.
 
 *Camera*
-5. Which way is up (see there): built in both engines; the message boxes.
-
-*Engine*
-6. Resource manager (below): solved the slow load (Dean, 2026-12-08: everything
- loads quickly, with or without the cache). Yinch built something similar for
- GLBs and will consolidate the two; it is expected to grow from here.
-7. Whether XYZRP and `MAPAUTH` go into Sneeze (Dean), and the hardcoded login
- string in `MAPAUTH` (Dave).
-8. `.gltf` files whose buffers and images are separate files.
-9. Sneeze precision at galaxy scale: Rubidium jitters far from the world origin
- (~2,000 km at 1e22 m); Gezundheit avoids it with inversion.
-
-*Rendering*
-10. Orbit-trail brightness: an odd change at certain distances; planet trails still
- fairly bright.
-11. Eclipse and ring shadows: analytic shadows in Halogen's lit materials (see
- "Rings").
-12. Stars and galaxies in the sky: a star-filled sky for the current galaxy, real map
- stars still findable, galaxies drawn from afar.
-13. A constant Sun plus auto-exposure (needs Halogen to expose exposure through
- ANARI).
+4. Which way is up (see there): built in both engines. Replace the apps' message
+ boxes with a small panel the engine owns (Dean's choice): an HTML/CSS panel held in
+ front of the camera whose button accepts the new up (`VIEWPORT::Reorient`), clicked
+ through the same ray test fabric panels use.
 
 *With Dave, or parked*
-14. Guest SDK `tmPeriod`/`tmOrigin` -> `dtx`, all five SDKs (with Dave).
-15. Network-release leftovers: GCC/Clang build of the new sources, gating the
+5. Guest SDK `tmPeriod`/`tmOrigin` -> `dtx`, all five SDKs (with Dave).
+6. Network-release leftovers: GCC/Clang build of the new sources, gating the
  live-internet tests, socket.io's unchecked TLS, progress events, Sneeze `VERSION`,
  SneezeDoc.
-16. Naming sweeps (`r` prefix, `qwComposed`), all-or-nothing. Parked.
-17. Building the tool crates against a local SDK. Parked.
-
-*Phase 3*
-18. Derosha (822) and Five Points (1033): give each a satellite system (type 17, no
- orbit) holding its offset, as Elysium has; today their position reads as axial
- precession.
-19. Transports (type 19): data shape and engine behaviour (the Star Destroyer, the
- first case, is out of the fabrics).
-20. Alpha Centauri star spin: sourced rotation periods for the three star surfaces
- (2985-2987, `dtxPeriod` 0 today).
-21. Fiction gravity: whether Karona, Kira, Kori, Simetra, Go follow GM/R^2 (Patcotu
- has no mass).
-22. Engine meaning for rows outside the contract: types 0-8 (universe through black
- hole) and galaxy spin (the Milky Way's `dtxPeriod` is stray data).
+7. Naming sweeps (`r` prefix, `qwComposed`), all-or-nothing. Parked.
+8. Building the tool crates against a local SDK. Parked.
 
 For Dave, later (not in this plan): a camera position relative to an arbitrary
 object, and the Inspector diagnostics page (anchor, position, lat/long/alt, frame
@@ -1851,7 +1828,13 @@ orbiting a coffee maker), applied by stylesheet selectors, with presentation
 properties alongside: `solarsystem { orbit: <dA>,<dB>,<dtxPeriod>,<dtxOrigin>;
 orbit-length: 0.33 }`, `solarsystem#earth { orbit-color: blue }`.
 
-### Slow cached load -> a compositor-driven resource manager (item 6, both engines)
+Future work (Dean, 2026-12-08: reminders, not on the list):
+- Eclipse and ring shadows: analytic shadows in Halogen's lit materials (see
+ "Rings").
+- Stars and galaxies in the sky: a star-filled sky for the current galaxy, real map
+ stars still findable, galaxies drawn from afar.
+
+### Slow cached load -> a compositor-driven resource manager (both engines)
 
 - **Symptom.** From the cache `solarsystem.msf` builds in seconds
   (`CONTAINER::Branch_Add`); from the network, under 100 ms. Dean: "The cache is
@@ -1866,7 +1849,8 @@ orbit-length: 0.33 }`, `solarsystem#earth { orbit-color: blue }`.
   the next open) and that `Fetch_Complete` re-notifies every file ever attached
   to an asset (kept for the inspector's history), growing with the square of the
   file count. Those are a future network job (fast concurrent cached hits), not
-  part of item 6; today only one or two bodies become visible at a time.
+  part of the resource manager; today only one or two bodies become visible at a
+  time.
 - **The design (Dean's).** The node only carries its resource reference. The
   compositor, once a node's object is big enough to render (size only, not view
   direction), asks a resource manager for it every frame. Not ready -> the manager
