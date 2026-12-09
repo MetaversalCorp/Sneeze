@@ -327,7 +327,7 @@ Refs below are copied from `deps/dependencies.json` (the authoritative source â€
 | Dependency | Ref | Purpose |
 |------------|-----|---------|
 | ANARI-SDK | next_release (branch) | Rendering abstraction API |
-| Halogen | v1.1.29 (tag, Metaversal) | ANARI device on Filament |
+| Halogen | v1.1.30 (tag, Metaversal) | ANARI device on Filament |
 | Filament | v1.71.0.mv.7 (tag, Metaversal fork) | PBR rendering engine |
 | Vox | main (branch, Metaversal) | GPU compute dispatch (Vulkan/DX12/Metal) |
 | SPIRV-Headers | vulkan-sdk-1.4.341.0 (tag) | SPIR-V spec headers (dep of SPIRV-Tools) |
@@ -1561,20 +1561,20 @@ The anchor file log (`anchor_diag.log`) was deleted from Gezundheit on 2026-12-0
 ### Commit state (2026-12-09)
 
 - **Pushed:** Map `phase2-celestial` `7d7a4e1` (2026-12-07) and Halogen
-  `v1.1.29` (`7dc19c1` on `master`, 2026-12-09; both manifests pin it). Both
-  checkouts of Map and of Halogen sit on those commits.
+  `v1.1.30` (`227bec9` on `master`, 2026-12-09: Yinch's `line-primitive`
+  merged onto `v1.1.29`; both manifests pin it). Both checkouts of Map and of
+  Halogen sit on those commits, built in Debug and Release.
 - **Committed and pushed 2026-12-08:** the build-break fix (`<mutex>`), the
   resource manager, per-store single-flight and which way is up, in Sneeze,
   Gezundheit (on top of Dave's XYZRP commits), Rubidium and Artemis (on top of
   Dave's commits); later the same day, the developer guides in all four.
 - **Committed and pushed 2026-12-09:** guides 1 px wide and the body's
   barycenter line light orange (Sneeze, Gezundheit); body labels (all four).
-- Debug Map and Debug Halogen were built before `7d7a4e1` and `v1.1.29`; only
-  Release has been rebuilt since. A `-Sync` will not see them (the checkouts
-  were moved by hand and already match the pins), so rebuild those two deps in
-  Debug explicitly (`-Only <dep> -Rebuild -Config Debug`) before a Debug run.
-- **Dean to do (not in any repo):** upload `universe.msf.json` (Alpha Centauri
-  System's 2.2e15 m bound) to `cdn.rp1.com/test/`, and run `patch_db.sql`.
+- An edit to `deps/CMakeLists.txt` (on 2026-12-08, Dave adding XYZRP to the
+  list) clears every dependency's build stamp, so the next `-Sync` rebuilds
+  everything in both configs; Gezundheit's did on 2026-12-09.
+- **Dean to do (not in any repo):** run `patch_db.sql` (Alpha Centauri
+  System's 2.2e15 m bound; `universe.msf.json` is uploaded).
 - The dependency checkouts that show local edits (ANARI-SDK, filament, RmlUi,
   socketio) carry only the patches their `deps/*.cmake` recipes apply on every
   build; that is by design.
@@ -1877,6 +1877,17 @@ elements, where a property such as an orbit can attach to any node (a toothbrush
 orbiting a coffee maker), applied by stylesheet selectors, with presentation
 properties alongside: `solarsystem { orbit: <dA>,<dB>,<dtxPeriod>,<dtxOrigin>;
 orbit-length: 0.33 }`, `solarsystem#earth { orbit-color: blue }`.
+
+After the map service (Dean, 2026-12-09): 1 px line primitives for guides,
+label ticks and perhaps trails. Yinch's engine commit draws glTF lines as a
+Halogen `"line"` geometry (`MESH_DATA::eTopology`, so far only in Sneeze;
+Halogen draws it from `v1.1.30`). Port that commit to Gezundheit, then give
+`CURVE_DATA` a line option in `AnariRenderer`, keyed and synced like curves;
+switch guides and ticks (already 1 px; lines drop their camera-driven width
+rebuilds and the eye-ward subdivision, ~13x fewer vertices); try trails side
+by side (planet trails are ~2 px today and would thin to 1; lines remove the
+thickness rebuilds but not the shape ones). Check stair-stepping (hardware
+lines get no MSAA coverage) and high-DPI faintness.
 
 Future work (Dean, 2026-12-08: reminders, not on the list):
 - Eclipse and ring shadows: analytic shadows in Halogen's lit materials (see
