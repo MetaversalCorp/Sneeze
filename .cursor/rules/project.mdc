@@ -59,7 +59,7 @@ Sneeze/
 │   │   ├── console/    Developer console (CONSOLE, STREAM, ENTRY, BLOCK)
 │   │   ├── network/    HTTP fetch + disk cache (NETWORK, CACHE, ASSET, FILE)
 │   │   ├── storage/    Persistent JSON storage (STORAGE, SILO, UNIT)
-│   │   └── resource/   Resource manager: files -> textures/models (RESOURCE_MANAGER, RESOURCE, RESOURCE_HOLD)
+│   │   └── resource/   Resource manager: files -> textures/models/3D Tiles (RESOURCE_MANAGER, RESOURCE, RESOURCE_HOLD, TILESET)
 │   ├── context/        Per-context subsystems
 │   │   ├── Context.cpp CONTEXT (per-tab session; forwards Console/Network/Storage to ENGINE)
 │   │   ├── Container.cpp CONTAINER (runtime MSF manifestation, CID identity)
@@ -94,7 +94,7 @@ Each module has a `*.md` file with its own documentation. **Read these when you 
 | `src/sneeze/console/` | `Console.md` | Engine-singleton developer console (CONSOLE, STREAM, ENTRY, BLOCK) |
 | `src/sneeze/network/` | `Network.md` | Engine-singleton HTTP fetch + disk cache (NETWORK, CACHE, ASSET, FILE) |
 | `src/sneeze/storage/` | `Storage.md` | Engine-singleton persistent JSON document storage (STORAGE, SILO, UNIT) |
-| `src/sneeze/resource/` | `Resource.md` | Engine-singleton resource manager: the compositor asks per frame, files become shared textures/models (RESOURCE_MANAGER, RESOURCE, RESOURCE_HOLD) |
+| `src/sneeze/resource/` | `Resource.md` | Engine-singleton resource manager: the compositor asks per frame, files become shared textures/models/3D Tiles (RESOURCE_MANAGER, RESOURCE, RESOURCE_HOLD, TILESET) |
 | `src/context/scene/` | `Scene.md` | Scene Object Model (SCENE, FABRIC, NODE, MAP_OBJECT) |
 | `src/context/viewport/` | `Viewport.md` | Rendering pipeline + camera (VIEWPORT, RENDERER, ANARI, VIEW) |
 | `src/context/msf/` | `MsfFile.md` | MSF/JWS signing, verification, trust model (MSF, CHAIN) |
@@ -369,7 +369,7 @@ Build-time tools required: CMake 3.20+, C++17 compiler, Rust/Cargo (Wasmtime), P
 
 ## Test Suites
 
-All suites compiled into a single `SneezeTest` executable. Suite flags: `--wasm`, `--chrono`, `--spv`, `--xr`, `--net`, `--ui`, `--capture`, `--compute`, `--vox`, `--jws`, `--network`, `--storage`, `--console`. No flags = run all. `--help` lists suites. The `--chrono` suite (`tests/ChronoTest.cpp`, WASM-gated) unit-tests the host clock/civil logic (`src/deps/wasm/Chrono.*`) behind the guest CHRONO/PERFORMANCE facades and the `WASM_TIMERS` scheduler (arm/claim/complete/clear/drain) directly, with no WASM store.
+All suites compiled into a single `SneezeTest` executable. Suite flags: `--wasm`, `--chrono`, `--spv`, `--xr`, `--net`, `--ui`, `--capture`, `--compute`, `--vox`, `--jws`, `--network`, `--storage`, `--console`, `--gltf`, `--tileset`, `--url`, `--camera`. No flags = run all. `--help` lists suites. The `--chrono` suite (`tests/ChronoTest.cpp`, WASM-gated) unit-tests the host clock/civil logic (`src/deps/wasm/Chrono.*`) behind the guest CHRONO/PERFORMANCE facades and the `WASM_TIMERS` scheduler (arm/claim/complete/clear/drain) directly, with no WASM store.
 
 The JWS suite resolves its certs directory at build time via the `SNEEZE_TEST_CERTS_DIR` compile definition (CMake `target_compile_definitions`, default `tests/certs`, overridable by `argv[1]`), so `--jws` passes from any working directory. The CMake-generated `Sneeze.sln` carries the define; the hand-maintained `msvc/` project does not.
 

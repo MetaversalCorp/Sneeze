@@ -251,8 +251,9 @@ A node never opens its resource. When its MAP_OBJECT carries a non-empty
 (`Resource_Url`, fixed at construction) and nothing more. The compositor asks
 the engine's `RESOURCE_MANAGER` for it once the node is big enough to draw,
 through the node's container cache, and the manager decides what it is **by
-content** (a GLB, VRM or glTF JSON becomes a `GLTF_RENDER_MODEL`, anything
-else an RGBA8 texture). See `src/sneeze/resource/Resource.md`. A
+content** (a 3D Tiles tileset JSON becomes a tileset the compositor walks by
+camera distance, a GLB, VRM, glTF JSON, or b3dm becomes a `GLTF_RENDER_MODEL`,
+anything else an RGBA8 texture). See `src/sneeze/resource/Resource.md`. A
 `bSubtype == 255` resource is the exception: it is an attachment-point URL
 routed to `SCENE::Fabric_Spawn` at `Initialize`, and `Resource_Url` is empty.
 An `action:` reference is a logic volume and also leaves `Resource_Url`

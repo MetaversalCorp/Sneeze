@@ -466,7 +466,13 @@ namespace SNEEZE
       // the node's resource, 1 its VRMA animation, 2 the animation retargeted
       // onto its model), keyed like the renderer's. A hold not asked for in a
       // frame is released at the end of that frame, after its last submit.
+      // m_mapHold_Tile is the same for each 3D Tiles content URL of a node
+      // (key is the node address, a newline, and the URL). m_mapTileDraw gives
+      // each of those meshes a stable renderer slot.
       std::unordered_map<uint64_t, RESOURCE_HOLD> m_mapHold;
+      std::unordered_map<std::string, RESOURCE_HOLD> m_mapHold_Tile;
+      std::unordered_map<std::string, uint32_t>      m_mapTileDraw;
+      uint32_t                                       m_nTileDraw_Next = 1;
    };
 }
 

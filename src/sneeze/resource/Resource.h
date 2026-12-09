@@ -35,9 +35,11 @@ namespace SNEEZE
    class CACHE;
    class RESOURCE_LOAD;
    struct GLTF_RENDER_MODEL;
+   struct TILESET;
 
-   // How a file is read: by its content (a glTF/GLB file becomes a model,
-   // anything else a texture), or as a VRMA animation.
+   // How a file is read: by its content (a 3D Tiles tileset JSON becomes a
+   // tileset, a glTF/GLB or the GLB inside a b3dm becomes a model, anything
+   // else a texture), or as a VRMA animation.
    enum eRESOURCE_READ
    {
       kRESOURCE_READ_CONTENT,
@@ -48,6 +50,7 @@ namespace SNEEZE
    {
       kRESOURCE_KIND_TEXTURE,                // decoded RGBA8 image
       kRESOURCE_KIND_MODEL,                  // glTF/GLB render model
+      kRESOURCE_KIND_TILESET,                // parsed 3D Tiles tileset (see Tileset.h)
       kRESOURCE_KIND_ANIMATION,              // a parsed VRMA file (the source of a retarget)
       kRESOURCE_KIND_RETARGET,               // a VRMA animation retargeted onto one model
    };
@@ -66,6 +69,7 @@ namespace SNEEZE
       uint8_t*                               pbPixel            = nullptr;     // TEXTURE
       DIM2                                   dim                = { 0, 0 };    // TEXTURE
       GLTF_RENDER_MODEL*                     pModel             = nullptr;     // MODEL
+      TILESET*                               pTileset           = nullptr;     // TILESET
       DEP::GLTF_MODEL*                       pGltf              = nullptr;     // ANIMATION
       DEP::GLTF_ANIMATION*                   pAnimation         = nullptr;     // RETARGET, once built
       uint64_t                               qwSerial_Model     = 0;           // RETARGET source model

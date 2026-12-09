@@ -13,6 +13,7 @@
 // limitations under the License.
 
 #include "resource/Resource.h"
+#include "resource/Tileset.h"
 #include "context/viewport/Viewport.h"
 #include "control/Control.h"
 #include "Network.h"
@@ -27,26 +28,24 @@
 
 using namespace SNEEZE;
 
-// A file is identified by its content, not its URL: a binary GLB begins with
-// the ASCII magic "glTF", and a glTF JSON document begins (after any leading
-// whitespace) with '{'. Image files are binary and match neither, so anything
-// else is decoded as a texture.
-static bool IsGltf (const std::vector<uint8_t>& aData)
+static bool Magic_Is (const std::vector<uint8_t>& aData, char c0, char c1, char c2, char c3)
 {
-   bool bGltf = false;
+   return aData.size () >= 4  &&  aData[0] == static_cast<uint8_t> (c0)  &&  aData[1] == static_cast<uint8_t> (c1)  &&  aData[2] == static_cast<uint8_t> (c2)  &&  aData[3] == static_cast<uint8_t> (c3);
+}
 
-   if (aData.size () >= 4  &&  aData[0] == 'g'  &&  aData[1] == 'l'  &&  aData[2] == 'T'  &&  aData[3] == 'F')
-      bGltf = true;
-   else
-   {
-      size_t nFirst = 0;
-      while (nFirst < aData.size ()  &&  std::isspace (static_cast<unsigned char> (aData[nFirst])))
-         nFirst++;
+// A JSON document, after a BOM and leading whitespace. A 3D Tiles tileset and
+// a glTF JSON both start this way; the tileset reader decides which it is.
+static bool Json_Start (const std::vector<uint8_t>& aData, size_t& nStart)
+{
+   nStart = 0;
 
-      bGltf = (nFirst < aData.size ()  &&  aData[nFirst] == '{');
-   }
+   if (aData.size () >= 3  &&  aData[0] == 0xEF  &&  aData[1] == 0xBB  &&  aData[2] == 0xBF)
+      nStart = 3;
 
-   return bGltf;
+   while (nStart < aData.size ()  &&  std::isspace (static_cast<unsigned char> (aData[nStart])))
+      nStart++;
+
+   return nStart < aData.size ()  &&  aData[nStart] == '{';
 }
 
 static MAT4 Mat4_Identity ()
@@ -57,6 +56,46 @@ static MAT4 Mat4_Identity ()
 
 // The parsed source plus the render streams come to about twice the file;
 // decoded textures are counted as they are.
+static size_t Model_Bytes (const GLTF_RENDER_MODEL* pModel, size_t nFile);
+
+static RESOURCE* Build_Gltf (SNEEZE::ENGINE* pEngine, const uint8_t* pData, size_t nLen, const MAT4& mPlacement, const std::string& sUrl)
+{
+   RESOURCE*   pResource = nullptr;
+   std::string sError;
+   DEP::GLTF_MODEL model;
+
+   if (pData != nullptr  &&  nLen > 0  &&  DEP::GLTF::Load (pData, nLen, model, sError))
+   {
+      GLTF_RENDER_MODEL* pModel = new GLTF_RENDER_MODEL ();
+
+      if (Gltf_Render_Model_Build (std::move (model), mPlacement, *pModel))
+      {
+         uint32_t nVertex = 0;
+
+         for (const MESH_DATA& mesh : pModel->aMesh)
+            nVertex += mesh.uCount_Vertex;
+
+         pResource = new RESOURCE ();
+
+         pResource->eKind  = kRESOURCE_KIND_MODEL;
+         pResource->pModel = pModel;
+         pResource->nBytes = Model_Bytes (pModel, nLen);
+
+         pEngine->Log (IENGINE::kLOGLEVEL_Info, "GLTF", "loaded " + std::to_string (pModel->aMesh.size ()) + " draws, " + std::to_string (nVertex) + " vertices (" + std::to_string (nLen) + " bytes) " + sUrl);
+      }
+      else
+      {
+         delete pModel;
+
+         pEngine->Log (IENGINE::kLOGLEVEL_Error, "GLTF", "glTF produced no drawable primitives (" + std::to_string (nLen) + " bytes) " + sUrl);
+      }
+   }
+   else
+      pEngine->Log (IENGINE::kLOGLEVEL_Error, "GLTF", "glTF load failed (" + std::to_string (nLen) + " bytes): " + sError + " " + sUrl);
+
+   return pResource;
+}
+
 static size_t Model_Bytes (const GLTF_RENDER_MODEL* pModel, size_t nFile)
 {
    size_t nBytes = nFile * 2;
@@ -75,6 +114,7 @@ static void Resource_Free (RESOURCE* pResource)
          stbi_image_free (pResource->pbPixel);
 
       delete pResource->pModel;
+      delete pResource->pTileset;
       delete pResource->pGltf;
       delete pResource->pAnimation;
       delete pResource;
@@ -848,6 +888,7 @@ private:
    {
       RESOURCE*   pResource = nullptr;
       std::string sError;
+      size_t      nJson     = 0;
 
       if (eRead == kRESOURCE_READ_ANIMATION)
       {
@@ -868,37 +909,73 @@ private:
             m_pEngine->Log (IENGINE::kLOGLEVEL_Error, "GLTF", "VRMA load failed (" + std::to_string (aData.size ()) + " bytes): " + sError + " " + sUrl);
          }
       }
-      else if (IsGltf (aData))
+      else if (Magic_Is (aData, 'b', '3', 'd', 'm'))
       {
-         DEP::GLTF_MODEL model;
+         const uint8_t* pGlb = nullptr;
+         size_t         nGlb = 0;
+         double         adRtc[3] = { 0.0, 0.0, 0.0, };
 
-         if (DEP::GLTF::Load (aData.data (), aData.size (), model, sError))
+         if (Tileset_B3dm (aData.data (), aData.size (), pGlb, nGlb, adRtc)  &&  pGlb != nullptr  &&  nGlb > 0)
          {
-            GLTF_RENDER_MODEL* pModel = new GLTF_RENDER_MODEL ();
+            MAT4 mPlacement = Mat4_Identity ();
 
-            if (Gltf_Render_Model_Build (std::move (model), Mat4_Identity (), *pModel))
-            {
-               uint32_t nVertex = 0;
-               for (const MESH_DATA& mesh : pModel->aMesh)
-                  nVertex += mesh.uCount_Vertex;
-
-               pResource = new RESOURCE ();
-
-               pResource->eKind  = kRESOURCE_KIND_MODEL;
-               pResource->pModel = pModel;
-               pResource->nBytes = Model_Bytes (pModel, aData.size ());
-
-               m_pEngine->Log (IENGINE::kLOGLEVEL_Info, "GLTF", "loaded " + std::to_string (pModel->aMesh.size ()) + " draws, " + std::to_string (nVertex) + " vertices (" + std::to_string (aData.size ()) + " bytes) " + sUrl);
-            }
-            else
-            {
-               delete pModel;
-
-               m_pEngine->Log (IENGINE::kLOGLEVEL_Error, "GLTF", "glTF produced no drawable primitives (" + std::to_string (aData.size ()) + " bytes) " + sUrl);
-            }
+            // RTC_CENTER is glTF Y-up. The loader applies Y-up to Z-up after
+            // the placement, so the centre is converted the same way first.
+            mPlacement.d[12] = adRtc[0];
+            mPlacement.d[13] = -adRtc[2];
+            mPlacement.d[14] = adRtc[1];
+            pResource = Build_Gltf (m_pEngine, pGlb, nGlb, mPlacement, sUrl);
          }
-         else m_pEngine->Log (IENGINE::kLOGLEVEL_Error, "GLTF", "glTF load failed (" + std::to_string (aData.size ()) + " bytes): " + sError + " " + sUrl);
+         else
+            m_pEngine->Log (IENGINE::kLOGLEVEL_Error, "TILESET", "b3dm payload is truncated (" + std::to_string (aData.size ()) + " bytes) " + sUrl);
       }
+      else if (Magic_Is (aData, 'i', '3', 'd', 'm')  ||  Magic_Is (aData, 'p', 'n', 't', 's')  ||  Magic_Is (aData, 'c', 'm', 'p', 't'))
+      {
+         const char* szKind = "i3dm";
+
+         if (Magic_Is (aData, 'p', 'n', 't', 's'))
+            szKind = "pnts";
+         else if (Magic_Is (aData, 'c', 'm', 'p', 't'))
+            szKind = "cmpt";
+
+         m_pEngine->Log (IENGINE::kLOGLEVEL_Error, "TILESET", std::string ("3D Tiles ") + szKind + " content is not loaded; GLB and b3dm are (" + std::to_string (aData.size ()) + " bytes) " + sUrl);
+      }
+      else if (Json_Start (aData, nJson))
+      {
+         TILESET*        pTileset = new TILESET ();
+         eTILESET_PARSE  eParse   = Tileset_Load (aData.data () + nJson, aData.size () - nJson, sUrl, *pTileset, sError);
+
+         if (eParse == kTILESET_PARSE_OK)
+         {
+            size_t nBytes = aData.size ();
+
+            for (const TILE& Tile : pTileset->aTile)
+            {
+               for (const std::string& sContent : Tile.aContent)
+                  nBytes += sContent.size ();
+            }
+
+            pResource = new RESOURCE ();
+
+            pResource->eKind    = kRESOURCE_KIND_TILESET;
+            pResource->pTileset = pTileset;
+            pResource->nBytes   = nBytes;
+            pTileset = nullptr;
+
+            m_pEngine->Log (IENGINE::kLOGLEVEL_Info, "TILESET", "loaded " + std::to_string (pResource->pTileset->aTile.size ()) + " tiles (" + std::to_string (aData.size ()) + " bytes) " + sUrl);
+            if (pResource->pTileset->bImplicit)
+               m_pEngine->Log (IENGINE::kLOGLEVEL_Warning, "TILESET", "implicit tiling is not walked; only explicit children are used " + sUrl);
+         }
+
+         delete pTileset;
+
+         if (eParse == kTILESET_PARSE_NOT)
+            pResource = Build_Gltf (m_pEngine, aData.data (), aData.size (), Mat4_Identity (), sUrl);
+         else if (eParse == kTILESET_PARSE_ERROR)
+            m_pEngine->Log (IENGINE::kLOGLEVEL_Error, "TILESET", "tileset parse failed (" + std::to_string (aData.size ()) + " bytes): " + sError + " " + sUrl);
+      }
+      else if (Magic_Is (aData, 'g', 'l', 'T', 'F'))
+         pResource = Build_Gltf (m_pEngine, aData.data (), aData.size (), Mat4_Identity (), sUrl);
       else
       {
          int      nW        = 0;

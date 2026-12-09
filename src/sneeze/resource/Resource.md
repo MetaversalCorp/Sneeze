@@ -2,8 +2,8 @@
 
 The resource manager turns the files nodes refer to (`Resource.sReference`,
 and a `"vrma"` supplementary) into in-memory resources the compositor draws: a
-decoded texture, a glTF/GLB render model, a parsed VRMA animation, or a VRMA
-animation retargeted onto one model. It is an engine singleton
+decoded texture, a glTF/GLB render model, a 3D Tiles tileset, a parsed VRMA
+animation, or a VRMA animation retargeted onto one model. It is an engine singleton
 (`ENGINE::Resource_Manager ()`), shared by every context.
 
 Nothing else opens resource files. A node only carries its resolved URL
@@ -24,8 +24,10 @@ const RESOURCE* pResource = pResource_Manager->Want (Hold, pCache, sUrl, kRESOUR
   ready. `pCache` is the asking node's container cache, so the file resolves
   under that container's identity (persona, organization, namespace).
 - `eRead` says how the file is read: `kRESOURCE_READ_CONTENT` decides by
-  content (glTF/GLB/VRM bytes become a `kRESOURCE_KIND_MODEL`, anything else
-  is decoded by stb_image into a `kRESOURCE_KIND_TEXTURE`, RGBA8);
+  content. A 3D Tiles tileset JSON (a `root` tile with a `boundingVolume`)
+  becomes a `kRESOURCE_KIND_TILESET`. glTF/GLB/VRM bytes, and the GLB inside a
+  b3dm, become a `kRESOURCE_KIND_MODEL`. Anything else is decoded by stb_image
+  into a `kRESOURCE_KIND_TEXTURE`, RGBA8.
   `kRESOURCE_READ_ANIMATION` parses a VRMA file (`kRESOURCE_KIND_ANIMATION`).
 - `Want_Retarget (Hold, pModel, pAnimation)` returns the animation retargeted
   onto the model (`Gltf_Vrma_Retarget`, `kRESOURCE_KIND_RETARGET`), built once
@@ -56,7 +58,8 @@ pool (pool 6, 4 agents):
    the manager never keeps a file open past its callback.
 3. **Build.** The bytes are parsed and built on a RESOURCE agent, off the
    compositor and off the network threads. glTF models are built with
-   `Gltf_Render_Model_Build`; build failures are logged (`GLTF`, `RESOURCE`).
+   `Gltf_Render_Model_Build`; a tileset JSON is parsed with `Tileset_Load`.
+   Build failures are logged (`GLTF`, `TILESET`, `RESOURCE`).
 
 Asks for the same cache, URL and read that arrive while a load is in progress
 join it. A finished load is no longer joined: a later ask opens the file again
@@ -66,6 +69,24 @@ shared by URL alone.
 
 A failed load is tried again after `RESOURCE_RETRY_SEC` (30). A load whose
 cache closed is tried again at once, through whatever cache is asked for next.
+
+## 3D Tiles
+
+A tileset is not one model. `Tileset_Load` (`Tileset.h`) reads an OGC 3D Tiles
+1.0 or 1.1 tileset JSON into a `TILESET`: each `TILE` keeps its transform,
+geometric error, refine mode, resolved content URLs, and children. Content
+URIs are resolved against the tileset file. A `box` or `sphere` is in the
+tile's local Z-up frame. A `region` is WGS84 and is stored as an ECEF sphere
+(`bAbsolute`), which the tile transform does not move. `asset.gltfUpAxis`
+`"Z"` is recorded so the compositor can cancel the glTF loader's Y-up
+conversion; the default, and 3D Tiles 1.1, is Y-up content in a Z-up tileset.
+`b3dm` is unwrapped (`Tileset_B3dm`) to the GLB it contains, and `RTC_CENTER`
+is applied in that GLB's Y-up frame. `i3dm`, `pnts`, `cmpt`, and implicit
+tiling are not walked.
+
+Which of those URLs to draw is decided each frame by the compositor
+(`Tileset_Select`, see "3D Tiles" in `Control.md`), not here. The manager only
+turns one URL into one resource, the same way it turns a GLB into a model.
 
 ## Keeping and freeing
 
@@ -104,4 +125,6 @@ has open and waits for its jobs, which see the shutdown and do nothing.
 |------|----------|
 | `Resource.h` | RESOURCE, RESOURCE_HOLD, RESOURCE_MANAGER, the tuning `#define`s |
 | `Resource.cpp` | RESOURCE_MANAGER::Impl, RESOURCE_LOAD (the file listener), the open/build/retarget jobs |
+| `Tileset.h` | TILESET, TILE, TILESET_DRAW, `Tileset_Load`, `Tileset_Select`, `Tileset_Volume`, `Tileset_B3dm` |
+| `Tileset.cpp` | tileset JSON parse, screen-space-error selection, b3dm unwrap |
 | `../control/AgentResource.cpp` | AGENT::RESOURCE, which runs the jobs |

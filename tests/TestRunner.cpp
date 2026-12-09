@@ -40,6 +40,7 @@ extern int RunNetworkTests (int nArgc, char** aArgv);
 extern int RunStorageTests (int nArgc, char** aArgv);
 extern int RunConsoleTests (int nArgc, char** aArgv);
 extern int RunGltfTests    (int nArgc, char** aArgv);
+extern int RunTilesetTests (int nArgc, char** aArgv);
 extern int RunUrlTests     (int nArgc, char** aArgv);
 extern int RunCameraFrameTests (int nArgc, char** aArgv);
 
@@ -74,6 +75,7 @@ static const SUITE g_aSuites[] =
    { "--storage", "Storage", RunStorageTests },
    { "--console", "Console", RunConsoleTests },
    { "--gltf",    "Gltf",    RunGltfTests    },
+   { "--tileset", "Tileset", RunTilesetTests },
    { "--url",     "Url",     RunUrlTests     },
    { "--camera",  "Camera",  RunCameraFrameTests },
 };

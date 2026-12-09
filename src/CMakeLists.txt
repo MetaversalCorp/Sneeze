@@ -730,8 +730,8 @@ set (NETWORK_HEADERS  sneeze/network/Network.h)
 set (STORAGE_SOURCES  sneeze/storage/Storage.cpp sneeze/storage/Silo.cpp sneeze/storage/Unit.cpp)
 set (STORAGE_HEADERS)
 
-set (RESOURCE_SOURCES sneeze/resource/Resource.cpp)
-set (RESOURCE_HEADERS sneeze/resource/Resource.h)
+set (RESOURCE_SOURCES sneeze/resource/Resource.cpp sneeze/resource/Tileset.cpp)
+set (RESOURCE_HEADERS sneeze/resource/Resource.h sneeze/resource/Tileset.h)
 
 set (PERSONA_SOURCES  persona/Persona.cpp)
 set (PERSONA_HEADERS)

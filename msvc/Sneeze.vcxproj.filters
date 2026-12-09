@@ -193,6 +193,9 @@
     <ClCompile Include="..\src\sneeze\resource\Resource.cpp">
       <Filter>src\sneeze\resource</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\sneeze\resource\Tileset.cpp">
+      <Filter>src\sneeze\resource</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\sneeze\console\Console.cpp">
       <Filter>src\sneeze\console</Filter>
     </ClCompile>
@@ -607,6 +610,9 @@
       <Filter>src\sneeze\storage</Filter>
     </ClInclude>
     <ClInclude Include="..\src\sneeze\resource\Resource.h">
+      <Filter>src\sneeze\resource</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\sneeze\resource\Tileset.h">
       <Filter>src\sneeze\resource</Filter>
     </ClInclude>
     <ClInclude Include="..\src\sneeze\console\Console.h">

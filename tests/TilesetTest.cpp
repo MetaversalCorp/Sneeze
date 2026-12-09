@@ -1,0 +1,421 @@
+// Copyright 2026 Metaversal Corporation
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+#include "resource/Tileset.h"
+
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+static int g_nTests  = 0;
+static int g_nPassed = 0;
+
+static void Check (bool bOk, const char* szName)
+{
+   g_nTests++;
+   if (bOk)
+   {
+      g_nPassed++;
+      std::printf ("  PASS: %s\n", szName);
+   }
+   else
+      std::printf ("  FAIL: %s\n", szName);
+}
+
+static bool Near (double dA, double dB, double dTol)
+{
+   return std::fabs (dA - dB) <= dTol;
+}
+
+static MAT4 Ident ()
+{
+   MAT4 m = {};
+   m.d[0] = m.d[5] = m.d[10] = m.d[15] = 1.0;
+   return m;
+}
+
+static SNEEZE::eTILESET_PARSE Load (const char* szJson, const char* szBase, SNEEZE::TILESET& Tileset, std::string& sError)
+{
+   return SNEEZE::Tileset_Load (reinterpret_cast<const uint8_t*> (szJson), std::strlen (szJson), szBase, Tileset, sError);
+}
+
+struct READY
+{
+   std::vector<std::string> aModel;
+   std::vector<std::string> aHeld;
+   const SNEEZE::TILESET*   pNested = nullptr;
+   std::string              sNested;
+   std::vector<std::string> aReleased;
+};
+
+static SNEEZE::eTILESET_CONTENT Query_Ready (const std::string& sUrl, const SNEEZE::TILESET** ppTileset, void* pUser)
+{
+   READY*                   pReady = static_cast<READY*> (pUser);
+   SNEEZE::eTILESET_CONTENT eKind  = SNEEZE::kTILESET_CONTENT_PENDING;
+
+   *ppTileset = nullptr;
+   if (pReady->pNested != nullptr  &&  sUrl == pReady->sNested)
+   {
+      *ppTileset = pReady->pNested;
+      eKind = SNEEZE::kTILESET_CONTENT_TILESET;
+   }
+   else
+   {
+      for (const std::string& sModel : pReady->aModel)
+      {
+         if (sModel == sUrl)
+            eKind = SNEEZE::kTILESET_CONTENT_MODEL;
+      }
+   }
+
+   return eKind;
+}
+
+static bool Query_Held (const std::string& sUrl, void* pUser)
+{
+   bool bHeld = false;
+
+   for (const std::string& sHeld : static_cast<READY*> (pUser)->aHeld)
+   {
+      if (sHeld == sUrl)
+         bHeld = true;
+   }
+
+   return bHeld;
+}
+
+static void Query_Release (const std::string& sUrl, void* pUser)
+{
+   static_cast<READY*> (pUser)->aReleased.push_back (sUrl);
+}
+
+static bool Has_Draw (const std::vector<SNEEZE::TILESET_DRAW>& aDraw, const std::string& sUrl)
+{
+   bool bHas = false;
+
+   for (const SNEEZE::TILESET_DRAW& Draw : aDraw)
+   {
+      if (Draw.sUrl == sUrl)
+         bHas = true;
+   }
+
+   return bHas;
+}
+
+static bool Has_Text (const std::vector<std::string>& aText, const std::string& sUrl)
+{
+   bool bHas = false;
+
+   for (const std::string& sText : aText)
+   {
+      if (sText == sUrl)
+         bHas = true;
+   }
+
+   return bHas;
+}
+
+static void Select (const SNEEZE::TILESET& Tileset, const double adEye[3], READY& Ready, std::vector<SNEEZE::TILESET_DRAW>& aDraw)
+{
+   MAT4 mNode = Ident ();
+
+   aDraw.clear ();
+   Ready.aReleased.clear ();
+   SNEEZE::Tileset_Select (Tileset, mNode, adEye, TILESET_SSE_MAX, Query_Ready, Query_Release, Query_Held, &Ready, aDraw, nullptr);
+}
+
+static void Test_Parse ()
+{
+   SNEEZE::TILESET Tileset;
+   std::string     sError;
+   const char*     szBase = "https://cdn.example/tiles/set/tileset.json";
+   const char*     szJson =
+      "{"
+      "\"asset\":{\"version\":\"1.1\",\"gltfUpAxis\":\"Z\"},"
+      "\"geometricError\":500,"
+      "\"root\":{"
+      "\"boundingVolume\":{\"sphere\":[0,0,0,1]},"
+      "\"geometricError\":10,"
+      "\"refine\":\"ADD\","
+      "\"content\":{\"uri\":\"../a.glb\"},"
+      "\"contents\":[{\"uri\":\"b.glb\"},{\"url\":\"https://other.example/c.glb\"}],"
+      "\"implicitTiling\":{\"subdivisionScheme\":\"QUADTREE\",\"subtreeLevels\":1,\"availableLevels\":2},"
+      "\"children\":[{"
+      "\"boundingVolume\":{\"box\":[1,2,3, 4,0,0, 0,5,0, 0,0,6]},"
+      "\"geometricError\":0,"
+      "\"content\":{\"uri\":\"d.glb\"}"
+      "}]"
+      "}"
+      "}";
+
+   std::printf ("\n--- Parse ---\n");
+   Check (Load (szJson, szBase, Tileset, sError) == SNEEZE::kTILESET_PARSE_OK, "tileset JSON parses");
+   Check (Tileset.nRoot == 0, "root is the first tile");
+   Check (Tileset.bContentZUp, "gltfUpAxis Z");
+   Check (Tileset.bImplicit, "implicit tiling is recorded");
+   Check (Tileset.aTile.size () == 2, "root and one child");
+
+   if (Tileset.nRoot >= 0  &&  Tileset.aTile.size () == 2)
+   {
+      const SNEEZE::TILE& Root  = Tileset.aTile[static_cast<size_t> (Tileset.nRoot)];
+      const SNEEZE::TILE& Child = Tileset.aTile[static_cast<size_t> (Root.aChild[0])];
+
+      Check (Root.bAdditive, "root refine ADD");
+      Check (Child.bAdditive, "child inherits ADD");
+      Check (Root.aContent.size () == 2, "contents array wins over content");
+      Check (!Root.aContent.empty ()  &&  Root.aContent[0] == "https://cdn.example/tiles/set/b.glb", "relative content URI");
+      Check (Root.aContent.size () > 1  &&  Root.aContent[1] == "https://other.example/c.glb", "absolute content URI");
+      Check (Child.bBox, "child box volume");
+      Check (Near (Child.adCenter[0], 1.0, 1.0e-9)  &&  Near (Child.adAxis[0], 4.0, 1.0e-9)  &&  Near (Child.adAxis[4], 5.0, 1.0e-9)  &&  Near (Child.adAxis[8], 6.0, 1.0e-9), "box centre and half-axes");
+      Check (Child.aContent.size () == 1  &&  Child.aContent[0] == "https://cdn.example/tiles/set/d.glb", "child content URI");
+   }
+
+   Check (Load ("{\"asset\":{\"version\":\"2.0\"},\"scenes\":[]}", szBase, Tileset, sError) == SNEEZE::kTILESET_PARSE_NOT, "glTF JSON is not a tileset");
+   Check (Tileset.nRoot < 0, "a non-tileset leaves the tree empty");
+}
+
+static void Test_Volume ()
+{
+   SNEEZE::TILE Tile;
+   MAT4         mWorld = Ident ();
+   double       adCenter[3];
+   double       dRadius = 0.0;
+
+   std::printf ("\n--- Volume ---\n");
+   Tile.bBox = true;
+   Tile.adAxis[0] = 2.0;
+   Tile.adAxis[4] = 3.0;
+   Tile.adAxis[8] = 4.0;
+   SNEEZE::Tileset_Volume (Tile, mWorld, adCenter, dRadius);
+   Check (Near (adCenter[0], 0.0, 1.0e-9)  &&  Near (dRadius, std::sqrt (4.0 + 9.0 + 16.0), 1.0e-6), "box bounding sphere");
+
+   mWorld.d[12] = 10.0;
+   SNEEZE::Tileset_Volume (Tile, mWorld, adCenter, dRadius);
+   Check (Near (adCenter[0], 10.0, 1.0e-6)  &&  Near (dRadius, std::sqrt (29.0), 1.0e-6), "box follows the tile transform");
+
+   SNEEZE::TILESET Tileset;
+   std::string     sError;
+   const char*     szJson =
+      "{\"asset\":{\"version\":\"1.0\"},\"root\":{\"boundingVolume\":{\"region\":[0,0,0,0,0,0]},\"geometricError\":0}}";
+
+   Check (Load (szJson, "https://cdn.example/t.json", Tileset, sError) == SNEEZE::kTILESET_PARSE_OK, "region tileset parses");
+   if (Tileset.nRoot >= 0)
+   {
+      MAT4 mNode = Ident ();
+      SNEEZE::Tileset_Volume (Tileset.aTile[0], mNode, adCenter, dRadius);
+      Check (Tileset.aTile[0].bAbsolute, "region is absolute ECEF");
+      Check (Near (adCenter[0], 6378137.0, 1.0)  &&  Near (adCenter[1], 0.0, 1.0)  &&  Near (adCenter[2], 0.0, 1.0), "region at lon 0 lat 0 sits on the equator");
+   }
+}
+
+static void Test_Select ()
+{
+   SNEEZE::TILESET Tileset;
+   std::string     sError;
+   READY           Ready;
+   std::vector<SNEEZE::TILESET_DRAW> aDraw;
+   const char*     szBase = "https://cdn.example/tiles/tileset.json";
+   const char*     szJson =
+      "{"
+      "\"asset\":{\"version\":\"1.1\"},"
+      "\"root\":{"
+      "\"boundingVolume\":{\"sphere\":[0,0,0,0]},"
+      "\"geometricError\":10,"
+      "\"refine\":\"REPLACE\","
+      "\"transform\":[2,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1],"
+      "\"content\":{\"uri\":\"root.glb\"},"
+      "\"children\":[{"
+      "\"boundingVolume\":{\"sphere\":[0,0,0,0]},"
+      "\"geometricError\":0,"
+      "\"content\":{\"uri\":\"child.glb\"}"
+      "}]"
+      "}"
+      "}";
+   double adNear[3] = { 0.0, 0.0, 15.0, };
+   double adFar[3]  = { 0.0, 0.0, 30.0, };
+   const std::string sRoot  = "https://cdn.example/tiles/root.glb";
+   const std::string sChild = "https://cdn.example/tiles/child.glb";
+
+   std::printf ("\n--- Select ---\n");
+   Check (Load (szJson, szBase, Tileset, sError) == SNEEZE::kTILESET_PARSE_OK, "replace tileset parses");
+   Ready.aModel.push_back (sRoot);
+   Ready.aModel.push_back (sChild);
+
+   // Scale 2 makes the error 20. With pixels-per-radian equal to the SSE
+   // maximum, the tile refines while the eye is closer than 20 m.
+   Select (Tileset, adNear, Ready, aDraw);
+   Check (Has_Draw (aDraw, sChild)  &&  !Has_Draw (aDraw, sRoot), "near eye draws the child");
+   Check (Has_Text (Ready.aReleased, sRoot), "replaced parent content is released");
+
+   Select (Tileset, adFar, Ready, aDraw);
+   Check (Has_Draw (aDraw, sRoot)  &&  !Has_Draw (aDraw, sChild), "far eye keeps the parent");
+   Check (Ready.aReleased.empty (), "parent is not released while it is the selection");
+
+   // sse at 30 m is 10.7, between the exit (8) and the enter (16). A child
+   // that is already loaded stays. At 50 m the error is under the exit, so
+   // the parent returns, unless it is not loaded yet, in which case the child
+   // stays up.
+   double adMid[3] = { 0.0, 0.0, 30.0, };
+   double adOut[3] = { 0.0, 0.0, 50.0, };
+   Ready.aHeld.push_back (sChild);
+   Select (Tileset, adMid, Ready, aDraw);
+   Check (Has_Draw (aDraw, sChild)  &&  !Has_Draw (aDraw, sRoot), "loaded child stays across the threshold");
+
+   Select (Tileset, adOut, Ready, aDraw);
+   Check (Has_Draw (aDraw, sRoot)  &&  !Has_Draw (aDraw, sChild), "past the exit the parent returns");
+
+   Ready.aModel.clear ();
+   Ready.aModel.push_back (sChild);
+   Select (Tileset, adOut, Ready, aDraw);
+   Check (Has_Draw (aDraw, sChild)  &&  !Has_Draw (aDraw, sRoot), "child stays until the parent is loaded");
+   Ready.aHeld.clear ();
+   Ready.aModel.push_back (sRoot);
+
+   Ready.aModel.clear ();
+   Ready.aModel.push_back (sRoot);
+   Select (Tileset, adNear, Ready, aDraw);
+   Check (Has_Draw (aDraw, sRoot)  &&  !Has_Draw (aDraw, sChild), "pending child keeps the parent");
+}
+
+static void Test_Add_And_Nested ()
+{
+   SNEEZE::TILESET Tileset;
+   SNEEZE::TILESET Nested;
+   std::string     sError;
+   READY           Ready;
+   std::vector<SNEEZE::TILESET_DRAW> aDraw;
+   const char*     szAdd =
+      "{"
+      "\"asset\":{\"version\":\"1.1\"},"
+      "\"root\":{"
+      "\"boundingVolume\":{\"sphere\":[0,0,0,0]},"
+      "\"geometricError\":1000,"
+      "\"refine\":\"ADD\","
+      "\"content\":{\"uri\":\"root.glb\"},"
+      "\"children\":[{"
+      "\"boundingVolume\":{\"sphere\":[0,0,0,0]},"
+      "\"geometricError\":1000,"
+      "\"content\":{\"uri\":\"a.glb\"},"
+      "\"children\":[{"
+      "\"boundingVolume\":{\"sphere\":[0,0,0,0]},"
+      "\"geometricError\":0,"
+      "\"content\":{\"uri\":\"b.glb\"}"
+      "}]"
+      "}]"
+      "}"
+      "}";
+   const char* szOuter =
+      "{\"asset\":{\"version\":\"1.1\"},\"root\":{\"boundingVolume\":{\"sphere\":[0,0,0,1]},\"geometricError\":0,\"content\":{\"uri\":\"child/tileset.json\"}}}";
+   const char* szInner =
+      "{\"asset\":{\"version\":\"1.1\"},\"root\":{\"boundingVolume\":{\"sphere\":[0,0,0,1]},\"geometricError\":0,\"content\":{\"uri\":\"leaf.glb\"}}}";
+   double adEye[3] = { 0.0, 0.0, 1.0, };
+
+   std::printf ("\n--- Add and nested ---\n");
+   Check (Load (szAdd, "https://cdn.example/t.json", Tileset, sError) == SNEEZE::kTILESET_PARSE_OK, "additive tileset parses");
+   Ready.aModel.push_back ("https://cdn.example/root.glb");
+   Ready.aModel.push_back ("https://cdn.example/a.glb");
+   Ready.aModel.push_back ("https://cdn.example/b.glb");
+   Select (Tileset, adEye, Ready, aDraw);
+   Check (Has_Draw (aDraw, "https://cdn.example/root.glb")  &&  Has_Draw (aDraw, "https://cdn.example/a.glb")  &&  Has_Draw (aDraw, "https://cdn.example/b.glb"), "ADD draws every level, and refine is inherited");
+
+   Check (Load (szInner, "https://cdn.example/tiles/child/tileset.json", Nested, sError) == SNEEZE::kTILESET_PARSE_OK, "nested tileset parses");
+   Check (Load (szOuter, "https://cdn.example/tiles/tileset.json", Tileset, sError) == SNEEZE::kTILESET_PARSE_OK, "outer tileset parses");
+   Ready.aModel.clear ();
+   Ready.aModel.push_back ("https://cdn.example/tiles/child/leaf.glb");
+   Ready.pNested = &Nested;
+   Ready.sNested = "https://cdn.example/tiles/child/tileset.json";
+   Select (Tileset, adEye, Ready, aDraw);
+   Check (Has_Draw (aDraw, "https://cdn.example/tiles/child/leaf.glb"), "external tileset is walked to its GLB");
+}
+
+static void Test_B3dm ()
+{
+   std::vector<uint8_t> aData;
+   const char*          szJson = "{\"RTC_CENTER\":[1,2,3]}";
+   const char*          szGlb  = "glTFtest";
+   const uint8_t*       pGlb   = nullptr;
+   size_t               nGlb   = 0;
+   double               adRtc[3] = { 0.0, 0.0, 0.0, };
+   auto                 fnU32 = [] (std::vector<uint8_t>& aByte, uint32_t nValue)
+   {
+      aByte.push_back (static_cast<uint8_t> (nValue));
+      aByte.push_back (static_cast<uint8_t> (nValue >> 8));
+      aByte.push_back (static_cast<uint8_t> (nValue >> 16));
+      aByte.push_back (static_cast<uint8_t> (nValue >> 24));
+   };
+
+   std::printf ("\n--- b3dm ---\n");
+   aData.push_back ('b');
+   aData.push_back ('3');
+   aData.push_back ('d');
+   aData.push_back ('m');
+   fnU32 (aData, 1);
+   fnU32 (aData, 0);
+   fnU32 (aData, static_cast<uint32_t> (std::strlen (szJson)));
+   fnU32 (aData, 0);
+   fnU32 (aData, 0);
+   fnU32 (aData, 0);
+   aData.insert (aData.end (), szJson, szJson + std::strlen (szJson));
+   aData.insert (aData.end (), szGlb, szGlb + std::strlen (szGlb));
+   aData[8]  = static_cast<uint8_t> (aData.size ());
+   aData[9]  = static_cast<uint8_t> (aData.size () >> 8);
+   aData[10] = static_cast<uint8_t> (aData.size () >> 16);
+   aData[11] = static_cast<uint8_t> (aData.size () >> 24);
+
+   Check (SNEEZE::Tileset_B3dm (aData.data (), aData.size (), pGlb, nGlb, adRtc), "b3dm header unwraps");
+   Check (nGlb == std::strlen (szGlb)  &&  pGlb != nullptr  &&  std::memcmp (pGlb, szGlb, nGlb) == 0, "b3dm payload is the GLB");
+   Check (Near (adRtc[0], 1.0, 1.0e-6)  &&  Near (adRtc[1], 2.0, 1.0e-6)  &&  Near (adRtc[2], 3.0, 1.0e-6), "RTC_CENTER JSON array");
+
+   aData.clear ();
+   szJson = "{\"RTC_CENTER\":{\"byteOffset\":0}}";
+   float afRtc[3] = { 4.0f, 5.0f, 6.0f, };
+   aData.push_back ('b');
+   aData.push_back ('3');
+   aData.push_back ('d');
+   aData.push_back ('m');
+   fnU32 (aData, 1);
+   fnU32 (aData, 0);
+   fnU32 (aData, static_cast<uint32_t> (std::strlen (szJson)));
+   fnU32 (aData, 12);
+   fnU32 (aData, 0);
+   fnU32 (aData, 0);
+   aData.insert (aData.end (), szJson, szJson + std::strlen (szJson));
+   aData.insert (aData.end (), reinterpret_cast<uint8_t*> (afRtc), reinterpret_cast<uint8_t*> (afRtc) + sizeof (afRtc));
+   Check (SNEEZE::Tileset_B3dm (aData.data (), aData.size (), pGlb, nGlb, adRtc), "b3dm binary feature table unwraps");
+   Check (Near (adRtc[0], 4.0, 1.0e-5)  &&  Near (adRtc[1], 5.0, 1.0e-5)  &&  Near (adRtc[2], 6.0, 1.0e-5), "RTC_CENTER byteOffset");
+
+   const uint8_t aGlb[4] = { 'g', 'l', 'T', 'F' };
+   Check (!SNEEZE::Tileset_B3dm (aGlb, 4, pGlb, nGlb, adRtc), "a GLB is not a b3dm");
+}
+
+int RunTilesetTests (int /*nArgc*/, char** /*aArgv*/)
+{
+   std::printf ("\n========================================\n");
+   std::printf ("Tileset Tests\n");
+   std::printf ("========================================\n");
+
+   Test_Parse ();
+   Test_Volume ();
+   Test_Select ();
+   Test_Add_And_Nested ();
+   Test_B3dm ();
+
+   std::printf ("\n========================================\n");
+   std::printf ("Tileset Tests: %d/%d passed\n", g_nPassed, g_nTests);
+   std::printf ("========================================\n");
+
+   return (g_nPassed == g_nTests) ? 0 : 1;
+}
