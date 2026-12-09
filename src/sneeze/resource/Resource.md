@@ -33,7 +33,8 @@ const RESOURCE* pResource = pResource_Manager->Want (Hold, pCache, sUrl, kRESOUR
   onto the model (`Gltf_Vrma_Retarget`, `kRESOURCE_KIND_RETARGET`), built once
   per (model, animation) pair, null until built or when the retarget fails.
 - `Release (Hold)` gives the hold up. The compositor releases each hold the
-  first frame it does not ask for it (after `EndFrame`), and all of them on
+  first frame it does not ask for it (after `EndFrame`; a loaded 3D Tiles
+  content hold a few seconds later, see `Control.md`), and all of them on
   `VIEWPORT::Deactivate`.
 - `Frame_End ()` frees what has gone unused long enough. Resources are freed
   only here (compositor thread, between frames) and at shutdown, so a frame
@@ -67,8 +68,14 @@ and reuses the resource if the file matches, so a changed file (a refetch after
 a reset, a different cached copy) builds a new resource. Resources are never
 shared by URL alone.
 
-A failed load is tried again after `RESOURCE_RETRY_SEC` (30). A load whose
-cache closed is tried again at once, through whatever cache is asked for next.
+A failed load is tried again after `RESOURCE_RETRY_SEC` (30); `IsFailed (Hold)`
+tells a caller its hold is waiting on a failed load. A load whose cache closed
+is tried again at once, through whatever cache is asked for next.
+
+A load every hold has left is dropped before its next step: it is not opened,
+its file is not read, and its bytes are not built. A step already under way
+finishes, and a resource it builds waits in retention like any other. A later
+ask starts a new load.
 
 ## 3D Tiles
 

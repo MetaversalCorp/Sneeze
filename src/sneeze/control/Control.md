@@ -595,17 +595,33 @@ collider (e.g. DFW's multi-km "Sector Floor Collider") from dominating
 `Tileset_Emit` walks it with `Tileset_Select` instead of drawing one model.
 The test is Cesium's base screen-space error: geometric error, scaled into
 world metres, times `dPixelPerRad`, divided by the eye's distance to the
-tile's bounding volume. Above `TILESET_SSE_MAX` (16) the tile refines. A finer level that is already loaded stays until the error falls under half of that (`TILESET_SSE_HYSTERESIS`), and it stays on screen until the coarser model is loaded again, so the threshold does not blank and reload every frame. A tile that is no longer drawn drops its hold that frame; the model itself is freed after `RESOURCE_RETAIN_SEC`, or sooner if unused memory passes the cap.
+tile's bounding volume. Above `TILESET_SSE_MAX` (16) the tile refines. A
+finer level that is already loaded stays until the error falls under half of
+that (`TILESET_SSE_HYSTERESIS`), and it stays on screen until the coarser
+model is loaded again, so the threshold does not blank and reload every frame.
+A tile whose bounding sphere lies outside the view frustum (`Tile_Frustum`:
+the four sides and a near plane through the eye) is skipped: it asks for
+nothing and counts as drawn, so its parent still refines to the children in
+view.
 `REPLACE` draws the children once every one of them can be drawn, and only
 this tile's content until then, never the parent together with part of its
 children. A tile that cannot be drawn leaves no draws behind for the ancestor
-drawn in its place. That content file is opened only while a child cannot be
-drawn. `ADD` draws this tile as well. A tile with children and no content
-refines even when the error is already small, so an empty ancestor does not
-hide the GLBs under it. A content URL that is itself a tileset is walked the
-same way. Each selected URL is asked through `m_mapHold_Tile` (the node and
-the URL). At most `TILESET_LOAD_MAX` (20) new content files start per tileset
-node per frame; holds already open are refreshed every frame. A returned model
+drawn in its place. This tile's content is asked for only while a child
+cannot be drawn. `ADD` draws this tile as well. A tile with children and no
+content refines even when the error is already small, so an empty ancestor
+does not hide the GLBs under it. A content URL that is itself a tileset is
+walked the same way.
+
+Holds live in `m_mapHold_Tile`, per node and then per URL, each with its
+meshes' renderer slots (`TILE_HOLD::aDrawIx`) and when the selection last
+asked for it. A URL the node already holds is asked again every frame it is
+selected. Any other becomes a candidate with its priority (the eye's distance
+to the tile's volume); after the walk, candidates start nearest first while
+fewer than `TILESET_LOAD_MAX` (20) of the node's holds are loading (a failed
+load does not count). At the end of the frame a hold that is still loading and
+was not asked for is released, which drops its load; a loaded one is kept
+`TILESET_HOLD_KEEP_SEC` (5) after it was last asked for, so turning or stepping
+back draws it again without reopening the file. A returned model
 is drawn under the node's world frame times the tile's accumulated transform,
 with its own Y-up conversion still inside the model. `asset.gltfUpAxis` `"Z"`
 cancels that conversion. The tileset's root volume extends `dMaxReach` before

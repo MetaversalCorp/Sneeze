@@ -273,10 +273,90 @@ namespace
       }
    }
 
+   bool Uvx_Equal (const DEP::GLTF_UVX& uvA, const DEP::GLTF_UVX& uvB)
+   {
+      return uvA.nTexCoord == uvB.nTexCoord  &&  uvA.dOffset[0] == uvB.dOffset[0]  &&  uvA.dOffset[1] == uvB.dOffset[1]  &&  uvA.dRotation == uvB.dRotation  &&  uvA.dScale[0] == uvB.dScale[0]  &&  uvA.dScale[1] == uvB.dScale[1];
+   }
+
+   bool Material_Equal (const DEP::GLTF_MATERIAL& matA, const DEP::GLTF_MATERIAL& matB)
+   {
+      bool bEqual = matA.dMetallic == matB.dMetallic  &&  matA.dRoughness == matB.dRoughness
+                &&  matA.nBaseColorTexture == matB.nBaseColorTexture  &&  matA.nEmissiveTexture == matB.nEmissiveTexture
+                &&  matA.nMetallicRoughnessTexture == matB.nMetallicRoughnessTexture  &&  matA.nNormalTexture == matB.nNormalTexture  &&  matA.nOcclusionTexture == matB.nOcclusionTexture
+                &&  matA.dNormalScale == matB.dNormalScale  &&  matA.dOcclusionStrength == matB.dOcclusionStrength  &&  matA.dTransmission == matB.dTransmission
+                &&  Uvx_Equal (matA.uvBaseColor, matB.uvBaseColor)  &&  Uvx_Equal (matA.uvEmissive, matB.uvEmissive)  &&  Uvx_Equal (matA.uvMetallicRoughness, matB.uvMetallicRoughness)
+                &&  Uvx_Equal (matA.uvNormal, matB.uvNormal)  &&  Uvx_Equal (matA.uvOcclusion, matB.uvOcclusion)
+                &&  matA.bUnlit == matB.bUnlit  &&  matA.bDoubleSided == matB.bDoubleSided  &&  matA.eAlpha == matB.eAlpha  &&  matA.dAlphaCutoff == matB.dAlphaCutoff;
+
+      for (int i = 0; i < 4; i++)
+         bEqual = bEqual  &&  matA.baseColor[i] == matB.baseColor[i];
+      for (int i = 0; i < 3; i++)
+         bEqual = bEqual  &&  matA.emissive[i] == matB.emissive[i]  &&  matA.shadeColor[i] == matB.shadeColor[i];
+
+      return bEqual;
+   }
+
+   // Two indexed primitives over the same vertex data (one accessor set read
+   // twice) with materials that draw alike.
+   bool Primitive_SharedStreams (const DEP::GLTF_MODEL& model, const DEP::GLTF_PRIMITIVE& primA, const DEP::GLTF_PRIMITIVE& primB)
+   {
+      bool bShared = !primA.aIndex.empty ()  &&  !primB.aIndex.empty ()  &&  primA.eTopology == primB.eTopology;
+
+      if (bShared  &&  primA.nMaterial != primB.nMaterial)
+      {
+         const int nMaterial = static_cast<int> (model.aMaterial.size ());
+
+         bShared = primA.nMaterial >= 0  &&  primB.nMaterial >= 0  &&  primA.nMaterial < nMaterial  &&  primB.nMaterial < nMaterial
+               &&  Material_Equal (model.aMaterial[static_cast<size_t> (primA.nMaterial)], model.aMaterial[static_cast<size_t> (primB.nMaterial)]);
+      }
+
+      return bShared
+         &&  primA.aPosition == primB.aPosition  &&  primA.aNormal == primB.aNormal  &&  primA.aTexCoord == primB.aTexCoord  &&  primA.aTexCoord1 == primB.aTexCoord1
+         &&  primA.aTangent == primB.aTangent  &&  primA.aColor == primB.aColor  &&  primA.aJoint == primB.aJoint  &&  primA.aWeight == primB.aWeight;
+   }
+
+   // Joins such primitives into one draw over one copy of the vertices; the
+   // same-material merge would otherwise copy the vertices once per primitive.
+   void Mesh_MergeSharedStreams (const DEP::GLTF_MODEL& model, DEP::GLTF_MESH& mesh)
+   {
+      const size_t nCount = mesh.aPrimitive.size ();
+
+      if (nCount >= 2)
+      {
+         std::vector<DEP::GLTF_PRIMITIVE> aMerged;
+         std::vector<uint8_t>             aUsed (nCount, 0);
+
+         for (size_t nI = 0; nI < nCount; nI++)
+         {
+            if (!aUsed[nI])
+            {
+               DEP::GLTF_PRIMITIVE& prim = mesh.aPrimitive[nI];
+
+               for (size_t nJ = nI + 1; nJ < nCount; nJ++)
+               {
+                  if (!aUsed[nJ]  &&  Primitive_SharedStreams (model, prim, mesh.aPrimitive[nJ]))
+                  {
+                     prim.aIndex.insert (prim.aIndex.end (), mesh.aPrimitive[nJ].aIndex.begin (), mesh.aPrimitive[nJ].aIndex.end ());
+                     aUsed[nJ] = 1;
+                  }
+               }
+
+               aMerged.push_back (std::move (prim));
+               aUsed[nI] = 1;
+            }
+         }
+
+         mesh.aPrimitive = std::move (aMerged);
+      }
+   }
+
    void Model_MergeSameMaterial (DEP::GLTF_MODEL& model)
    {
       for (DEP::GLTF_MESH& mesh : model.aMesh)
+      {
+         Mesh_MergeSharedStreams (model, mesh);
          Mesh_MergeSameMaterial (mesh);
+      }
    }
 
    MAT4 Mat4_Identity ()

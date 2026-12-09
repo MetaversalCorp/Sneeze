@@ -2210,37 +2210,41 @@ static MAT4 Mat4_Gltf_ZUp_Inverse ()
    return m;
 }
 
-struct TILE_QUERY
+typedef std::unordered_map<std::string, VIEWPORT::COMPOSITOR_STATE::TILE_HOLD> TILE_HOLD_MAP;
+
+struct TILE_CANDIDATE
 {
-   VIEWPORT::COMPOSITOR_STATE* pState;
-   RESOURCE_MANAGER*           pManager;
-   NODE*                       pNode;
-   CACHE*                      pCache;
-   int                         nBudget;
+   std::string sUrl;
+   double      dPriority;
 };
 
-static std::string Tile_Hold_Key (const NODE* pNode, const std::string& sUrl)
+struct TILE_QUERY
 {
-   return std::to_string (reinterpret_cast<uintptr_t> (pNode)) + "\n" + sUrl;
-}
+   VIEWPORT::COMPOSITOR_STATE*            pState;
+   RESOURCE_MANAGER*                      pManager;
+   CACHE*                                 pCache;
+   TILE_HOLD_MAP*                         pmapHold;
+   std::chrono::steady_clock::time_point  tpNow;
+   std::vector<TILE_CANDIDATE>            aCandidate;
+};
 
-static eTILESET_CONTENT Tile_Content (const std::string& sUrl, const TILESET** ppTileset, void* pUser)
+// A URL this node already holds is asked again; any other is a candidate,
+// started after the walk if the node has a load slot free for it.
+static eTILESET_CONTENT Tile_Content (const std::string& sUrl, double dPriority, const TILESET** ppTileset, void* pUser)
 {
-   TILE_QUERY*      pQuery = static_cast<TILE_QUERY*> (pUser);
-   std::string      sKey   = Tile_Hold_Key (pQuery->pNode, sUrl);
-   bool             bHave  = pQuery->pState->m_mapHold_Tile.count (sKey) != 0;
-   eTILESET_CONTENT eKind  = kTILESET_CONTENT_PENDING;
+   TILE_QUERY*             pQuery = static_cast<TILE_QUERY*> (pUser);
+   TILE_HOLD_MAP::iterator it     = pQuery->pmapHold->find (sUrl);
+   eTILESET_CONTENT        eKind  = kTILESET_CONTENT_PENDING;
 
    *ppTileset = nullptr;
 
-   if (bHave  ||  pQuery->nBudget > 0)
+   if (it != pQuery->pmapHold->end ())
    {
-      RESOURCE_HOLD&  Hold      = pQuery->pState->m_mapHold_Tile[sKey];
-      const RESOURCE* pResource = pQuery->pManager->Want (Hold, pQuery->pCache, sUrl, kRESOURCE_READ_CONTENT);
+      VIEWPORT::COMPOSITOR_STATE::TILE_HOLD& Tile      = it->second;
+      const RESOURCE*                        pResource = Tile.Hold.pResource ? Tile.Hold.pResource : pQuery->pManager->Want (Tile.Hold, pQuery->pCache, sUrl, kRESOURCE_READ_CONTENT);
 
-      Hold.nFrame = pQuery->pState->m_nFrame;
-      if (!bHave)
-         pQuery->nBudget--;
+      Tile.Hold.nFrame = pQuery->pState->m_nFrame;
+      Tile.tpAsked     = pQuery->tpNow;
 
       if (pResource  &&  pResource->eKind == kRESOURCE_KIND_MODEL)
          eKind = kTILESET_CONTENT_MODEL;
@@ -2252,91 +2256,119 @@ static eTILESET_CONTENT Tile_Content (const std::string& sUrl, const TILESET** p
       else if (pResource)
          eKind = kTILESET_CONTENT_OTHER;
    }
+   else
+      pQuery->aCandidate.push_back ({ sUrl, dPriority, });
 
    return eKind;
 }
 
 static bool Tile_Held (const std::string& sUrl, void* pUser)
 {
-   TILE_QUERY* pQuery = static_cast<TILE_QUERY*> (pUser);
-   std::unordered_map<std::string, RESOURCE_HOLD>::iterator it = pQuery->pState->m_mapHold_Tile.find (Tile_Hold_Key (pQuery->pNode, sUrl));
-   bool bHeld = false;
+   TILE_QUERY*             pQuery = static_cast<TILE_QUERY*> (pUser);
+   TILE_HOLD_MAP::iterator it     = pQuery->pmapHold->find (sUrl);
+   bool                    bHeld  = false;
 
-   if (it != pQuery->pState->m_mapHold_Tile.end ()  &&  it->second.pResource != nullptr  &&  it->second.pResource->eKind == kRESOURCE_KIND_MODEL)
+   if (it != pQuery->pmapHold->end ()  &&  it->second.Hold.pResource != nullptr  &&  it->second.Hold.pResource->eKind == kRESOURCE_KIND_MODEL)
       bHeld = true;
 
    return bHeld;
 }
 
-static void Tile_Release (const std::string& sUrl, void* pUser)
+// The view frustum in world metres: four side planes through the eye and a
+// near plane through it, normals pointing in.
+static void Tile_Frustum (const RMAP::MAP::MAP_OBJECT::VEC3& vEye, const CAMERA_DATA& Camera, TILESET_FRUSTUM& Frustum)
 {
-   TILE_QUERY* pQuery = static_cast<TILE_QUERY*> (pUser);
-   std::unordered_map<std::string, RESOURCE_HOLD>::iterator it = pQuery->pState->m_mapHold_Tile.find (Tile_Hold_Key (pQuery->pNode, sUrl));
-
-   if (it != pQuery->pState->m_mapHold_Tile.end ())
+   RMAP::MAP::MAP_OBJECT::VEC3 vForward = Vec3_Unit (Camera.vDirection, { 1.0, 0.0, 0.0 });
+   RMAP::MAP::MAP_OBJECT::VEC3 vUp      = Camera_ScreenUp (Camera.vDirection, Camera.vUp);
+   RMAP::MAP::MAP_OBJECT::VEC3 vRight   = Vec3_Unit (Vec3_Cross (vForward, vUp), { 0.0, 1.0, 0.0 });
+   double                      dTanY    = std::tan (static_cast<double> (Camera.fFovY) * 0.5);
+   double                      dTanX    = dTanY * static_cast<double> (Camera.fAspect);
+   RMAP::MAP::MAP_OBJECT::VEC3 avNormal[5] =
    {
-      pQuery->pManager->Release (it->second);
-      pQuery->pState->m_mapHold_Tile.erase (it);
-   }
-}
+      vForward * dTanX + vRight * -1.0,
+      vForward * dTanX + vRight,
+      vForward * dTanY + vUp * -1.0,
+      vForward * dTanY + vUp,
+      vForward,
+   };
 
-static uint32_t Tile_Draw_Id (VIEWPORT::COMPOSITOR_STATE& rState, const std::string& sKey)
-{
-   uint32_t nId = 0;
-   std::unordered_map<std::string, uint32_t>::iterator it = rState.m_mapTileDraw.find (sKey);
-
-   if (it == rState.m_mapTileDraw.end ())
+   Frustum.nPlane = 5;
+   for (int i = 0; i < Frustum.nPlane; i++)
    {
-      nId = rState.m_nTileDraw_Next++;
-      if (rState.m_nTileDraw_Next == 0)
-         rState.m_nTileDraw_Next = 1;
-      rState.m_mapTileDraw.emplace (sKey, nId);
-   }
-   else
-      nId = it->second;
+      RMAP::MAP::MAP_OBJECT::VEC3 vNormal = Vec3_Unit (avNormal[i], vForward);
 
-   return nId;
+      Frustum.adPlane[i][0] = vNormal.dX;
+      Frustum.adPlane[i][1] = vNormal.dY;
+      Frustum.adPlane[i][2] = vNormal.dZ;
+      Frustum.adPlane[i][3] = -Vec3_Dot (vNormal, vEye);
+   }
 }
 
 // Walks a 3D Tiles tileset for this node and draws the GLBs the camera's
 // distance selects. Each content URL is its own hold, asked again every frame
-// it is still wanted.
-static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset, VIEWPORT::COMPOSITOR_STATE& rState, RESOURCE_MANAGER* pResource_Manager, const RMAP::MAP::MAP_OBJECT::VEC3& vEye, double dPixelPerRad, std::vector<MESH_BUILD>& aMesh, double& dMaxReach)
+// it is still wanted. New loads start nearest first, while fewer than
+// TILESET_LOAD_MAX of this node's are loading.
+static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset, VIEWPORT::COMPOSITOR_STATE& rState, RESOURCE_MANAGER* pResource_Manager, const RMAP::MAP::MAP_OBJECT::VEC3& vEye, double dPixelPerRad, const TILESET_FRUSTUM* pFrustum, std::vector<MESH_BUILD>& aMesh, double& dMaxReach)
 {
-   NODE*      pNode      = Model_Build.pNode;
-   FABRIC*    pFabric    = pNode->Fabric ();
-   CONTAINER* pContainer = pFabric ? pFabric->Container () : nullptr;
-   CACHE*     pCache     = pContainer ? pContainer->Cache () : nullptr;
-   TILE_QUERY Query;
+   NODE*          pNode      = Model_Build.pNode;
+   FABRIC*        pFabric    = pNode->Fabric ();
+   CONTAINER*     pContainer = pFabric ? pFabric->Container () : nullptr;
+   TILE_HOLD_MAP& mapHold    = rState.m_mapHold_Tile[pNode];
+   TILE_QUERY     Query;
    std::vector<TILESET_DRAW> aDraw;
-   double     adEye[3]   = { vEye.dX, vEye.dY, vEye.dZ, };
-   double     dReach     = 0.0;
+   double         adEye[3]   = { vEye.dX, vEye.dY, vEye.dZ, };
+   double         dReach     = 0.0;
+   int            nLoading   = 0;
 
    Query.pState   = &rState;
    Query.pManager = pResource_Manager;
-   Query.pNode    = pNode;
-   Query.pCache   = pCache;
-   Query.nBudget  = TILESET_LOAD_MAX;
+   Query.pCache   = pContainer ? pContainer->Cache () : nullptr;
+   Query.pmapHold = &mapHold;
+   Query.tpNow    = std::chrono::steady_clock::now ();
 
-   Tileset_Select (Tileset, Model_Build.mWorld, adEye, dPixelPerRad, Tile_Content, Tile_Release, Tile_Held, &Query, aDraw, &dReach);
+   Tileset_Select (Tileset, Model_Build.mWorld, adEye, dPixelPerRad, pFrustum, Tile_Content, Tile_Held, &Query, aDraw, &dReach);
    if (dReach > dMaxReach)
       dMaxReach = dReach;
 
+   for (std::pair<const std::string, VIEWPORT::COMPOSITOR_STATE::TILE_HOLD>& Entry : mapHold)
+   {
+      if (Entry.second.Hold.nFrame == rState.m_nFrame  &&  Entry.second.Hold.pResource == nullptr  &&  !pResource_Manager->IsFailed (Entry.second.Hold))
+         nLoading++;
+   }
+
+   std::stable_sort (Query.aCandidate.begin (), Query.aCandidate.end (), [] (const TILE_CANDIDATE& a, const TILE_CANDIDATE& b) { return a.dPriority < b.dPriority; });
+
+   for (const TILE_CANDIDATE& Candidate : Query.aCandidate)
+   {
+      if (nLoading < TILESET_LOAD_MAX  &&  mapHold.count (Candidate.sUrl) == 0)
+      {
+         VIEWPORT::COMPOSITOR_STATE::TILE_HOLD& Tile = mapHold[Candidate.sUrl];
+
+         pResource_Manager->Want (Tile.Hold, Query.pCache, Candidate.sUrl, kRESOURCE_READ_CONTENT);
+         Tile.Hold.nFrame = rState.m_nFrame;
+         Tile.tpAsked     = Query.tpNow;
+         if (Tile.Hold.pResource == nullptr)
+            nLoading++;
+      }
+   }
+
    for (const TILESET_DRAW& Draw : aDraw)
    {
-      std::string     sKey      = Tile_Hold_Key (pNode, Draw.sUrl);
-      RESOURCE_HOLD&  Hold      = rState.m_mapHold_Tile[sKey];
-      const RESOURCE* pResource = pResource_Manager->Want (Hold, pCache, Draw.sUrl, kRESOURCE_READ_CONTENT);
-      MAT4            mTile     = Draw.mWorld;
+      TILE_HOLD_MAP::iterator it = mapHold.find (Draw.sUrl);
 
-      Hold.nFrame = rState.m_nFrame;
-      if (Draw.bContentZUp)
-         mTile = Mat4_Multiply (Draw.mWorld, Mat4_Gltf_ZUp_Inverse ());
-
-      if (pResource  &&  pResource->eKind == kRESOURCE_KIND_MODEL  &&  pResource->pModel != nullptr)
+      if (it != mapHold.end ()  &&  it->second.Hold.pResource != nullptr  &&  it->second.Hold.pResource->eKind == kRESOURCE_KIND_MODEL  &&  it->second.Hold.pResource->pModel != nullptr)
       {
-         const GLTF_RENDER_MODEL* pModel = pResource->pModel;
-         uint32_t                 nMesh  = 0;
+         VIEWPORT::COMPOSITOR_STATE::TILE_HOLD& Tile   = it->second;
+         const GLTF_RENDER_MODEL*               pModel = Tile.Hold.pResource->pModel;
+         MAT4                                   mTile  = Draw.bContentZUp ? Mat4_Multiply (Draw.mWorld, Mat4_Gltf_ZUp_Inverse ()) : Draw.mWorld;
+         size_t                                 nMesh  = 0;
+
+         while (Tile.aDrawIx.size () < pModel->aMesh.size ())
+         {
+            Tile.aDrawIx.push_back (rState.m_nTileDraw_Next++);
+            if (rState.m_nTileDraw_Next == 0)
+               rState.m_nTileDraw_Next = 1;
+         }
 
          for (const MESH_DATA& draw : pModel->aMesh)
          {
@@ -2349,7 +2381,7 @@ static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset
             mb.mWorld         = Mat4_Multiply (mTile, mLocal);
             mb.pSrc           = &draw;
             mb.pInstanceOwner = (draw.nSkin >= 0) ? nullptr : pNode;
-            mb.nDrawIx        = Tile_Draw_Id (rState, sKey + "\n" + std::to_string (nMesh));
+            mb.nDrawIx        = Tile.aDrawIx[nMesh];
             aMesh.push_back (mb);
             nMesh++;
          }
@@ -2366,7 +2398,7 @@ static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset
 // resource from the resource manager once that has been built as a model,
 // with any VRMA animation retargeted onto it. A node too small to draw is not
 // asked for; its holds are released at the end of the frame.
-static void Model_Emit (const MODEL_BUILD& Model_Build, VIEWPORT::COMPOSITOR_STATE& rState, RESOURCE_MANAGER* pResource_Manager, VIEWPORT* pViewport, const RMAP::MAP::MAP_OBJECT::VEC3& vEye, double dPixelPerRad, bool bPoseReady, std::vector<MESH_BUILD>& aMesh, double& dMaxReach)
+static void Model_Emit (const MODEL_BUILD& Model_Build, VIEWPORT::COMPOSITOR_STATE& rState, RESOURCE_MANAGER* pResource_Manager, VIEWPORT* pViewport, const RMAP::MAP::MAP_OBJECT::VEC3& vEye, double dPixelPerRad, const TILESET_FRUSTUM* pFrustum, bool bPoseReady, std::vector<MESH_BUILD>& aMesh, double& dMaxReach)
 {
    NODE*           pNode     = Model_Build.pNode;
    const RESOURCE* pResource = pNode->Model_Own ();
@@ -2381,7 +2413,7 @@ static void Model_Emit (const MODEL_BUILD& Model_Build, VIEWPORT::COMPOSITOR_STA
    }
 
    if (pResource  &&  pResource->eKind == kRESOURCE_KIND_TILESET  &&  pResource->pTileset != nullptr)
-      Tileset_Emit (Model_Build, *pResource->pTileset, rState, pResource_Manager, vEye, dPixelPerRad, aMesh, dMaxReach);
+      Tileset_Emit (Model_Build, *pResource->pTileset, rState, pResource_Manager, vEye, dPixelPerRad, pFrustum, aMesh, dMaxReach);
    else if (pResource  &&  pResource->eKind == kRESOURCE_KIND_MODEL)
    {
       const RESOURCE*    pRetarget = nullptr;
@@ -3808,10 +3840,13 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       double dPixelPerRad = static_cast<double> (nH) / (2.0 * std::tan (static_cast<double> (Camera.fFovY) * 0.5));
 
       RESOURCE_MANAGER* pResource_Manager = pEngine->Resource_Manager ();
+      TILESET_FRUSTUM   Frustum;
+
+      Tile_Frustum (vEye, Camera, Frustum);
 
       // Models draw before the reach is taken, since they extend it.
       for (const MODEL_BUILD& Model_Build : aModelBuild)
-         Model_Emit (Model_Build, rState, pResource_Manager, pViewport, vEye, dPixelPerRad, bPoseReady, aMeshBuild, dMaxReach);
+         Model_Emit (Model_Build, rState, pResource_Manager, pViewport, vEye, dPixelPerRad, &Frustum, bPoseReady, aMeshBuild, dMaxReach);
 
       // Collapse/Expand drain after EndFrame. Collapsed meshes are omitted from
       // this frame's submit list so incremental ANARI sync releases their
@@ -4553,15 +4588,30 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
             ++it;
       }
 
-      for (auto it = rState.m_mapHold_Tile.begin (); it != rState.m_mapHold_Tile.end ();)
+      // A tile still loading that the selection no longer wants is let go at
+      // once (its load is dropped); a loaded one is kept a while, so turning
+      // or stepping back draws it without opening the file again.
+      std::chrono::steady_clock::time_point tpTile_Now = std::chrono::steady_clock::now ();
+
+      for (auto itNode = rState.m_mapHold_Tile.begin (); itNode != rState.m_mapHold_Tile.end ();)
       {
-         if (it->second.nFrame != rState.m_nFrame)
+         for (auto it = itNode->second.begin (); it != itNode->second.end ();)
          {
-            pResource_Manager->Release (it->second);
-            it = rState.m_mapHold_Tile.erase (it);
+            VIEWPORT::COMPOSITOR_STATE::TILE_HOLD& Tile = it->second;
+
+            if (Tile.Hold.nFrame != rState.m_nFrame  &&  (Tile.Hold.pResource == nullptr  ||  tpTile_Now - Tile.tpAsked >= std::chrono::seconds (TILESET_HOLD_KEEP_SEC)))
+            {
+               pResource_Manager->Release (Tile.Hold);
+               it = itNode->second.erase (it);
+            }
+            else
+               ++it;
          }
+
+         if (itNode->second.empty ())
+            itNode = rState.m_mapHold_Tile.erase (itNode);
          else
-            ++it;
+            ++itNode;
       }
 
       pResource_Manager->Frame_End ();

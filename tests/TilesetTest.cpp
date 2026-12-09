@@ -58,14 +58,18 @@ struct READY
    std::vector<std::string> aHeld;
    const SNEEZE::TILESET*   pNested = nullptr;
    std::string              sNested;
-   std::vector<std::string> aReleased;
+   const SNEEZE::TILESET_FRUSTUM* pFrustum = nullptr;
+   std::vector<std::string> aAsked;
+   std::vector<double>      aPriority;
 };
 
-static SNEEZE::eTILESET_CONTENT Query_Ready (const std::string& sUrl, const SNEEZE::TILESET** ppTileset, void* pUser)
+static SNEEZE::eTILESET_CONTENT Query_Ready (const std::string& sUrl, double dPriority, const SNEEZE::TILESET** ppTileset, void* pUser)
 {
    READY*                   pReady = static_cast<READY*> (pUser);
    SNEEZE::eTILESET_CONTENT eKind  = SNEEZE::kTILESET_CONTENT_PENDING;
 
+   pReady->aAsked.push_back (sUrl);
+   pReady->aPriority.push_back (dPriority);
    *ppTileset = nullptr;
    if (pReady->pNested != nullptr  &&  sUrl == pReady->sNested)
    {
@@ -95,11 +99,6 @@ static bool Query_Held (const std::string& sUrl, void* pUser)
    }
 
    return bHeld;
-}
-
-static void Query_Release (const std::string& sUrl, void* pUser)
-{
-   static_cast<READY*> (pUser)->aReleased.push_back (sUrl);
 }
 
 static bool Has_Draw (const std::vector<SNEEZE::TILESET_DRAW>& aDraw, const std::string& sUrl)
@@ -133,8 +132,9 @@ static void Select (const SNEEZE::TILESET& Tileset, const double adEye[3], READY
    MAT4 mNode = Ident ();
 
    aDraw.clear ();
-   Ready.aReleased.clear ();
-   SNEEZE::Tileset_Select (Tileset, mNode, adEye, TILESET_SSE_MAX, Query_Ready, Query_Release, Query_Held, &Ready, aDraw, nullptr);
+   Ready.aAsked.clear ();
+   Ready.aPriority.clear ();
+   SNEEZE::Tileset_Select (Tileset, mNode, adEye, TILESET_SSE_MAX, Ready.pFrustum, Query_Ready, Query_Held, &Ready, aDraw, nullptr);
 }
 
 static void Test_Parse ()
@@ -258,11 +258,11 @@ static void Test_Select ()
    // maximum, the tile refines while the eye is closer than 20 m.
    Select (Tileset, adNear, Ready, aDraw);
    Check (Has_Draw (aDraw, sChild)  &&  !Has_Draw (aDraw, sRoot), "near eye draws the child");
-   Check (Has_Text (Ready.aReleased, sRoot), "replaced parent content is released");
+   Check (!Has_Text (Ready.aAsked, sRoot), "replaced parent content is not asked for");
 
    Select (Tileset, adFar, Ready, aDraw);
    Check (Has_Draw (aDraw, sRoot)  &&  !Has_Draw (aDraw, sChild), "far eye keeps the parent");
-   Check (Ready.aReleased.empty (), "parent is not released while it is the selection");
+   Check (!Has_Text (Ready.aAsked, sChild), "child is not asked for while the parent is the selection");
 
    // sse at 30 m is 10.7, between the exit (8) and the enter (16). A child
    // that is already loaded stays. At 50 m the error is under the exit, so
@@ -332,6 +332,66 @@ static void Test_Replace_Partial ()
    Ready.aModel.push_back (sA);
    Select (Tileset, adNear, Ready, aDraw);
    Check (aDraw.empty (), "with the parent not loaded either, no part of the tile is drawn");
+}
+
+static void Test_Cull_And_Priority ()
+{
+   SNEEZE::TILESET         Tileset;
+   SNEEZE::TILESET_FRUSTUM Frustum;
+   std::string             sError;
+   READY                   Ready;
+   std::vector<SNEEZE::TILESET_DRAW> aDraw;
+   const char*             szJson =
+      "{"
+      "\"asset\":{\"version\":\"1.1\"},"
+      "\"root\":{"
+      "\"boundingVolume\":{\"sphere\":[0,0,0,20]},"
+      "\"geometricError\":100,"
+      "\"refine\":\"REPLACE\","
+      "\"content\":{\"uri\":\"root.glb\"},"
+      "\"children\":["
+      "{\"boundingVolume\":{\"sphere\":[-10,0,0,1]},\"geometricError\":0,\"content\":{\"uri\":\"left.glb\"}},"
+      "{\"boundingVolume\":{\"sphere\":[10,0,0,1]},\"geometricError\":0,\"content\":{\"uri\":\"right.glb\"}}"
+      "]"
+      "}"
+      "}";
+   double adEye[3] = { 12.0, 0.0, 0.0, };
+   const std::string sRoot  = "https://cdn.example/tiles/root.glb";
+   const std::string sLeft  = "https://cdn.example/tiles/left.glb";
+   const std::string sRight = "https://cdn.example/tiles/right.glb";
+
+   std::printf ("\n--- Cull and priority ---\n");
+   Check (Load (szJson, "https://cdn.example/tiles/tileset.json", Tileset, sError) == SNEEZE::kTILESET_PARSE_OK, "two-sided tileset parses");
+
+   Select (Tileset, adEye, Ready, aDraw);
+   double dLeft  = -1.0;
+   double dRight = -1.0;
+   for (size_t i = 0; i < Ready.aAsked.size (); i++)
+   {
+      if (Ready.aAsked[i] == sLeft)
+         dLeft = Ready.aPriority[i];
+      else if (Ready.aAsked[i] == sRight)
+         dRight = Ready.aPriority[i];
+   }
+   Check (Near (dRight, 1.0, 1.0e-9)  &&  Near (dLeft, 21.0, 1.0e-9), "priority is the distance to each tile's volume");
+
+   // Only x >= 0 is in view.
+   Frustum.nPlane = 1;
+   Frustum.adPlane[0][0] = 1.0;
+   Frustum.adPlane[0][1] = 0.0;
+   Frustum.adPlane[0][2] = 0.0;
+   Frustum.adPlane[0][3] = 0.0;
+   Ready.pFrustum = &Frustum;
+   Ready.aModel.push_back (sRoot);
+   Ready.aModel.push_back (sRight);
+   Select (Tileset, adEye, Ready, aDraw);
+   Check (Has_Draw (aDraw, sRight)  &&  !Has_Draw (aDraw, sRoot)  &&  !Has_Draw (aDraw, sLeft), "a child out of view does not hold back the refinement");
+   Check (!Has_Text (Ready.aAsked, sLeft), "a tile out of view is not asked for");
+
+   Frustum.adPlane[0][0] = -1.0;
+   Frustum.adPlane[0][3] = -30.0;
+   Select (Tileset, adEye, Ready, aDraw);
+   Check (aDraw.empty ()  &&  Ready.aAsked.empty (), "a tileset out of view asks for nothing");
 }
 
 static void Test_Add_And_Nested ()
@@ -462,7 +522,8 @@ int RunTilesetTests (int /*nArgc*/, char** /*aArgv*/)
    Test_Parse ();
    Test_Volume ();
    Test_Select ();
-   Test_Replace_Partial ();
+    Test_Replace_Partial ();
+    Test_Cull_And_Priority ();
    Test_Add_And_Nested ();
    Test_B3dm ();
 

@@ -166,7 +166,7 @@ namespace SNEEZE
       std::string                            m_sKey;          // key in the joinable-load index
       SNEEZE::FILE*                          m_pFile;         // open, waiting for its callback
       bool                                   m_bFile_Done;    // the file was taken (by its callback, a cancel or shutdown)
-      bool                                   m_bCancelled;    // its cache is closing
+      bool                                   m_bCancelled;    // its cache is closing, or every hold left
       int                                    m_nFile_Busy;    // threads using the file outside the lock
       int                                    m_nJob;          // jobs posted for it, not yet finished
       int                                    m_nHold;         // holds waiting on it
@@ -405,6 +405,13 @@ public:
       Hold = RESOURCE_HOLD ();
    }
 
+   bool IsFailed (const RESOURCE_HOLD& Hold)
+   {
+      std::lock_guard<std::mutex> lock (m_mx);
+
+      return Hold.pResource == nullptr  &&  Hold.pLoad != nullptr  &&  Hold.pLoad->m_eState == RESOURCE_LOAD::kSTATE_FAILED;
+   }
+
    void Frame_End ()
    {
       std::vector<RESOURCE*> apFree;
@@ -540,6 +547,7 @@ public:
       {
          std::lock_guard<std::mutex> lock (m_mx);
 
+         Load_Abandon_Check (pLoad);
          bOpen = !m_bShutdown  &&  !pLoad->m_bCancelled;
          if (bOpen)
             pLoad->m_nFile_Busy++;
@@ -626,6 +634,7 @@ public:
          {
             std::lock_guard<std::mutex> lock (m_mx);
 
+            Load_Abandon_Check (pLoad);
             if (!pLoad->m_bCancelled  &&  !m_bShutdown)
             {
                if (bReady)
@@ -652,6 +661,7 @@ public:
          {
             std::lock_guard<std::mutex> lock (m_mx);
 
+            Load_Abandon_Check (pLoad);
             if (bRead  &&  !pLoad->m_bCancelled  &&  !m_bShutdown)
             {
                if (!aData.empty ())
@@ -690,6 +700,7 @@ public:
       {
          std::lock_guard<std::mutex> lock (m_mx);
 
+         Load_Abandon_Check (pLoad);
          bBuild = !m_bShutdown  &&  !pLoad->m_bCancelled;
       }
 
@@ -835,8 +846,19 @@ private:
       Load_Free_Check (pLoad);
    }
 
-   // A started load runs to the end even when every hold has left; its
-   // resource then waits in retention.
+   // A load every hold has left is dropped before its next step (open, read
+   // or build), so a file nobody wants any more is not fetched, read or
+   // built. A step already under way finishes; a resource it builds waits in
+   // retention.
+   void Load_Abandon_Check (RESOURCE_LOAD* pLoad)
+   {
+      if (pLoad->m_nHold == 0  &&  !pLoad->m_bCancelled)
+      {
+         pLoad->m_bCancelled = true;
+         Load_Unindex (pLoad);
+      }
+   }
+
    void Load_Free_Check (RESOURCE_LOAD* pLoad)
    {
       if (pLoad->m_nHold == 0  &&  pLoad->m_nJob == 0  &&  pLoad->m_nFile_Busy == 0  &&  pLoad->m_pFile == nullptr)
@@ -1056,6 +1078,7 @@ const SNEEZE::RESOURCE* SNEEZE::RESOURCE_MANAGER::Want          (RESOURCE_HOLD& 
 const SNEEZE::RESOURCE* SNEEZE::RESOURCE_MANAGER::Want_Retarget (RESOURCE_HOLD& Hold, const RESOURCE* pModel, const RESOURCE* pAnimation)           { return m_pImpl->Want_Retarget (Hold, pModel, pAnimation); }
 void                    SNEEZE::RESOURCE_MANAGER::Release       (RESOURCE_HOLD& Hold)                                                                {        m_pImpl->Release (Hold); }
 void                    SNEEZE::RESOURCE_MANAGER::Frame_End     ()                                                                                   {        m_pImpl->Frame_End (); }
+bool                    SNEEZE::RESOURCE_MANAGER::IsFailed      (const RESOURCE_HOLD& Hold)                                                          { return m_pImpl->IsFailed (Hold); }
 const SNEEZE::RESOURCE* SNEEZE::RESOURCE_MANAGER::Own           (GLTF_RENDER_MODEL* pModel)                                                          { return m_pImpl->Own (pModel); }
 void                    SNEEZE::RESOURCE_MANAGER::Own_Release   (const RESOURCE* pResource)                                                          {        m_pImpl->Own_Release (pResource); }
 void                    SNEEZE::RESOURCE_MANAGER::Cache_Close   (CACHE* pCache)                                                                      {        m_pImpl->Cache_Close (pCache); }

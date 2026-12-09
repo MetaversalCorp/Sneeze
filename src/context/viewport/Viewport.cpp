@@ -94,10 +94,12 @@ public:
          for (std::pair<const uint64_t, RESOURCE_HOLD>& Entry : m_CompositorState.m_mapHold)
             m_pContext->Engine ()->Resource_Manager ()->Release (Entry.second);
          m_CompositorState.m_mapHold.clear ();
-         for (std::pair<const std::string, RESOURCE_HOLD>& Entry : m_CompositorState.m_mapHold_Tile)
-            m_pContext->Engine ()->Resource_Manager ()->Release (Entry.second);
+         for (auto& Node : m_CompositorState.m_mapHold_Tile)
+         {
+            for (auto& Entry : Node.second)
+               m_pContext->Engine ()->Resource_Manager ()->Release (Entry.second.Hold);
+         }
          m_CompositorState.m_mapHold_Tile.clear ();
-         m_CompositorState.m_mapTileDraw.clear ();
 
          m_pHost = nullptr;
       }

@@ -17,9 +17,11 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <exception>
+#include <unordered_map>
 
 using namespace SNEEZE;
 using json = nlohmann::json;
@@ -341,17 +343,33 @@ namespace
 {
    struct SELECT
    {
-      const double*              adEye;
-      double                     dPixelPerRad;
-      const MAT4*                pmNode;
-      FN_TILESET_CONTENT         fnContent;
-      FN_TILESET_RELEASE         fnRelease;
-      FN_TILESET_HELD            fnHeld;
-      void*                      pUser;
-      std::vector<TILESET_DRAW>* paDraw;
+      const double*                                                adEye;
+      double                                                       dPixelPerRad;
+      const MAT4*                                                  pmNode;
+      const TILESET_FRUSTUM*                                       pFrustum;
+      FN_TILESET_CONTENT                                           fnContent;
+      FN_TILESET_HELD                                              fnHeld;
+      void*                                                        pUser;
+      std::vector<TILESET_DRAW>*                                   paDraw;
+      std::unordered_map<const TILESET*, std::vector<int8_t>>      mapHeld;    // Tree_Held per tile this frame: -1 unknown, 0, 1
    };
 
    static bool Visit (SELECT& Sel, const TILESET& Tileset, int nTile, const MAT4& mParent, int nDepth);
+
+   static bool Sphere_Outside (const TILESET_FRUSTUM* pFrustum, const double adCenter[3], double dRadius)
+   {
+      bool bOutside = false;
+
+      for (int i = 0; pFrustum != nullptr  &&  i < pFrustum->nPlane  &&  i < 6; i++)
+      {
+         const double* adPlane = pFrustum->adPlane[i];
+
+         if (adPlane[0] * adCenter[0] + adPlane[1] * adCenter[1] + adPlane[2] * adCenter[2] + adPlane[3] < -dRadius)
+            bOutside = true;
+      }
+
+      return bOutside;
+   }
 
    // True when this tile, or anything under it, is already a loaded model.
    static bool Tree_Held (SELECT& Sel, const TILESET& Tileset, int nTile)
@@ -360,58 +378,50 @@ namespace
 
       if (Sel.fnHeld != nullptr  &&  nTile >= 0  &&  nTile < static_cast<int> (Tileset.aTile.size ()))
       {
-         const TILE& Tile = Tileset.aTile[static_cast<size_t> (nTile)];
+         std::vector<int8_t>& aHeld = Sel.mapHeld[&Tileset];
 
-         for (const std::string& sUrl : Tile.aContent)
-         {
-            if (Sel.fnHeld (sUrl, Sel.pUser))
-               bHeld = true;
-         }
+         if (aHeld.empty ())
+            aHeld.assign (Tileset.aTile.size (), -1);
 
-         for (int nChild : Tile.aChild)
+         if (aHeld[static_cast<size_t> (nTile)] >= 0)
+            bHeld = aHeld[static_cast<size_t> (nTile)] != 0;
+         else
          {
-            if (Tree_Held (Sel, Tileset, nChild))
-               bHeld = true;
+            const TILE& Tile = Tileset.aTile[static_cast<size_t> (nTile)];
+
+            for (const std::string& sUrl : Tile.aContent)
+            {
+               if (!bHeld  &&  Sel.fnHeld (sUrl, Sel.pUser))
+                  bHeld = true;
+            }
+
+            for (int nChild : Tile.aChild)
+            {
+               if (!bHeld  &&  Tree_Held (Sel, Tileset, nChild))
+                  bHeld = true;
+            }
+
+            aHeld[static_cast<size_t> (nTile)] = bHeld ? 1 : 0;
          }
       }
 
       return bHeld;
    }
 
-   static eTILESET_CONTENT Content_Ask (SELECT& Sel, const std::string& sUrl, const TILESET** ppNested)
+   static eTILESET_CONTENT Content_Ask (SELECT& Sel, const std::string& sUrl, double dPriority, const TILESET** ppNested)
    {
       eTILESET_CONTENT eKind = kTILESET_CONTENT_PENDING;
 
       *ppNested = nullptr;
       if (Sel.fnContent)
-         eKind = Sel.fnContent (sUrl, ppNested, Sel.pUser);
+         eKind = Sel.fnContent (sUrl, dPriority, ppNested, Sel.pUser);
       if (eKind != kTILESET_CONTENT_TILESET)
          *ppNested = nullptr;
 
       return eKind;
    }
 
-   static void Release_Unused (SELECT& Sel, const TILE& Tile)
-   {
-      if (Sel.fnRelease)
-      {
-         for (const std::string& sUrl : Tile.aContent)
-         {
-            bool bUsed = false;
-
-            for (const TILESET_DRAW& Draw : *Sel.paDraw)
-            {
-               if (Draw.sUrl == sUrl)
-                  bUsed = true;
-            }
-
-            if (!bUsed)
-               Sel.fnRelease (sUrl, Sel.pUser);
-         }
-      }
-   }
-
-   static bool Draw (SELECT& Sel, const TILESET& Tileset, int nTile, const MAT4& mLocal, int nDepth)
+   static bool Draw (SELECT& Sel, const TILESET& Tileset, int nTile, const MAT4& mLocal, double dPriority, int nDepth)
    {
       bool        bReady = true;
       const TILE& Tile   = Tileset.aTile[static_cast<size_t> (nTile)];
@@ -422,7 +432,7 @@ namespace
       for (const std::string& sUrl : Tile.aContent)
       {
          const TILESET*   pNested = nullptr;
-         eTILESET_CONTENT eKind   = Content_Ask (Sel, sUrl, &pNested);
+         eTILESET_CONTENT eKind   = Content_Ask (Sel, sUrl, dPriority, &pNested);
 
          if (eKind == kTILESET_CONTENT_MODEL)
          {
@@ -447,14 +457,104 @@ namespace
 
    // A tile that cannot be drawn leaves nothing in aDraw, so the ancestor
    // that draws in its place is never on screen together with part of it.
+   static bool Refine (SELECT& Sel, const TILESET& Tileset, int nTile, const MAT4& mLocal, double dSse, double dDist, size_t nMark, int nDepth)
+   {
+      bool        bResult = true;
+      const TILE& Tile    = Tileset.aTile[static_cast<size_t> (nTile)];
+      bool        bFine   = false;
+      double      dCut    = TILESET_SSE_MAX;
+      bool        bRefine;
+
+      for (int nChild : Tile.aChild)
+      {
+         if (!bFine  &&  Tree_Held (Sel, Tileset, nChild))
+            bFine = true;
+      }
+
+      if (bFine)
+         dCut = TILESET_SSE_MAX * TILESET_SSE_HYSTERESIS;
+
+      // A tile that has nothing of its own still steps into its children,
+      // otherwise an empty root would hide every GLB under it.
+      bRefine = !Tile.aChild.empty ()  &&  (dSse > dCut  ||  Tile.aContent.empty ());
+
+      if (bRefine  &&  Tile.bAdditive)
+      {
+         bool bSelf = true;
+         bool bChildren = true;
+
+         if (!Tile.aContent.empty ())
+            bSelf = Draw (Sel, Tileset, nTile, mLocal, dDist, nDepth);
+
+         for (int nChild : Tile.aChild)
+         {
+            if (!Visit (Sel, Tileset, nChild, mLocal, nDepth + 1))
+               bChildren = false;
+         }
+
+         bResult = Tile.aContent.empty () ? bChildren : bSelf;
+      }
+      else if (bRefine)
+      {
+         bool bChildren = true;
+
+         // Ask for this tile's own model only if a child is not ready.
+         // Asking for it while the children are drawn would keep it loaded
+         // for nothing.
+         for (int nChild : Tile.aChild)
+         {
+            if (!Visit (Sel, Tileset, nChild, mLocal, nDepth + 1))
+               bChildren = false;
+         }
+
+         // REPLACE: the children are drawn only when all of them can be,
+         // otherwise this tile is drawn alone.
+         if (!bChildren)
+         {
+            Sel.paDraw->erase (Sel.paDraw->begin () + static_cast<std::ptrdiff_t> (nMark), Sel.paDraw->end ());
+
+            if (!Tile.aContent.empty ())
+               bResult = Draw (Sel, Tileset, nTile, mLocal, dDist, nDepth);
+            else
+               bResult = false;
+         }
+      }
+      else if (Tile.aContent.empty ())
+         bResult = Tile.aChild.empty ();
+      else
+      {
+         bResult = Draw (Sel, Tileset, nTile, mLocal, dDist, nDepth);
+
+         // The coarser model is let go while the finer one is drawn. Keep
+         // drawing the finer one until the coarser one is back, instead of
+         // a blank frame while it reloads.
+         if (!bResult  &&  bFine)
+         {
+            bool bChildren = true;
+
+            Sel.paDraw->erase (Sel.paDraw->begin () + static_cast<std::ptrdiff_t> (nMark), Sel.paDraw->end ());
+
+            for (int nChild : Tile.aChild)
+            {
+               if (!Visit (Sel, Tileset, nChild, mLocal, nDepth + 1))
+                  bChildren = false;
+            }
+
+            bResult = bChildren;
+         }
+      }
+
+      return bResult;
+   }
+
+   // A tile outside the view counts as drawn: it asks for nothing, and its
+   // parent may still refine to the children that are in view.
    static bool Visit (SELECT& Sel, const TILESET& Tileset, int nTile, const MAT4& mParent, int nDepth)
    {
       bool   bResult = true;
       size_t nMark   = Sel.paDraw->size ();
 
-      if (nDepth > 64  ||  nTile < 0  ||  nTile >= static_cast<int> (Tileset.aTile.size ()))
-         bResult = true;
-      else
+      if (nDepth <= 64  &&  nTile >= 0  &&  nTile < static_cast<int> (Tileset.aTile.size ()))
       {
          const TILE& Tile    = Tileset.aTile[static_cast<size_t> (nTile)];
          MAT4        mLocal  = Mat4_Multiply (mParent, Tile.mTransform);
@@ -462,106 +562,19 @@ namespace
          double      adCenter[3];
          double      dRadius = 0.0;
          double      dError;
+         double      dDist   = 0.0;
          double      dSse    = 0.0;
-         bool        bRefine;
 
          Tileset_Volume (Tile, mVolume, adCenter, dRadius);
+         if (Sel.adEye != nullptr)
+            dDist = std::max (0.0, Vec_Distance (Sel.adEye, adCenter) - dRadius);
+
          dError = Tile.dGeometricError * Mat4_MaxScale (mVolume);
          if (dError > 0.0  &&  Sel.adEye != nullptr)
-         {
-            double dDist = Vec_Distance (Sel.adEye, adCenter) - dRadius;
+            dSse = dError * Sel.dPixelPerRad / std::max (dDist, 1.0e-7);
 
-            if (dDist < 1.0e-7)
-               dDist = 1.0e-7;
-            dSse = dError * Sel.dPixelPerRad / dDist;
-         }
-
-         bool   bFine = false;
-         double dCut  = TILESET_SSE_MAX;
-
-         for (int nChild : Tile.aChild)
-         {
-            if (Tree_Held (Sel, Tileset, nChild))
-               bFine = true;
-         }
-
-         if (bFine)
-            dCut = TILESET_SSE_MAX * TILESET_SSE_HYSTERESIS;
-
-         // A tile that has nothing of its own still steps into its children,
-         // otherwise an empty root would hide every GLB under it.
-         bRefine = !Tile.aChild.empty ()  &&  (dSse > dCut  ||  Tile.aContent.empty ());
-
-         if (bRefine  &&  Tile.bAdditive)
-         {
-            bool bSelf = true;
-            bool bChildren = true;
-
-            if (!Tile.aContent.empty ())
-               bSelf = Draw (Sel, Tileset, nTile, mLocal, nDepth);
-
-            for (int nChild : Tile.aChild)
-            {
-               if (!Visit (Sel, Tileset, nChild, mLocal, nDepth + 1))
-                  bChildren = false;
-            }
-
-            bResult = Tile.aContent.empty () ? bChildren : bSelf;
-         }
-         else if (bRefine)
-         {
-            bool bChildren = true;
-
-            // Ask for this tile's own model only if a child is not ready.
-            // Asking first and then releasing it, once the children are
-            // ready, opens and drops that file on every frame.
-            for (int nChild : Tile.aChild)
-            {
-               if (!Visit (Sel, Tileset, nChild, mLocal, nDepth + 1))
-                  bChildren = false;
-            }
-
-            // REPLACE: the children are drawn only when all of them can be,
-            // otherwise this tile is drawn alone.
-            if (bChildren)
-            {
-               Release_Unused (Sel, Tile);
-               bResult = true;
-            }
-            else
-            {
-               Sel.paDraw->erase (Sel.paDraw->begin () + static_cast<std::ptrdiff_t> (nMark), Sel.paDraw->end ());
-
-               if (!Tile.aContent.empty ())
-                  bResult = Draw (Sel, Tileset, nTile, mLocal, nDepth);
-               else
-                  bResult = false;
-            }
-         }
-         else if (Tile.aContent.empty ())
-            bResult = Tile.aChild.empty ();
-         else
-         {
-            bResult = Draw (Sel, Tileset, nTile, mLocal, nDepth);
-
-            // The coarser model was released when the finer one took over.
-            // Keep drawing the finer one until the coarser one is back,
-            // instead of a blank frame while it reloads.
-            if (!bResult  &&  bFine)
-            {
-               bool bChildren = true;
-
-               Sel.paDraw->erase (Sel.paDraw->begin () + static_cast<std::ptrdiff_t> (nMark), Sel.paDraw->end ());
-
-               for (int nChild : Tile.aChild)
-               {
-                  if (!Visit (Sel, Tileset, nChild, mLocal, nDepth + 1))
-                     bChildren = false;
-               }
-
-               bResult = bChildren;
-            }
-         }
+         if (!Sphere_Outside (Sel.pFrustum, adCenter, dRadius))
+            bResult = Refine (Sel, Tileset, nTile, mLocal, dSse, dDist, nMark, nDepth);
       }
 
       if (!bResult)
@@ -634,7 +647,7 @@ eTILESET_PARSE SNEEZE::Tileset_Load (const uint8_t* pData, size_t nLen, const st
    return eResult;
 }
 
-void SNEEZE::Tileset_Select (const TILESET& Tileset, const MAT4& mNode, const double adEye[3], double dPixelPerRad, FN_TILESET_CONTENT fnContent, FN_TILESET_RELEASE fnRelease, FN_TILESET_HELD fnHeld, void* pUser, std::vector<TILESET_DRAW>& aDraw, double* pdReach)
+void SNEEZE::Tileset_Select (const TILESET& Tileset, const MAT4& mNode, const double adEye[3], double dPixelPerRad, const TILESET_FRUSTUM* pFrustum, FN_TILESET_CONTENT fnContent, FN_TILESET_HELD fnHeld, void* pUser, std::vector<TILESET_DRAW>& aDraw, double* pdReach)
 {
    if (pdReach)
       *pdReach = 0.0;
@@ -655,8 +668,8 @@ void SNEEZE::Tileset_Select (const TILESET& Tileset, const MAT4& mNode, const do
       Sel.adEye        = adEye;
       Sel.dPixelPerRad = dPixelPerRad;
       Sel.pmNode       = &mNode;
+      Sel.pFrustum     = pFrustum;
       Sel.fnContent    = fnContent;
-      Sel.fnRelease    = fnRelease;
       Sel.fnHeld       = fnHeld;
       Sel.pUser        = pUser;
       Sel.paDraw       = &aDraw;

@@ -260,7 +260,10 @@ shader); **draws partial transmission as BLEND** with opacity scaled by
 **merges same-material primitives within each mesh** (compatible
 attribute sets only -- same normals/UVs/TEXCOORD_1/tangents/joints presence) into one concatenated
 surface so kit-style glTFs issue one draw per material in that mesh, not one
-per source primitive; and computes a world-space AABB from each primitive's
+per source primitive. Before that, indexed primitives in one mesh that read
+identical vertex streams with materials that draw alike (same index, or
+value-equal) become one draw over one copy of the vertices, their index lists
+joined; and computes a world-space AABB from each primitive's
 8-corner bounds (`vCenter`/`dRadius`) so the compositor can frame the model.
 **Skinned** primitives (`JOINTS_0` / `WEIGHTS_0` plus a node `nSkin`) keep
 rest-pose positions and normals. Before palettes are packed, `VRMC_node_constraint`

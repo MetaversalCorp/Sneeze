@@ -133,6 +133,10 @@ namespace SNEEZE
       void               Release       (RESOURCE_HOLD& Hold);
       void               Frame_End     ();
 
+      // True while the load this hold waits on has failed (a later Want tries
+      // it again once RESOURCE_RETRY_SEC has passed).
+      bool               IsFailed      (const RESOURCE_HOLD& Hold);
+
       // A model built outside the manager (a preview, or bytes handed to a node).
       // Returns it as a resource the caller holds one reference to.
       const RESOURCE*    Own           (GLTF_RENDER_MODEL* pModel);

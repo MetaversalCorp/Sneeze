@@ -39,14 +39,19 @@
 // finer level stays until the error falls under TILESET_SSE_MAX times
 // TILESET_SSE_HYSTERESIS, and stays on screen until the coarser model is
 // back. ADD draws this tile as well as the children. A tile with children
-// but no content
-// refines anyway, so an empty ancestor does not hide the GLBs under it.
-// The compositor starts at most TILESET_LOAD_MAX new content files per
-// tileset node per frame (Cesium's maximumSimultaneousTileLoads).
+// but no content refines anyway, so an empty ancestor does not hide the GLBs
+// under it. A tile whose bounding sphere is outside the view frustum is
+// skipped and asks for nothing.
+//
+// The compositor keeps at most TILESET_LOAD_MAX content files loading at
+// once per tileset node (Cesium's maximumSimultaneousTileLoads), nearest
+// first, and keeps a loaded tile TILESET_HOLD_KEEP_SEC after the selection
+// last asked for it, so looking or stepping back does not reload it.
 
 #define TILESET_SSE_MAX         16.0
 #define TILESET_SSE_HYSTERESIS  0.5
 #define TILESET_LOAD_MAX        20
+#define TILESET_HOLD_KEEP_SEC   5
 
 namespace SNEEZE
 {
@@ -112,20 +117,28 @@ namespace SNEEZE
       bool        bContentZUp = false;
    };
 
+   // View frustum planes in the same space as mNode: a point p is inside a
+   // plane when adPlane[0..2] . p + adPlane[3] >= 0, with a unit normal.
+   struct TILESET_FRUSTUM
+   {
+      double adPlane[6][4];
+      int    nPlane = 0;
+   };
+
    // fnContent is asked for every content URL the traversal wants, and may
-   // start a load. ppTileset receives the nested tileset when the result is
-   // TILESET. fnRelease drops a URL that was only a fallback and is no longer
-   // drawn; it may be null. adEye is the eye in the same space as mNode.
-   // Appends to aDraw. When pdReach is not null, writes the root volume's
-   // distance from the origin (centre length plus radius), for the far plane.
-   typedef eTILESET_CONTENT (*FN_TILESET_CONTENT) (const std::string& sUrl, const TILESET** ppTileset, void* pUser);
-   typedef void             (*FN_TILESET_RELEASE) (const std::string& sUrl, void* pUser);
+   // start a load. dPriority is the eye's distance in metres to the tile's
+   // bounding volume (0 inside); a lower value is wanted sooner. ppTileset
+   // receives the nested tileset when the result is TILESET. adEye is the
+   // eye in the same space as mNode. Appends to aDraw. When pdReach is not
+   // null, writes the root volume's distance from the origin (centre length
+   // plus radius), for the far plane.
+   typedef eTILESET_CONTENT (*FN_TILESET_CONTENT) (const std::string& sUrl, double dPriority, const TILESET** ppTileset, void* pUser);
    typedef bool             (*FN_TILESET_HELD)    (const std::string& sUrl, void* pUser);
 
    // fnHeld reports a content URL that is already a loaded model. It may be
    // null. It does not start a load; it only keeps a loaded finer level from
-   // being dropped at the threshold.
-   void Tileset_Select (const TILESET& Tileset, const MAT4& mNode, const double adEye[3], double dPixelPerRad, FN_TILESET_CONTENT fnContent, FN_TILESET_RELEASE fnRelease, FN_TILESET_HELD fnHeld, void* pUser, std::vector<TILESET_DRAW>& aDraw, double* pdReach);
+   // being dropped at the threshold. pFrustum may be null (nothing culled).
+   void Tileset_Select (const TILESET& Tileset, const MAT4& mNode, const double adEye[3], double dPixelPerRad, const TILESET_FRUSTUM* pFrustum, FN_TILESET_CONTENT fnContent, FN_TILESET_HELD fnHeld, void* pUser, std::vector<TILESET_DRAW>& aDraw, double* pdReach);
 
    // Splits a b3dm payload (3D Tiles batched model: header, feature table,
    // batch table, then a GLB). pGlb points into pData. mPlacement is the
