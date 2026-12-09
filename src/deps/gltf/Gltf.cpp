@@ -22,11 +22,13 @@
 #include <draco/mesh/mesh.h>
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstddef>
 #include <cstring>
 #include <memory>
+#include <variant>
 
 using namespace SNEEZE::DEP;
 
@@ -537,15 +539,225 @@ namespace
       }
    }
 
+   void Primitive_Clear (GLTF_PRIMITIVE& out)
+   {
+      out.aPosition.clear ();
+      out.aNormal.clear ();
+      out.aTexCoord.clear ();
+      out.aTexCoord1.clear ();
+      out.aTangent.clear ();
+      out.aColor.clear ();
+      out.aIndex.clear ();
+      out.aJoint.clear ();
+      out.aWeight.clear ();
+   }
+
+   // A triangle strip or fan becomes a triangle list, keeping the winding
+   // (a strip flips every second triangle back).
+   void Triangle_List (GLTF_PRIMITIVE& out, bool bFan)
+   {
+      const uint32_t nVertex = static_cast<uint32_t> (out.aPosition.size () / 3);
+      std::vector<uint32_t> aSrc = std::move (out.aIndex);
+      bool bOk = true;
+
+      if (aSrc.empty ())
+      {
+         aSrc.resize (nVertex);
+         for (uint32_t nI = 0; nI < nVertex; nI++)
+            aSrc[nI] = nI;
+      }
+
+      out.aIndex.clear ();
+
+      for (uint32_t nIndex : aSrc)
+      {
+         if (nIndex >= nVertex)
+            bOk = false;
+      }
+
+      if (bOk  &&  aSrc.size () >= 3)
+      {
+         out.aIndex.reserve ((aSrc.size () - 2) * 3);
+         for (size_t nI = 0; nI + 2 < aSrc.size (); nI++)
+         {
+            if (bFan)
+            {
+               out.aIndex.push_back (aSrc[0]);
+               out.aIndex.push_back (aSrc[nI + 1]);
+               out.aIndex.push_back (aSrc[nI + 2]);
+            }
+            else if ((nI & 1) == 0)
+            {
+               out.aIndex.push_back (aSrc[nI]);
+               out.aIndex.push_back (aSrc[nI + 1]);
+               out.aIndex.push_back (aSrc[nI + 2]);
+            }
+            else
+            {
+               out.aIndex.push_back (aSrc[nI + 1]);
+               out.aIndex.push_back (aSrc[nI]);
+               out.aIndex.push_back (aSrc[nI + 2]);
+            }
+         }
+      }
+
+      if (out.aIndex.empty ())
+         Primitive_Clear (out);
+   }
+
+   // Adds weight times one morph target's deltas to a stream. Only the first
+   // three components move, so a tangent keeps its handedness.
    template <typename ADAPTER>
-   bool Primitive_Map (const fastgltf::Asset& asset, const fastgltf::Primitive& prim, GLTF_PRIMITIVE& out, const ADAPTER& adapter, std::string& sError)
+   void Morph_Stream (const fastgltf::Asset& asset, const fastgltf::Primitive& prim, size_t nTarget, const char* szName, double dWeight, std::vector<float>& aOut, size_t nStride, const ADAPTER& adapter)
+   {
+      auto itTarget = prim.findTargetAttribute (nTarget, szName);
+
+      if (nStride > 0  &&  itTarget != prim.targets[nTarget].cend ()  &&  itTarget->accessorIndex < asset.accessors.size ()
+       &&  asset.accessors[itTarget->accessorIndex].type == fastgltf::AccessorType::Vec3)
+      {
+         std::vector<float> aDelta;
+         const size_t       nVertex = aOut.size () / nStride;
+
+         Stream_Read<fastgltf::math::fvec3> (asset, asset.accessors[itTarget->accessorIndex], aDelta, 3, adapter);
+         if (aDelta.size () == nVertex * 3)
+         {
+            for (size_t nI = 0; nI < nVertex; nI++)
+            {
+               for (size_t nC = 0; nC < 3; nC++)
+                  aOut[nI * nStride + nC] += static_cast<float> (dWeight) * aDelta[nI * 3 + nC];
+            }
+         }
+      }
+   }
+
+   // The mesh's default weights are applied once, here; animated weights are
+   // not loaded.
+   template <typename ADAPTER>
+   void Morph_Apply (const fastgltf::Asset& asset, const fastgltf::Mesh& mesh, const fastgltf::Primitive& prim, GLTF_PRIMITIVE& out, const ADAPTER& adapter)
+   {
+      for (size_t nT = 0; nT < prim.targets.size ()  &&  nT < mesh.weights.size (); nT++)
+      {
+         const double dWeight = static_cast<double> (mesh.weights[nT]);
+
+         if (dWeight != 0.0  &&  !out.aPosition.empty ())
+         {
+            Morph_Stream (asset, prim, nT, "POSITION", dWeight, out.aPosition, 3, adapter);
+            if (out.aNormal.size () == out.aPosition.size ())
+               Morph_Stream (asset, prim, nT, "NORMAL", dWeight, out.aNormal, 3, adapter);
+            if (out.aTangent.size () == (out.aPosition.size () / 3) * 4)
+               Morph_Stream (asset, prim, nT, "TANGENT", dWeight, out.aTangent, 4, adapter);
+         }
+      }
+   }
+
+   // A stream with one entry (nStride floats) per source vertex is rewritten
+   // with one per index; a stream that does not fit is dropped.
+   void Stream_Split (std::vector<float>& aStream, size_t nVertex, size_t nStride, const std::vector<uint32_t>& aIndex)
+   {
+      if (aStream.size () == nVertex * nStride)
+      {
+         std::vector<float> aNew;
+
+         aNew.reserve (aIndex.size () * nStride);
+         for (uint32_t nIndex : aIndex)
+            aNew.insert (aNew.end (), aStream.begin () + static_cast<std::ptrdiff_t> (nIndex * nStride), aStream.begin () + static_cast<std::ptrdiff_t> ((nIndex + 1) * nStride));
+
+         aStream = std::move (aNew);
+      }
+      else
+         aStream.clear ();
+   }
+
+   // glTF requires flat normals when a triangle primitive has none. Flat means
+   // one normal per triangle, so the vertices are split per triangle first.
+   void Flat_Normals (GLTF_PRIMITIVE& out)
+   {
+      const size_t nVertex = out.aPosition.size () / 3;
+      std::vector<uint32_t> aIndex = out.aIndex;
+      bool bOk = nVertex >= 3;
+
+      if (bOk  &&  aIndex.empty ())
+      {
+         aIndex.resize (nVertex);
+         for (size_t nI = 0; nI < nVertex; nI++)
+            aIndex[nI] = static_cast<uint32_t> (nI);
+      }
+
+      aIndex.resize (aIndex.size () - aIndex.size () % 3);
+      for (uint32_t nIndex : aIndex)
+      {
+         if (nIndex >= nVertex)
+            bOk = false;
+      }
+
+      if (bOk  &&  !aIndex.empty ())
+      {
+         std::vector<uint16_t> aJoint;
+
+         if (out.aJoint.size () == nVertex * 4)
+         {
+            aJoint.reserve (aIndex.size () * 4);
+            for (uint32_t nIndex : aIndex)
+               aJoint.insert (aJoint.end (), out.aJoint.begin () + static_cast<std::ptrdiff_t> (nIndex * 4), out.aJoint.begin () + static_cast<std::ptrdiff_t> ((nIndex + 1) * 4));
+         }
+
+         Stream_Split (out.aPosition, nVertex, 3, aIndex);
+         Stream_Split (out.aTexCoord, nVertex, 2, aIndex);
+         Stream_Split (out.aTexCoord1, nVertex, 2, aIndex);
+         Stream_Split (out.aTangent, nVertex, 4, aIndex);
+         Stream_Split (out.aColor, nVertex, 4, aIndex);
+         Stream_Split (out.aWeight, nVertex, 4, aIndex);
+         out.aJoint = std::move (aJoint);
+
+         out.aNormal.assign (out.aPosition.size (), 0.0f);
+         for (size_t nTri = 0; nTri + 2 < aIndex.size (); nTri += 3)
+         {
+            const float* pA = &out.aPosition[nTri * 3];
+            const float* pB = pA + 3;
+            const float* pC = pA + 6;
+            const double dUx = static_cast<double> (pB[0]) - pA[0];
+            const double dUy = static_cast<double> (pB[1]) - pA[1];
+            const double dUz = static_cast<double> (pB[2]) - pA[2];
+            const double dVx = static_cast<double> (pC[0]) - pA[0];
+            const double dVy = static_cast<double> (pC[1]) - pA[1];
+            const double dVz = static_cast<double> (pC[2]) - pA[2];
+            double       dNx = dUy * dVz - dUz * dVy;
+            double       dNy = dUz * dVx - dUx * dVz;
+            double       dNz = dUx * dVy - dUy * dVx;
+            const double dLen = std::sqrt (dNx * dNx + dNy * dNy + dNz * dNz);
+
+            if (dLen > 0.0)
+            {
+               dNx /= dLen;
+               dNy /= dLen;
+               dNz /= dLen;
+            }
+
+            for (size_t nV = 0; nV < 3; nV++)
+            {
+               out.aNormal[(nTri + nV) * 3 + 0] = static_cast<float> (dNx);
+               out.aNormal[(nTri + nV) * 3 + 1] = static_cast<float> (dNy);
+               out.aNormal[(nTri + nV) * 3 + 2] = static_cast<float> (dNz);
+            }
+         }
+
+         out.aIndex.resize (aIndex.size ());
+         for (size_t nI = 0; nI < aIndex.size (); nI++)
+            out.aIndex[nI] = static_cast<uint32_t> (nI);
+      }
+   }
+
+   template <typename ADAPTER>
+   bool Primitive_Map (const fastgltf::Asset& asset, const fastgltf::Mesh& mesh, const fastgltf::Primitive& prim, GLTF_PRIMITIVE& out, const ADAPTER& adapter, std::string& sError)
    {
       bool bResult = true;
       const bool bLineList  = prim.type == fastgltf::PrimitiveType::Lines;
       const bool bLineStrip = prim.type == fastgltf::PrimitiveType::LineStrip;
       const bool bLineLoop  = prim.type == fastgltf::PrimitiveType::LineLoop;
+      const bool bTriStrip  = prim.type == fastgltf::PrimitiveType::TriangleStrip;
+      const bool bTriFan    = prim.type == fastgltf::PrimitiveType::TriangleFan;
 
-      if (prim.type == fastgltf::PrimitiveType::Triangles)
+      if (prim.type == fastgltf::PrimitiveType::Triangles  ||  ((bTriStrip  ||  bTriFan)  &&  !prim.dracoCompression))
       {
          if (prim.dracoCompression)
             bResult = Draco_Map (asset, prim, out, sError);
@@ -577,6 +789,9 @@ namespace
          if (bResult)
             SkinAttributes_Read (asset, prim, out, adapter);
 
+         if (bResult  &&  (bTriStrip  ||  bTriFan))
+            Triangle_List (out, bTriFan);
+
          if (bResult)
          {
             const size_t nVertex = out.aPosition.size () / 3;
@@ -591,6 +806,9 @@ namespace
                out.aTangent.clear ();
 
             out.nMaterial = prim.materialIndex.has_value () ? static_cast<int> (*prim.materialIndex) : -1;
+            Morph_Apply (asset, mesh, prim, out, adapter);
+            if (out.aNormal.size () != out.aPosition.size ())
+               Flat_Normals (out);
             Bound_FromPosition (out);
          }
       }
@@ -640,7 +858,7 @@ namespace
                break;
 
             GLTF_PRIMITIVE primOut;
-            if (!Primitive_Map (asset, prim, primOut, adapter, sError))
+            if (!Primitive_Map (asset, mesh, prim, primOut, adapter, sError))
                bResult = false;
             else
                meshOut.aPrimitive.push_back (std::move (primOut));
@@ -1514,6 +1732,97 @@ namespace
    }
 }
 
+// The extensions the parser accepts. KHR_mesh_quantization is the important
+// one: assets optimized by glTF-Transform quantize vertex attributes
+// (SHORT/BYTE positions/normals, USHORT texcoords) and mark the extension
+// as REQUIRED, so fastgltf rejects the whole file unless it is enabled
+// here. iterateAccessor (Stream_Read) already de-quantizes to float, so
+// enabling the flag is all that's needed to load such meshes. Draco and
+// meshopt are also commonly REQUIRED on large GLBs; those need a decode
+// pass (Draco_Map / Meshopt_Decompress), not just the parser flag.
+static const fastgltf::Extensions s_eExtensions =
+     fastgltf::Extensions::KHR_mesh_quantization
+   | fastgltf::Extensions::KHR_materials_emissive_strength
+   | fastgltf::Extensions::KHR_materials_clearcoat
+   | fastgltf::Extensions::KHR_materials_transmission
+   | fastgltf::Extensions::KHR_texture_transform
+   | fastgltf::Extensions::KHR_materials_unlit
+   | fastgltf::Extensions::KHR_texture_basisu
+   | fastgltf::Extensions::EXT_texture_webp
+   | fastgltf::Extensions::EXT_meshopt_compression
+   | fastgltf::Extensions::KHR_draco_mesh_compression;
+
+// An image a texture reads, by either of the indices Textures_Map follows.
+static bool Image_Used (const fastgltf::Asset& asset, size_t nImage)
+{
+   bool bUsed = false;
+
+   for (const fastgltf::Texture& texture : asset.textures)
+   {
+      if ((texture.imageIndex.has_value ()  &&  *texture.imageIndex == nImage)
+       || (!texture.imageIndex.has_value ()  &&  texture.webpImageIndex.has_value ()  &&  *texture.webpImageIndex == nImage))
+         bUsed = true;
+   }
+
+   return bUsed;
+}
+
+// Turns each external buffer and image the caller supplied into in-memory
+// data, so everything after this reads them like an embedded one. A buffer
+// shorter than it declares stays external and fails the load: the accessors
+// were checked against the declared length.
+static void External_Fill (fastgltf::Asset& asset, const GLTF_EXTERNAL_MAP& mapExternal)
+{
+   for (fastgltf::Buffer& buffer : asset.buffers)
+   {
+      const fastgltf::sources::URI* pUri = std::get_if<fastgltf::sources::URI> (&buffer.data);
+
+      if (pUri)
+      {
+         GLTF_EXTERNAL_MAP::const_iterator it = mapExternal.find (std::string (pUri->uri.string ()));
+
+         if (it != mapExternal.end ()  &&  it->second != nullptr)
+         {
+            const std::vector<uint8_t>& aBytes  = *it->second;
+            const size_t                nOffset = pUri->fileByteOffset;
+            const size_t                nLength = buffer.byteLength;
+
+            if (nOffset <= aBytes.size ()  &&  nLength <= aBytes.size () - nOffset)
+            {
+               fastgltf::sources::Vector Source;
+               const std::byte*          pBytes = reinterpret_cast<const std::byte*> (aBytes.data ()) + nOffset;
+
+               Source.bytes.assign (pBytes, pBytes + nLength);
+               Source.mimeType = pUri->mimeType;
+               buffer.data     = std::move (Source);
+            }
+         }
+      }
+   }
+
+   for (fastgltf::Image& image : asset.images)
+   {
+      const fastgltf::sources::URI* pUri = std::get_if<fastgltf::sources::URI> (&image.data);
+
+      if (pUri)
+      {
+         GLTF_EXTERNAL_MAP::const_iterator it = mapExternal.find (std::string (pUri->uri.string ()));
+
+         if (it != mapExternal.end ()  &&  it->second != nullptr)
+         {
+            const std::vector<uint8_t>& aBytes  = *it->second;
+            const size_t                nOffset = std::min (static_cast<size_t> (pUri->fileByteOffset), aBytes.size ());
+            fastgltf::sources::Vector   Source;
+            const std::byte*            pBytes  = reinterpret_cast<const std::byte*> (aBytes.data ()) + nOffset;
+
+            Source.bytes.assign (pBytes, pBytes + (aBytes.size () - nOffset));
+            Source.mimeType = pUri->mimeType;
+            image.data      = std::move (Source);
+         }
+      }
+   }
+}
+
 GLTF::GLTF (ENGINE* pEngine)
    : m_pEngine (pEngine)
    , m_bInitialized (false)
@@ -1533,7 +1842,83 @@ bool GLTF::Initialize ()
    return true;
 }
 
-bool GLTF::Load (const uint8_t* pData, size_t nLen, GLTF_MODEL& model, std::string& sError)
+bool GLTF::External_List (const uint8_t* pData, size_t nLen, std::vector<GLTF_EXTERNAL>& aExternal, std::string& sError)
+{
+   bool bResult = false;
+
+   aExternal.clear ();
+   sError.clear ();
+
+   if (pData != nullptr  &&  nLen > 0)
+   {
+      const uint8_t*       pLoad = pData;
+      size_t               nLoad = nLen;
+      std::vector<uint8_t> aVrm;
+      Vrm_Required_Allow (pLoad, nLoad, aVrm);
+
+      auto expBuffer = fastgltf::GltfDataBuffer::FromBytes (reinterpret_cast<const std::byte*> (pLoad), nLoad);
+      if (expBuffer)
+      {
+         fastgltf::Parser pParser (s_eExtensions);
+         auto             expAsset = pParser.loadGltf (expBuffer.get (), std::filesystem::path (), fastgltf::Options::DecomposeNodeMatrices);
+
+         if (expAsset)
+         {
+            const fastgltf::Asset& asset = expAsset.get ();
+
+            bResult = true;
+            for (size_t nBuffer = 0; nBuffer < asset.buffers.size (); nBuffer++)
+            {
+               const fastgltf::sources::URI* pUri = std::get_if<fastgltf::sources::URI> (&asset.buffers[nBuffer].data);
+
+               if (pUri)
+               {
+                  GLTF_EXTERNAL External;
+
+                  External.sUri    = std::string (pUri->uri.string ());
+                  External.bBuffer = true;
+                  aExternal.push_back (std::move (External));
+               }
+            }
+
+            for (size_t nImage = 0; nImage < asset.images.size (); nImage++)
+            {
+               const fastgltf::sources::URI* pUri = std::get_if<fastgltf::sources::URI> (&asset.images[nImage].data);
+
+               if (pUri  &&  Image_Used (asset, nImage))
+               {
+                  GLTF_EXTERNAL External;
+
+                  External.sUri = std::string (pUri->uri.string ());
+                  aExternal.push_back (std::move (External));
+               }
+            }
+
+            for (size_t nI = 0; nI < aExternal.size (); nI++)
+            {
+               for (size_t nJ = aExternal.size (); nJ-- > nI + 1; )
+               {
+                  if (aExternal[nJ].sUri == aExternal[nI].sUri)
+                  {
+                     aExternal[nI].bBuffer = aExternal[nI].bBuffer  ||  aExternal[nJ].bBuffer;
+                     aExternal.erase (aExternal.begin () + static_cast<std::ptrdiff_t> (nJ));
+                  }
+               }
+            }
+         }
+         else
+            sError = std::string (fastgltf::getErrorMessage (expAsset.error ()));
+      }
+      else
+         sError = std::string (fastgltf::getErrorMessage (expBuffer.error ()));
+   }
+   else
+      sError = "empty glTF data";
+
+   return bResult;
+}
+
+bool GLTF::Load (const uint8_t* pData, size_t nLen, GLTF_MODEL& model, std::string& sError, const GLTF_EXTERNAL_MAP* pExternal)
 {
    bool bResult = false;
 
@@ -1550,31 +1935,25 @@ bool GLTF::Load (const uint8_t* pData, size_t nLen, GLTF_MODEL& model, std::stri
       auto expBuffer = fastgltf::GltfDataBuffer::FromBytes (reinterpret_cast<const std::byte*> (pLoad), nLoad);
       if (expBuffer)
       {
-         // Enable the extensions we accept. KHR_mesh_quantization is the important
-         // one: assets optimized by glTF-Transform quantize vertex attributes
-         // (SHORT/BYTE positions/normals, USHORT texcoords) and mark the extension
-         // as REQUIRED, so fastgltf rejects the whole file unless it is enabled
-         // here. iterateAccessor (Stream_Read) already de-quantizes to float, so
-         // enabling the flag is all that's needed to load such meshes. Draco and
-         // meshopt are also commonly REQUIRED on large GLBs; those need a decode
-         // pass (Draco_Map / Meshopt_Decompress), not just the parser flag.
-         fastgltf::Parser pParser (fastgltf::Extensions::KHR_mesh_quantization
-                                 | fastgltf::Extensions::KHR_materials_emissive_strength
-                                 | fastgltf::Extensions::KHR_materials_clearcoat
-                                 | fastgltf::Extensions::KHR_materials_transmission
-                                 | fastgltf::Extensions::KHR_texture_transform
-                                 | fastgltf::Extensions::KHR_materials_unlit
-                                 | fastgltf::Extensions::KHR_texture_basisu
-                                 | fastgltf::Extensions::EXT_texture_webp
-                                 | fastgltf::Extensions::EXT_meshopt_compression
-                                 | fastgltf::Extensions::KHR_draco_mesh_compression);
+         fastgltf::Parser pParser (s_eExtensions);
          auto expAsset = pParser.loadGltf (expBuffer.get (), std::filesystem::path (), fastgltf::Options::DecomposeNodeMatrices);
          if (expAsset)
          {
-            const fastgltf::Asset& asset = expAsset.get ();
+            fastgltf::Asset& asset = expAsset.get ();
             std::vector<std::vector<std::byte>> aDecompressed;
 
-            if (Meshopt_Decompress (asset, aDecompressed, sError))
+            if (pExternal)
+               External_Fill (asset, *pExternal);
+
+            for (size_t nBuffer = 0; sError.empty ()  &&  nBuffer < asset.buffers.size (); nBuffer++)
+            {
+               const fastgltf::sources::URI* pUri = std::get_if<fastgltf::sources::URI> (&asset.buffers[nBuffer].data);
+
+               if (pUri)
+                  sError = "external buffer was not supplied (or is shorter than the glTF declares): " + std::string (pUri->uri.string ());
+            }
+
+            if (sError.empty ()  &&  Meshopt_Decompress (asset, aDecompressed, sError))
             {
                BUFFER_ADAPTER adapter;
                adapter.pDecompressed = aDecompressed.empty () ? nullptr : &aDecompressed;

@@ -29,6 +29,8 @@ const RESOURCE* pResource = pResource_Manager->Want (Hold, pCache, sUrl, kRESOUR
   b3dm, become a `kRESOURCE_KIND_MODEL`. Anything else is decoded by stb_image
   into a `kRESOURCE_KIND_TEXTURE`, RGBA8.
   `kRESOURCE_READ_ANIMATION` parses a VRMA file (`kRESOURCE_KIND_ANIMATION`).
+  `kRESOURCE_READ_BYTES` keeps the file's bytes (`kRESOURCE_KIND_BYTES`,
+  `paBytes`); the manager uses it for the files a glTF names.
 - `Want_Retarget (Hold, pModel, pAnimation)` returns the animation retargeted
   onto the model (`Gltf_Vrma_Retarget`, `kRESOURCE_KIND_RETARGET`), built once
   per (model, animation) pair, null until built or when the retarget fails.
@@ -76,6 +78,24 @@ A load every hold has left is dropped before its next step: it is not opened,
 its file is not read, and its bytes are not built. A step already under way
 finishes, and a resource it builds waits in retention like any other. A later
 ask starts a new load.
+
+## External files
+
+A glTF may name its buffers (`.bin`) and images by URI. When the build of a
+glTF finds such names (`DEP::GLTF::External_List`), it builds nothing yet. The
+load keeps the file's bytes, enters `kSTATE_DEPS`, and holds one
+`kRESOURCE_READ_BYTES` load per named file, each opened through the same
+cache as the glTF itself, so the files resolve under the node's container
+identity and are cached, deduplicated and retained like any other resource (two
+glTFs naming one `.bin` read it once). Each name is percent-encoded and
+resolved against the glTF's own URL (`UrlResolve`).
+
+The next ask for the glTF (the holder asks every frame it wants it) checks
+those holds. Once every file is in, the build is posted again with their bytes
+(`DEP::GLTF_EXTERNAL_MAP`) and the holds are released when it finishes. A
+buffer whose load failed fails the glTF; an image whose load failed only
+leaves its texture empty. A glTF nobody asks for any more is dropped with its
+holds.
 
 ## 3D Tiles
 

@@ -18,6 +18,7 @@
 #include "control/Control.h"
 #include "Network.h"
 #include "Sneeze.h"
+#include "scene/UrlResolve.h"
 #include "stb/stb_image.h"
 
 #include <algorithm>
@@ -58,40 +59,65 @@ static MAT4 Mat4_Identity ()
 // decoded textures are counted as they are.
 static size_t Model_Bytes (const GLTF_RENDER_MODEL* pModel, size_t nFile);
 
-static RESOURCE* Build_Gltf (SNEEZE::ENGINE* pEngine, const uint8_t* pData, size_t nLen, const MAT4& mPlacement, const std::string& sUrl)
+// A glTF that names external buffers or images cannot be built until they have
+// been read. With no pExternal, such a glTF builds nothing and reports what it
+// needs in paNeed; the caller reads those files and builds again.
+static RESOURCE* Build_Gltf (SNEEZE::ENGINE* pEngine, const uint8_t* pData, size_t nLen, const MAT4& mPlacement, const std::string& sUrl, const DEP::GLTF_EXTERNAL_MAP* pExternal, std::vector<DEP::GLTF_EXTERNAL>* paNeed)
 {
    RESOURCE*   pResource = nullptr;
    std::string sError;
    DEP::GLTF_MODEL model;
+   bool        bNeed = false;
 
-   if (pData != nullptr  &&  nLen > 0  &&  DEP::GLTF::Load (pData, nLen, model, sError))
+   if (pExternal == nullptr  &&  paNeed != nullptr  &&  pData != nullptr  &&  nLen > 0)
    {
-      GLTF_RENDER_MODEL* pModel = new GLTF_RENDER_MODEL ();
+      std::vector<DEP::GLTF_EXTERNAL> aExternal;
 
-      if (Gltf_Render_Model_Build (std::move (model), mPlacement, *pModel))
+      if (DEP::GLTF::External_List (pData, nLen, aExternal, sError)  &&  !aExternal.empty ())
       {
-         uint32_t nVertex = 0;
-
-         for (const MESH_DATA& mesh : pModel->aMesh)
-            nVertex += mesh.uCount_Vertex;
-
-         pResource = new RESOURCE ();
-
-         pResource->eKind  = kRESOURCE_KIND_MODEL;
-         pResource->pModel = pModel;
-         pResource->nBytes = Model_Bytes (pModel, nLen);
-
-         pEngine->Log (IENGINE::kLOGLEVEL_Info, "GLTF", "loaded " + std::to_string (pModel->aMesh.size ()) + " draws, " + std::to_string (nVertex) + " vertices (" + std::to_string (nLen) + " bytes) " + sUrl);
-      }
-      else
-      {
-         delete pModel;
-
-         pEngine->Log (IENGINE::kLOGLEVEL_Error, "GLTF", "glTF produced no drawable primitives (" + std::to_string (nLen) + " bytes) " + sUrl);
+         *paNeed = std::move (aExternal);
+         bNeed   = true;
       }
    }
-   else
-      pEngine->Log (IENGINE::kLOGLEVEL_Error, "GLTF", "glTF load failed (" + std::to_string (nLen) + " bytes): " + sError + " " + sUrl);
+
+   if (!bNeed)
+   {
+      if (pData != nullptr  &&  nLen > 0  &&  DEP::GLTF::Load (pData, nLen, model, sError, pExternal))
+      {
+         GLTF_RENDER_MODEL* pModel = new GLTF_RENDER_MODEL ();
+         size_t             nFile  = nLen;
+
+         if (pExternal)
+         {
+            for (const auto& Entry : *pExternal)
+               nFile += Entry.second ? Entry.second->size () : 0;
+         }
+
+         if (Gltf_Render_Model_Build (std::move (model), mPlacement, *pModel))
+         {
+            uint32_t nVertex = 0;
+
+            for (const MESH_DATA& mesh : pModel->aMesh)
+               nVertex += mesh.uCount_Vertex;
+
+            pResource = new RESOURCE ();
+
+            pResource->eKind  = kRESOURCE_KIND_MODEL;
+            pResource->pModel = pModel;
+            pResource->nBytes = Model_Bytes (pModel, nFile);
+
+            pEngine->Log (IENGINE::kLOGLEVEL_Info, "GLTF", "loaded " + std::to_string (pModel->aMesh.size ()) + " draws, " + std::to_string (nVertex) + " vertices (" + std::to_string (nFile) + " bytes) " + sUrl);
+         }
+         else
+         {
+            delete pModel;
+
+            pEngine->Log (IENGINE::kLOGLEVEL_Error, "GLTF", "glTF produced no drawable primitives (" + std::to_string (nLen) + " bytes) " + sUrl);
+         }
+      }
+      else
+         pEngine->Log (IENGINE::kLOGLEVEL_Error, "GLTF", "glTF load failed (" + std::to_string (nLen) + " bytes): " + sError + " " + sUrl);
+   }
 
    return pResource;
 }
@@ -115,6 +141,7 @@ static void Resource_Free (RESOURCE* pResource)
 
       delete pResource->pModel;
       delete pResource->pTileset;
+      delete pResource->paBytes;
       delete pResource->pGltf;
       delete pResource->pAnimation;
       delete pResource;
@@ -135,8 +162,21 @@ namespace SNEEZE
       enum eSTATE
       {
          kSTATE_PENDING,
+         kSTATE_DEPS,        // read, waiting for the files it names (m_aDep)
          kSTATE_DONE,
          kSTATE_FAILED,
+      };
+
+      // A file this one names (a glTF's .bin or image), read as its own load
+      // through the same cache and held until this load has built.
+      struct DEP
+      {
+         std::string    sUri;
+         std::string    sUrl;
+         bool           bBuffer = false;
+         bool           bDone   = false;
+         bool           bFailed = false;
+         RESOURCE_HOLD  Hold;
       };
 
       RESOURCE_LOAD (RESOURCE_MANAGER::Impl* pImpl, CACHE* pCache, const std::string& sUrl, eRESOURCE_READ eRead, const std::string& sKey) :
@@ -171,6 +211,10 @@ namespace SNEEZE
       int                                    m_nJob;          // jobs posted for it, not yet finished
       int                                    m_nHold;         // holds waiting on it
       eSTATE                                 m_eState;
+      std::vector<DEP>                       m_aDep;
+      std::vector<uint8_t>                   m_aData;         // DEPS: the file's bytes, parked until m_aDep is read
+      std::string                            m_sKey_Resource; // DEPS: the file's identity, for the resource it builds
+      bool                                   m_bDep_Ready     = false;   // m_aDep is read; the next build uses it
       RESOURCE*                              m_pResource;     // DONE: one reference, handed on to its holds
       std::chrono::steady_clock::time_point  m_tpFailed;
    };
@@ -266,8 +310,8 @@ public:
 
    const RESOURCE* Want (RESOURCE_HOLD& Hold, CACHE* pCache, const std::string& sUrl, eRESOURCE_READ eRead)
    {
-      const RESOURCE*     pResult;
-      JOB_RESOURCE_OPEN*  pJob = nullptr;
+      const RESOURCE*            pResult;
+      std::vector<JOB_RESOURCE*> apJob;
 
       if (Hold.pCache != pCache  ||  Hold.sUrl != sUrl  ||  Hold.eRead != eRead)
       {
@@ -281,53 +325,10 @@ public:
       {
          std::lock_guard<std::mutex> lock (m_mx);
 
-         if (Hold.pResource == nullptr  &&  pCache != nullptr  &&  !sUrl.empty ()  &&  !m_bShutdown)
-         {
-            std::chrono::steady_clock::time_point tpNow = std::chrono::steady_clock::now ();
-
-            if (Hold.pLoad  &&  Load_IsRetry (Hold.pLoad, tpNow))
-            {
-               Load_Detach (Hold.pLoad);
-               Hold.pLoad = nullptr;
-            }
-
-            if (Hold.pLoad == nullptr)
-            {
-               std::string sKey = Key_Load (pCache, sUrl, eRead);
-
-               std::unordered_map<std::string, RESOURCE_LOAD*>::iterator it = m_umpLoad.find (sKey);
-
-               if (it != m_umpLoad.end ()  &&  !Load_IsRetry (it->second, tpNow))
-                  Hold.pLoad = it->second;
-               else
-               {
-                  Hold.pLoad = new RESOURCE_LOAD (this, pCache, sUrl, eRead, sKey);
-
-                  m_apLoad.push_back (Hold.pLoad);
-                  m_umpLoad[sKey] = Hold.pLoad;
-
-                  Hold.pLoad->m_nJob++;
-                  m_nJob++;
-                  pJob = new JOB_RESOURCE_OPEN (this, Hold.pLoad);
-               }
-
-               Hold.pLoad->m_nHold++;
-            }
-
-            if (Hold.pLoad->m_eState == RESOURCE_LOAD::kSTATE_DONE)
-            {
-               Hold.pResource = Hold.pLoad->m_pResource;
-               Hold.pResource->nRef++;
-
-               Load_Detach (Hold.pLoad);
-               Hold.pLoad = nullptr;
-            }
-         }
-
-         pResult = Hold.pResource;
+         pResult = Want_Locked (Hold, apJob);
       }
 
-      if (pJob)
+      for (JOB_RESOURCE* pJob : apJob)
          m_pEngine->Queue_Post_Resource (pJob);
 
       return pResult;
@@ -392,17 +393,9 @@ public:
 
    void Release (RESOURCE_HOLD& Hold)
    {
-      {
-         std::lock_guard<std::mutex> lock (m_mx);
+      std::lock_guard<std::mutex> lock (m_mx);
 
-         if (Hold.pResource)
-            Ref_Release (Hold.pResource);
-
-         if (Hold.pLoad)
-            Load_Detach (Hold.pLoad);
-      }
-
-      Hold = RESOURCE_HOLD ();
+      Hold_Release_Locked (Hold);
    }
 
    bool IsFailed (const RESOURCE_HOLD& Hold)
@@ -693,19 +686,35 @@ public:
 
    void Load_Build (RESOURCE_LOAD* pLoad, const std::string& sKey, const std::vector<uint8_t>& aData)
    {
-      bool      bBuild;
-      RESOURCE* pResource = nullptr;
-      RESOURCE* pFree     = nullptr;
+      bool                            bBuild;
+      bool                            bExternal = false;
+      RESOURCE*                       pResource = nullptr;
+      RESOURCE*                       pFree     = nullptr;
+      std::vector<DEP::GLTF_EXTERNAL> aNeed;
+      DEP::GLTF_EXTERNAL_MAP          mapExternal;
 
       {
          std::lock_guard<std::mutex> lock (m_mx);
 
          Load_Abandon_Check (pLoad);
          bBuild = !m_bShutdown  &&  !pLoad->m_bCancelled;
+
+         // The files it names are held by this load until it has built, so the
+         // pointers stay valid outside the lock.
+         if (bBuild  &&  pLoad->m_bDep_Ready)
+         {
+            bExternal = true;
+
+            for (const RESOURCE_LOAD::DEP& Dep : pLoad->m_aDep)
+            {
+               if (Dep.Hold.pResource  &&  Dep.Hold.pResource->eKind == kRESOURCE_KIND_BYTES  &&  Dep.Hold.pResource->paBytes)
+                  mapExternal[Dep.sUri] = Dep.Hold.pResource->paBytes;
+            }
+         }
       }
 
       if (bBuild)
-         pResource = Build (pLoad->m_eRead, pLoad->m_sUrl, aData);
+         pResource = Build (pLoad->m_eRead, pLoad->m_sUrl, aData, bExternal ? &mapExternal : nullptr, &aNeed);
 
       {
          std::lock_guard<std::mutex> lock (m_mx);
@@ -732,9 +741,36 @@ public:
             }
 
             Load_Done (pLoad, pResource);
+            Deps_Release (pLoad);
+         }
+         else if (bBuild  &&  !aNeed.empty ()  &&  !pLoad->m_bCancelled)
+         {
+            // The file names others (a glTF's .bin and images). Park its
+            // bytes and read those through the same cache; the next ask for
+            // this resource posts the build again once they are in.
+            pLoad->m_aData         = aData;
+            pLoad->m_sKey_Resource = sKey;
+
+            for (const DEP::GLTF_EXTERNAL& Need : aNeed)
+            {
+               RESOURCE_LOAD::DEP Dep;
+
+               Dep.sUri         = Need.sUri;
+               Dep.sUrl         = Dep_Url (pLoad->m_sUrl, Need.sUri);
+               Dep.bBuffer      = Need.bBuffer;
+               Dep.Hold.pCache  = pLoad->m_pCache;
+               Dep.Hold.sUrl    = Dep.sUrl;
+               Dep.Hold.eRead   = kRESOURCE_READ_BYTES;
+               pLoad->m_aDep.push_back (std::move (Dep));
+            }
+
+            pLoad->m_eState = RESOURCE_LOAD::kSTATE_DEPS;
          }
          else if (bBuild)
+         {
             Load_Fail (pLoad);
+            Deps_Release (pLoad);
+         }
 
          pLoad->m_nJob--;
          m_nJob--;
@@ -791,6 +827,151 @@ private:
    // -----------------------------------------------------------------------
    // Helpers (under m_mx, except Build)
    // -----------------------------------------------------------------------
+
+   // Want, with the lock held: Hold's cache, URL and read are set. Jobs it
+   // creates are returned for the caller to post once the lock is released.
+   const RESOURCE* Want_Locked (RESOURCE_HOLD& Hold, std::vector<JOB_RESOURCE*>& apJob)
+   {
+      if (Hold.pResource == nullptr  &&  Hold.pCache != nullptr  &&  !Hold.sUrl.empty ()  &&  !m_bShutdown)
+      {
+         std::chrono::steady_clock::time_point tpNow = std::chrono::steady_clock::now ();
+
+         if (Hold.pLoad  &&  Load_IsRetry (Hold.pLoad, tpNow))
+         {
+            Load_Detach (Hold.pLoad);
+            Hold.pLoad = nullptr;
+         }
+
+         if (Hold.pLoad == nullptr)
+         {
+            std::string sKey = Key_Load (Hold.pCache, Hold.sUrl, Hold.eRead);
+
+            std::unordered_map<std::string, RESOURCE_LOAD*>::iterator it = m_umpLoad.find (sKey);
+
+            if (it != m_umpLoad.end ()  &&  !Load_IsRetry (it->second, tpNow))
+               Hold.pLoad = it->second;
+            else
+            {
+               Hold.pLoad = new RESOURCE_LOAD (this, Hold.pCache, Hold.sUrl, Hold.eRead, sKey);
+
+               m_apLoad.push_back (Hold.pLoad);
+               m_umpLoad[sKey] = Hold.pLoad;
+
+               Hold.pLoad->m_nJob++;
+               m_nJob++;
+               apJob.push_back (new JOB_RESOURCE_OPEN (this, Hold.pLoad));
+            }
+
+            Hold.pLoad->m_nHold++;
+         }
+
+         if (Hold.pLoad->m_eState == RESOURCE_LOAD::kSTATE_DEPS)
+            Deps_Poll (Hold.pLoad, apJob);
+
+         if (Hold.pLoad->m_eState == RESOURCE_LOAD::kSTATE_DONE)
+         {
+            Hold.pResource = Hold.pLoad->m_pResource;
+            Hold.pResource->nRef++;
+
+            Load_Detach (Hold.pLoad);
+            Hold.pLoad = nullptr;
+         }
+      }
+
+      return Hold.pResource;
+   }
+
+   void Hold_Release_Locked (RESOURCE_HOLD& Hold)
+   {
+      if (Hold.pResource)
+         Ref_Release (Hold.pResource);
+
+      if (Hold.pLoad)
+         Load_Detach (Hold.pLoad);
+
+      Hold = RESOURCE_HOLD ();
+   }
+
+   // A load waiting for the files it names asks for them each time its holder
+   // asks (the holder is the compositor, every frame it wants the resource).
+   // Once all are read the build is posted again; a buffer that failed fails
+   // the load, an image that failed only leaves its texture empty.
+   void Deps_Poll (RESOURCE_LOAD* pLoad, std::vector<JOB_RESOURCE*>& apJob)
+   {
+      if (pLoad->m_eState == RESOURCE_LOAD::kSTATE_DEPS  &&  !pLoad->m_bCancelled)
+      {
+         bool bAll  = true;
+         bool bFail = false;
+
+         for (RESOURCE_LOAD::DEP& Dep : pLoad->m_aDep)
+         {
+            if (!Dep.bDone)
+            {
+               if (Want_Locked (Dep.Hold, apJob))
+                  Dep.bDone = true;
+               else if (Dep.Hold.pLoad  &&  Dep.Hold.pLoad->m_eState == RESOURCE_LOAD::kSTATE_FAILED)
+               {
+                  Dep.bDone   = true;
+                  Dep.bFailed = true;
+                  if (Dep.bBuffer)
+                     bFail = true;
+               }
+               else
+                  bAll = false;
+            }
+         }
+
+         if (bFail)
+         {
+            Load_Fail (pLoad);
+            Deps_Release (pLoad);
+         }
+         else if (bAll)
+         {
+            pLoad->m_bDep_Ready = true;
+            pLoad->m_eState     = RESOURCE_LOAD::kSTATE_PENDING;
+            pLoad->m_nJob++;
+            m_nJob++;
+            apJob.push_back (new JOB_RESOURCE_BUILD (this, pLoad, pLoad->m_sKey_Resource, std::move (pLoad->m_aData)));
+         }
+      }
+   }
+
+   void Deps_Release (RESOURCE_LOAD* pLoad)
+   {
+      std::vector<RESOURCE_LOAD::DEP> aDep = std::move (pLoad->m_aDep);
+
+      pLoad->m_aDep.clear ();
+      pLoad->m_aData.clear ();
+      pLoad->m_aData.shrink_to_fit ();
+
+      for (RESOURCE_LOAD::DEP& Dep : aDep)
+         Hold_Release_Locked (Dep.Hold);
+   }
+
+   // A glTF's external reference as a URL: percent-encoded (the glTF parser
+   // decoded it) and resolved against the glTF's own URL.
+   static std::string Dep_Url (const std::string& sBase, const std::string& sUri)
+   {
+      static const char s_szHex[] = "0123456789ABCDEF";
+      std::string       sEncoded;
+
+      for (char c : sUri)
+      {
+         unsigned char b = static_cast<unsigned char> (c);
+
+         if ((b >= 'A'  &&  b <= 'Z')  ||  (b >= 'a'  &&  b <= 'z')  ||  (b >= '0'  &&  b <= '9')  ||  c == '-'  ||  c == '.'  ||  c == '_'  ||  c == '~'  ||  c == '/'  ||  c == ':'  ||  c == '?'  ||  c == '&'  ||  c == '=')
+            sEncoded += c;
+         else
+         {
+            sEncoded += '%';
+            sEncoded += s_szHex[b >> 4];
+            sEncoded += s_szHex[b & 15];
+         }
+      }
+
+      return UrlResolve::Resolve (sBase, sEncoded);
+   }
 
    static std::string Key_Load (CACHE* pCache, const std::string& sUrl, eRESOURCE_READ eRead)
    {
@@ -869,6 +1050,8 @@ private:
          if (pLoad->m_pResource)
             Ref_Release (pLoad->m_pResource);
 
+         Deps_Release (pLoad);
+
          delete pLoad;
       }
    }
@@ -906,13 +1089,23 @@ private:
    }
 
    // Not under m_mx: this is the expensive part, on a RESOURCE agent.
-   RESOURCE* Build (eRESOURCE_READ eRead, const std::string& sUrl, const std::vector<uint8_t>& aData)
+   // A glTF that names external files builds nothing until they are given in
+   // pExternal; until then it lists them in paNeed.
+   RESOURCE* Build (eRESOURCE_READ eRead, const std::string& sUrl, const std::vector<uint8_t>& aData, const DEP::GLTF_EXTERNAL_MAP* pExternal, std::vector<DEP::GLTF_EXTERNAL>* paNeed)
    {
       RESOURCE*   pResource = nullptr;
       std::string sError;
       size_t      nJson     = 0;
 
-      if (eRead == kRESOURCE_READ_ANIMATION)
+      if (eRead == kRESOURCE_READ_BYTES)
+      {
+         pResource = new RESOURCE ();
+
+         pResource->eKind   = kRESOURCE_KIND_BYTES;
+         pResource->paBytes = new std::vector<uint8_t> (aData);
+         pResource->nBytes  = aData.size ();
+      }
+      else if (eRead == kRESOURCE_READ_ANIMATION)
       {
          DEP::GLTF_MODEL* pGltf = new DEP::GLTF_MODEL ();
 
@@ -938,7 +1131,7 @@ private:
          MAT4           mPlacement;
 
          if (Tileset_B3dm (aData.data (), aData.size (), pGlb, nGlb, mPlacement)  &&  pGlb != nullptr  &&  nGlb > 0)
-            pResource = Build_Gltf (m_pEngine, pGlb, nGlb, mPlacement, sUrl);
+            pResource = Build_Gltf (m_pEngine, pGlb, nGlb, mPlacement, sUrl, nullptr, nullptr);
          else
             m_pEngine->Log (IENGINE::kLOGLEVEL_Error, "TILESET", "b3dm payload is truncated (" + std::to_string (aData.size ()) + " bytes) " + sUrl);
       }
@@ -983,12 +1176,12 @@ private:
          delete pTileset;
 
          if (eParse == kTILESET_PARSE_NOT)
-            pResource = Build_Gltf (m_pEngine, aData.data (), aData.size (), Mat4_Identity (), sUrl);
+            pResource = Build_Gltf (m_pEngine, aData.data (), aData.size (), Mat4_Identity (), sUrl, pExternal, paNeed);
          else if (eParse == kTILESET_PARSE_ERROR)
             m_pEngine->Log (IENGINE::kLOGLEVEL_Error, "TILESET", "tileset parse failed (" + std::to_string (aData.size ()) + " bytes): " + sError + " " + sUrl);
       }
       else if (Magic_Is (aData, 'g', 'l', 'T', 'F'))
-         pResource = Build_Gltf (m_pEngine, aData.data (), aData.size (), Mat4_Identity (), sUrl);
+         pResource = Build_Gltf (m_pEngine, aData.data (), aData.size (), Mat4_Identity (), sUrl, pExternal, paNeed);
       else
       {
          int      nW        = 0;

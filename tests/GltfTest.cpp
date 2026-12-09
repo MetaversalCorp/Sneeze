@@ -2138,6 +2138,112 @@ static void TestLinePrimitives ()
    }
 }
 
+// A one-mesh glTF JSON with a single primitive over bufferView 0's positions
+// (count vertices), written as a glTF that names its buffer by URI.
+static std::string Gltf_Json (const char* szPrimitive, const char* szExtraAccessor, const char* szExtraView, size_t nPositionCount, size_t nBinBytes)
+{
+   std::string sJson =
+      "{\"asset\":{\"version\":\"2.0\"},\"scene\":0,\"scenes\":[{\"nodes\":[0]}],\"nodes\":[{\"mesh\":0}],"
+      "\"meshes\":[{" + std::string (szPrimitive) + "}],"
+      "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":" + std::to_string (nPositionCount) + ",\"type\":\"VEC3\",\"min\":[0,0,0],\"max\":[1,1,1]}" + szExtraAccessor + "],"
+      "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":" + std::to_string (nPositionCount * 12) + "}" + szExtraView + "],"
+      "\"buffers\":[{\"uri\":\"parts/tri.bin\",\"byteLength\":" + std::to_string (nBinBytes) + "}]}";
+
+   return sJson;
+}
+
+// Test 30: external buffers, strips, fans, flat normals and morph targets
+static void TestGltfCore ()
+{
+   std::printf ("\n[Test 30] glTF external buffers, strips, fans, flat normals, morph targets\n");
+
+   std::vector<uint8_t> aBin;
+   const float          aTri[] = { 0.0f, 0.0f, 0.0f,  1.0f, 0.0f, 0.0f,  0.0f, 1.0f, 0.0f };
+   for (float fValue : aTri)
+      Bin_Float (aBin, fValue);
+
+   std::string                        sJson = Gltf_Json ("\"primitives\":[{\"attributes\":{\"POSITION\":0}}]", "", "", 3, aBin.size ());
+   const std::vector<uint8_t>         aJson (sJson.begin (), sJson.end ());
+   SNEEZE::DEP::GLTF_MODEL            model;
+   std::string                        sError;
+   std::vector<SNEEZE::DEP::GLTF_EXTERNAL> aExternal;
+
+   Check (!SNEEZE::DEP::GLTF::Load (aJson.data (), aJson.size (), model, sError)  &&  sError.find ("external") != std::string::npos, "A glTF with an external buffer fails when none is supplied");
+   Check (SNEEZE::DEP::GLTF::External_List (aJson.data (), aJson.size (), aExternal, sError)  &&  aExternal.size () == 1  &&  aExternal[0].sUri == "parts/tri.bin"  &&  aExternal[0].bBuffer, "External_List names the buffer");
+
+   SNEEZE::DEP::GLTF_EXTERNAL_MAP mapExternal;
+   mapExternal["parts/tri.bin"] = &aBin;
+   bool bOk = SNEEZE::DEP::GLTF::Load (aJson.data (), aJson.size (), model, sError, &mapExternal);
+   Check (bOk, "A glTF with an external buffer loads when it is supplied");
+   if (bOk  &&  model.aMesh.size () == 1  &&  model.aMesh[0].aPrimitive.size () == 1)
+   {
+      const SNEEZE::DEP::GLTF_PRIMITIVE& prim = model.aMesh[0].aPrimitive[0];
+
+      Check (prim.aPosition.size () == 9  &&  prim.aPosition[3] == 1.0f  &&  prim.aPosition[7] == 1.0f, "External buffer positions are read");
+      Check (prim.aNormal.size () == 9  &&  prim.aNormal[2] == 1.0f  &&  prim.aNormal[5] == 1.0f  &&  prim.aNormal[8] == 1.0f, "A primitive with no normals gets flat ones");
+      Check (Index_Is (prim.aIndex, { 0, 1, 2 }), "Flat normals leave one index per vertex");
+   }
+
+   std::vector<uint8_t> aShort (aBin.begin (), aBin.begin () + 12);
+   mapExternal["parts/tri.bin"] = &aShort;
+   Check (!SNEEZE::DEP::GLTF::Load (aJson.data (), aJson.size (), model, sError, &mapExternal), "A buffer shorter than it declares is rejected");
+
+   // A strip and a fan over four vertices.
+   std::vector<uint8_t> aQuad;
+   const float          aStrip[] = { 0.0f, 0.0f, 0.0f,  1.0f, 0.0f, 0.0f,  0.0f, 1.0f, 0.0f,  1.0f, 1.0f, 0.0f };
+   const float          aFan[]   = { 0.0f, 0.0f, 0.0f,  1.0f, 0.0f, 0.0f,  1.0f, 1.0f, 0.0f,  0.0f, 1.0f, 0.0f };
+   for (float fValue : aStrip)
+      Bin_Float (aQuad, fValue);
+   for (int nMode = 5; nMode <= 6; nMode++)
+   {
+      if (nMode == 6)
+      {
+         aQuad.clear ();
+         for (float fValue : aFan)
+            Bin_Float (aQuad, fValue);
+      }
+
+      std::string                sQuad = Gltf_Json (nMode == 5 ? "\"primitives\":[{\"attributes\":{\"POSITION\":0},\"mode\":5}]" : "\"primitives\":[{\"attributes\":{\"POSITION\":0},\"mode\":6}]", "", "", 4, aQuad.size ());
+      const std::vector<uint8_t> aQuadJson (sQuad.begin (), sQuad.end ());
+
+      mapExternal["parts/tri.bin"] = &aQuad;
+      bOk = SNEEZE::DEP::GLTF::Load (aQuadJson.data (), aQuadJson.size (), model, sError, &mapExternal);
+      Check (bOk  &&  model.aMesh.size () == 1  &&  model.aMesh[0].aPrimitive.size () == 1  &&  model.aMesh[0].aPrimitive[0].aPosition.size () == 18, nMode == 5 ? "A triangle strip becomes two triangles" : "A triangle fan becomes two triangles");
+      if (bOk  &&  model.aMesh[0].aPrimitive[0].aPosition.size () == 18)
+      {
+         const std::vector<float>& aP = model.aMesh[0].aPrimitive[0].aPosition;
+
+         if (nMode == 5)
+            Check (aP[9] == 0.0f  &&  aP[10] == 1.0f  &&  aP[12] == 1.0f  &&  aP[13] == 0.0f  &&  aP[15] == 1.0f  &&  aP[16] == 1.0f, "The strip's second triangle is (2, 1, 3), the winding kept");
+         else
+            Check (aP[9] == 0.0f  &&  aP[10] == 0.0f  &&  aP[12] == 1.0f  &&  aP[13] == 1.0f  &&  aP[15] == 0.0f  &&  aP[16] == 1.0f, "The fan's second triangle is (0, 2, 3)");
+      }
+   }
+
+   // A morph target at weight 0.5 moves every vertex up by half its delta.
+   std::vector<uint8_t> aMorph (aBin);
+   for (int nVertex = 0; nVertex < 3; nVertex++)
+   {
+      Bin_Float (aMorph, 0.0f);
+      Bin_Float (aMorph, 0.0f);
+      Bin_Float (aMorph, 1.0f);
+   }
+
+   std::string sMorph = Gltf_Json ("\"primitives\":[{\"attributes\":{\"POSITION\":0},\"targets\":[{\"POSITION\":1}]}],\"weights\":[0.5]",
+                                   ",{\"bufferView\":1,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}", ",{\"buffer\":0,\"byteOffset\":36,\"byteLength\":36}", 3, aMorph.size ());
+   const std::vector<uint8_t> aMorphJson (sMorph.begin (), sMorph.end ());
+
+   mapExternal["parts/tri.bin"] = &aMorph;
+   bOk = SNEEZE::DEP::GLTF::Load (aMorphJson.data (), aMorphJson.size (), model, sError, &mapExternal);
+   Check (bOk  &&  model.aMesh.size () == 1  &&  model.aMesh[0].aPrimitive.size () == 1  &&  model.aMesh[0].aPrimitive[0].aPosition.size () == 9, "A morph target glTF loads");
+   if (bOk  &&  model.aMesh[0].aPrimitive[0].aPosition.size () == 9)
+   {
+      const std::vector<float>& aP = model.aMesh[0].aPrimitive[0].aPosition;
+
+      Check (aP[2] == 0.5f  &&  aP[5] == 0.5f  &&  aP[8] == 0.5f  &&  aP[3] == 1.0f, "Default morph weights are applied to the positions");
+   }
+}
+
 int RunGltfTests (int /*nArgc*/, char** /*aArgv*/)
 {
    std::printf ("=== glTF Loader Test Suite ===\n");
@@ -2169,6 +2275,7 @@ int RunGltfTests (int /*nArgc*/, char** /*aArgv*/)
    TestTransmissionSkip ();
    TestRigidAnimationPose ();
    TestLinePrimitives ();
+   TestGltfCore ();
 
    std::printf ("\n=== Results: %d passed, %d failed ===\n", nPassed, nFailed);
 

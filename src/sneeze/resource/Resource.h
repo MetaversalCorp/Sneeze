@@ -20,6 +20,7 @@
 
 #include <chrono>
 #include <string>
+#include <vector>
 
 // How long an unused resource is kept for reuse, and how much memory unused
 // resources may take before the oldest are freed early.
@@ -39,11 +40,13 @@ namespace SNEEZE
 
    // How a file is read: by its content (a 3D Tiles tileset JSON becomes a
    // tileset, a glTF/GLB or the GLB inside a b3dm becomes a model, anything
-   // else a texture), or as a VRMA animation.
+   // else a texture), as a VRMA animation, or as bytes (a file another
+   // resource names, such as a glTF's .bin or image).
    enum eRESOURCE_READ
    {
       kRESOURCE_READ_CONTENT,
       kRESOURCE_READ_ANIMATION,
+      kRESOURCE_READ_BYTES,
    };
 
    enum eRESOURCE_KIND
@@ -53,6 +56,7 @@ namespace SNEEZE
       kRESOURCE_KIND_TILESET,                // parsed 3D Tiles tileset (see Tileset.h)
       kRESOURCE_KIND_ANIMATION,              // a parsed VRMA file (the source of a retarget)
       kRESOURCE_KIND_RETARGET,               // a VRMA animation retargeted onto one model
+      kRESOURCE_KIND_BYTES,                  // a file's bytes, unparsed
    };
 
    // ---------------------------------------------------------------------------
@@ -70,6 +74,7 @@ namespace SNEEZE
       DIM2                                   dim                = { 0, 0 };    // TEXTURE
       GLTF_RENDER_MODEL*                     pModel             = nullptr;     // MODEL
       TILESET*                               pTileset           = nullptr;     // TILESET
+      std::vector<uint8_t>*                  paBytes            = nullptr;     // BYTES
       DEP::GLTF_MODEL*                       pGltf              = nullptr;     // ANIMATION
       DEP::GLTF_ANIMATION*                   pAnimation         = nullptr;     // RETARGET, once built
       uint64_t                               qwSerial_Model     = 0;           // RETARGET source model

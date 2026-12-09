@@ -17,6 +17,7 @@
 
 #include <cstdint>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "Types.h"
@@ -27,16 +28,21 @@ namespace SNEEZE
 
    namespace DEP
    {
-      // A single drawable surface within a mesh. Triangles and the three glTF
-      // line modes are loaded. LINE_STRIP and LINE_LOOP are stored as a line
-      // list (index pairs): Filament has no line loop, and a 1px line has no
-      // join, so the closed edge is just one more segment. Points, triangle
-      // strips, triangle fans, and Draco-compressed lines are not loaded.
+      // A single drawable surface within a mesh. Triangles, triangle strips,
+      // triangle fans (the last two become a triangle list) and the three
+      // glTF line modes are loaded. LINE_STRIP and LINE_LOOP are stored as a
+      // line list (index pairs): Filament has no line loop, and a 1px line has
+      // no join, so the closed edge is just one more segment. Points and
+      // Draco-compressed lines, strips and fans are not loaded.
+      // Morph targets are applied at the mesh's default weights (the
+      // positions, normals and tangents are the weighted sum); the weights
+      // are not animated.
       // Vertex streams are flat and renderer-ready: positions/normals are
       // x,y,z triples, texcoords are u,v pairs, COLOR_0 is rgba, indices are
       // 32-bit. aBoundMin/Max is the position AABB (model space) when bBound
-      // is true. Normals, texcoords, and color may be empty when the source
-      // primitive omits them. aJoint / aWeight are JOINTS_0 / WEIGHTS_0
+      // is true. A triangle primitive with no normals gets flat ones (its
+      // vertices are split per triangle). Texcoords and color may be empty
+      // when the source primitive omits them. aJoint / aWeight are JOINTS_0 / WEIGHTS_0
       // (4 influences per vertex) when the primitive is skinned; both empty
       // means a rigid mesh. Lines are not skinned.
       struct GLTF_PRIMITIVE
@@ -240,6 +246,19 @@ namespace SNEEZE
          std::vector<GLTF_HUMANOID>   aHumanoid;  // VRMC_vrm / VRMC_vrm_animation bone map
       };
 
+      // One file a glTF names by URI instead of embedding: an external buffer
+      // (.bin) or image. sUri is as the glTF writes it, percent-decoded, and is
+      // the key in GLTF_EXTERNAL_MAP.
+      struct GLTF_EXTERNAL
+      {
+         std::string sUri;
+         bool        bBuffer = false;   // a buffer the geometry needs; otherwise an image, whose absence only leaves a texture empty
+      };
+
+      // The bytes of the external files, by GLTF_EXTERNAL::sUri. The pointers
+      // are read during Load only.
+      typedef std::unordered_map<std::string, const std::vector<uint8_t>*> GLTF_EXTERNAL_MAP;
+
       class GLTF
       {
       public:
@@ -249,7 +268,14 @@ namespace SNEEZE
          bool Initialize ();
 
          // Parses a glTF, GLB, or VRM 1.0 (.vrm = GLB) blob into a GLTF_MODEL.
-         static bool Load (const uint8_t* pData, size_t nLen, GLTF_MODEL& model, std::string& sError);
+         // A glTF that names external buffers or images loads only when
+         // pExternal has them (see External_List); a missing buffer fails the
+         // load, a missing image leaves its texture empty.
+         static bool Load (const uint8_t* pData, size_t nLen, GLTF_MODEL& model, std::string& sError, const GLTF_EXTERNAL_MAP* pExternal = nullptr);
+
+         // The external buffers and images a glTF/GLB needs, each once. Images
+         // no texture uses are left out. Returns false when it cannot be parsed.
+         static bool External_List (const uint8_t* pData, size_t nLen, std::vector<GLTF_EXTERNAL>& aExternal, std::string& sError);
 
       private:
          ENGINE* m_pEngine;

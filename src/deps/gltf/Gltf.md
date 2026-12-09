@@ -24,9 +24,21 @@ if (DEP::GLTF::Load (pData, nLen, model, sError))
 }
 ```
 
-`GLTF::Load(pData, nLen, model, sError)` is a **static** parse entry point — it
-takes a byte buffer (binary GLB, VRM 1.0 `.vrm`, or glTF JSON) and fills
-`model`. On failure it leaves `model` empty, sets `sError`, and returns false.
+`GLTF::Load(pData, nLen, model, sError, pExternal)` is a **static** parse entry
+point — it takes a byte buffer (binary GLB, VRM 1.0 `.vrm`, or glTF JSON) and
+fills `model`. On failure it leaves `model` empty, sets `sError`, and returns
+false.
+
+A glTF may name its buffers (`.bin`) and images by URI instead of embedding
+them. The loader does no I/O: `GLTF::External_List(pData, nLen, aExternal,
+sError)` returns each external file once (`GLTF_EXTERNAL::sUri`, percent-decoded,
+and whether it is a buffer or an image; an image no texture uses is left out),
+the caller reads them, and `Load` takes their bytes in `pExternal` (a
+`GLTF_EXTERNAL_MAP`, `sUri` to a `const std::vector<uint8_t>*`). A buffer that
+is missing, or shorter than the glTF declares, fails the load; a missing image
+leaves its texture empty. Without `pExternal`, a glTF with an external buffer
+fails with an error naming it. The resource manager is the caller that reads
+them (see `Resource.md`, "External files"), through the node's own cache.
 fastgltf auto-detects the container from the bytes. A VRM 1.0 file is a GLB
 with extra `VRMC_*` extensions (humanoid, MToon, spring bones). Those names
 are often listed in `extensionsRequired`; fastgltf does not implement them and
@@ -44,8 +56,13 @@ scale; LINEAR, STEP, and CUBICSPLINE; morph-weight channels are skipped), and
 records the scene's root node indices. Each `GLTF_NODE` keeps authored rest TRS
 (`aTranslation`, `aRotation` xyzw, `aScale`) alongside the composed local
 `transform`. Geometry is converted to flat, renderer-ready
-streams; **only triangle primitives** are mapped (points, lines, and triangle
-strips/fans are skipped). Image bytes are kept **encoded** (the renderer
+streams. Triangles, triangle strips and fans (the last two become a triangle
+list, winding kept) and the three line modes are mapped; points are skipped.
+A mesh's default morph weights (`mesh.weights`) are applied once to the
+positions, normals and tangents of its primitives; morph weight animation is
+not loaded. A triangle primitive with no `NORMAL` gets flat normals, as glTF
+requires, which splits its vertices per triangle (tangents are not generated).
+Image bytes are kept **encoded** (the renderer
 decodes albedo, emissive, metallic-roughness, normal, and occlusion maps to RGBA8 via `SNEEZE::IMAGE::Decode` (maps larger
 than 1024 on a side are then box-filtered down), so the loader
 pulls in no image codec). Skinned primitives keep 4 joint indices and 4
@@ -107,7 +124,7 @@ A `GLTF_MODEL` is a faithful CPU image of the loaded asset's default scene:
 | `GLTF_ANIMATION` | One clip: `sName`, `dDuration` (last sampler input time), and `aChannel`. |
 | `GLTF_CHANNEL` | One node TRS track: `nNode`, `ePath` (`kTRANSLATION` / `kROTATION` / `kSCALE`), `eInterp` (`kLINEAR` / `kSTEP` / `kCUBIC`), `aTime`, and `aValue` (3 floats/key for T/S, 4 for R; cubic stores 3x that per key). |
 | `GLTF_MESH` | A list of `GLTF_PRIMITIVE` surfaces. |
-| `GLTF_PRIMITIVE` | One triangle or line surface: flat `aPosition` (xyz), optional `aNormal` (xyz) / `aTexCoord` (TEXCOORD_0) / `aTexCoord1` (TEXCOORD_1) / `aTangent` (xyzw) / `aColor` (COLOR_0 rgba), `aIndex` (uint32), `eTopology` (`kTRIANGLES` or `kLINES`), optional `aJoint` / `aWeight` (4 influences per vertex from `JOINTS_0` / `WEIGHTS_0`), `nMaterial` index (-1 = none), and a model-space AABB (`aBoundMin`/`aBoundMax`, `bBound`). Normals/texcoords/color/joints may be empty when the source omits them. glTF `LINES` stays a line list. `LINE_STRIP` and `LINE_LOOP` are expanded to the same list (`LINE_LOOP` adds the edge back to the first vertex). Points, triangle strips, triangle fans, and Draco-compressed lines are not loaded. Lines are not skinned. |
+| `GLTF_PRIMITIVE` | One triangle or line surface: flat `aPosition` (xyz), optional `aNormal` (xyz) / `aTexCoord` (TEXCOORD_0) / `aTexCoord1` (TEXCOORD_1) / `aTangent` (xyzw) / `aColor` (COLOR_0 rgba), `aIndex` (uint32), `eTopology` (`kTRIANGLES` or `kLINES`), optional `aJoint` / `aWeight` (4 influences per vertex from `JOINTS_0` / `WEIGHTS_0`), `nMaterial` index (-1 = none), and a model-space AABB (`aBoundMin`/`aBoundMax`, `bBound`). Normals/texcoords/color/joints may be empty when the source omits them. glTF `LINES` stays a line list. `LINE_STRIP` and `LINE_LOOP` are expanded to the same list (`LINE_LOOP` adds the edge back to the first vertex). Triangle strips and fans load as triangle lists. Points, and Draco-compressed lines, strips and fans, are not loaded. Lines are not skinned. |
 | `GLTF_UVX` | Per-slot UV: `nTexCoord` (0 or 1) plus `KHR_texture_transform` `dOffset` / `dRotation` / `dScale` (identity when the extension is absent). |
 | `GLTF_MATERIAL` | Metallic-roughness PBR: `baseColor[4]`, `dMetallic`, `dRoughness`, `emissive[3]` (`emissiveFactor` times `KHR_materials_emissive_strength`), `shadeColor[3]` (MToon), texture indices `nBaseColorTexture` / `nEmissiveTexture` / `nMetallicRoughnessTexture` / `nNormalTexture` / `nOcclusionTexture` (-1 = none), `dNormalScale` / `dOcclusionStrength`, `dTransmission` (`KHR_materials_transmission` `transmissionFactor`, 0 when absent), per-slot `GLTF_UVX` (`nTexCoord` plus `KHR_texture_transform` offset/rotation/scale), `bUnlit` (`KHR_materials_unlit` without MToon), `bDoubleSided` (glTF `doubleSided`), `eAlpha` (`kOPAQUE` / `kMASK` / `kBLEND` from glTF `alphaMode`), and `dAlphaCutoff` (MASK only, glTF default 0.5). |
 | `GLTF_CONSTRAINT` | One `VRMC_node_constraint`: destination `nNode`, `nSource`, `eKind` (`kROTATION` / `kAIM` / `kROLL`), `nAxis` (aim: 0=+X .. 5=-Z; roll: 0=X, 1=Y, 2=Z), and `dWeight`. |
@@ -119,6 +136,6 @@ A `GLTF_MODEL` is a faithful CPU image of the loaded asset's default scene:
 | File | Contents |
 |------|----------|
 | `Gltf.h` | `DEP::GLTF` loader + the `GLTF_MODEL` / `GLTF_NODE` / `GLTF_SKIN` / `GLTF_ANIMATION` / `GLTF_CHANNEL` / `GLTF_MESH` / `GLTF_PRIMITIVE` / `GLTF_UVX` / `GLTF_MATERIAL` / `GLTF_CONSTRAINT` / `GLTF_HUMANOID` / `GLTF_TEXTURE` CPU model structs |
-| `Gltf.cpp` | `GLTF::Load` -- fastgltf parse (meshopt + Draco decode), default-scene traversal, stream/material/texture/skin/animation extraction, VRM extras (`bUnlit`, `eAlpha`, `aConstraint`, `aHumanoid`) |
+| `Gltf.cpp` | `GLTF::Load` -- fastgltf parse (meshopt + Draco decode), external buffer/image fill, default-scene traversal, stream/material/texture/skin/animation extraction, strips/fans, morph default weights, flat normals, VRM extras (`bUnlit`, `eAlpha`, `aConstraint`, `aHumanoid`); `GLTF::External_List` |
 | `../meshoptimizer/` | Decode-only meshoptimizer units compiled into Sneeze (CI does not have Filament's clone) |
 | `../draco/` | Decode-only Draco units compiled into Sneeze; features header stays in `draco_config/` |
