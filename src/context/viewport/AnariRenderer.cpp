@@ -1366,6 +1366,20 @@ namespace
       return Key;
    }
 
+   void GeometryGpu_Retire (SCENE_STATE& S, const SCENE_STATE::MESH_GEOMETRY_GPU& Gpu)
+   {
+      Retire (S, Gpu.pIndexArray);
+      Retire (S, Gpu.pUv1Array);
+      Retire (S, Gpu.pTangentArray);
+      Retire (S, Gpu.pColorArray);
+      Retire (S, Gpu.pUvArray);
+      Retire (S, Gpu.pWeightArray);
+      Retire (S, Gpu.pJointArray);
+      Retire (S, Gpu.pNormalArray);
+      Retire (S, Gpu.pPositionArray);
+      Retire (S, Gpu.pGeometry);
+   }
+
    bool GeometryGpu_Acquire (ANARIDevice pDevice, SCENE_STATE& S, const MESH_DATA& Mesh_Data, SCENE_STATE::MESH_GEOMETRY_GPU*& pOut)
    {
       bool bResult = false;
@@ -1389,7 +1403,7 @@ namespace
          Gpu.pGeometry      = anariNewGeometry (pDevice, bLine ? "line" : "triangle");
          anariSetParameter (pDevice, Gpu.pGeometry, "vertex.position", ANARI_ARRAY1D, &Gpu.pPositionArray);
 
-         if (bLine  &&  Mesh_Data.pfColor)
+         if (Mesh_Data.pfColor)
          {
             Gpu.pColorArray = NewArray1D_Copy (pDevice, Mesh_Data.pfColor, ANARI_FLOAT32_VEC4, nCount_Vertex);
             anariSetParameter (pDevice, Gpu.pGeometry, "vertex.color", ANARI_ARRAY1D, &Gpu.pColorArray);
@@ -1445,7 +1459,7 @@ namespace
          anariCommitParameters (pDevice, Gpu.pGeometry);
          Gpu.nRef = 1;
 
-         if (Gpu.pPositionArray  &&  Gpu.pGeometry)
+         if (Gpu.pPositionArray  &&  Gpu.pGeometry  &&  (!Mesh_Data.pfColor  ||  Gpu.pColorArray))
          {
             auto Inserted = S.mapGeometry.emplace (Key, Gpu);
             pOut = &Inserted.first->second;
@@ -1453,16 +1467,7 @@ namespace
          }
          else
          {
-            Retire (S, Gpu.pIndexArray);
-            Retire (S, Gpu.pUv1Array);
-            Retire (S, Gpu.pTangentArray);
-            Retire (S, Gpu.pColorArray);
-            Retire (S, Gpu.pUvArray);
-            Retire (S, Gpu.pWeightArray);
-            Retire (S, Gpu.pJointArray);
-            Retire (S, Gpu.pNormalArray);
-            Retire (S, Gpu.pPositionArray);
-            Retire (S, Gpu.pGeometry);
+            GeometryGpu_Retire (S, Gpu);
          }
       }
 
@@ -1477,16 +1482,7 @@ namespace
          it->second.nRef--;
          if (it->second.nRef <= 0)
          {
-            Retire (S, it->second.pIndexArray);
-            Retire (S, it->second.pUv1Array);
-            Retire (S, it->second.pTangentArray);
-            Retire (S, it->second.pColorArray);
-            Retire (S, it->second.pUvArray);
-            Retire (S, it->second.pWeightArray);
-            Retire (S, it->second.pJointArray);
-            Retire (S, it->second.pNormalArray);
-            Retire (S, it->second.pPositionArray);
-            Retire (S, it->second.pGeometry);
+            GeometryGpu_Retire (S, it->second);
             S.mapGeometry.erase (it);
          }
       }
@@ -3738,17 +3734,7 @@ void RENDERER::ANARI::ReleaseScene ()
    S.mapGroup.clear ();
 
    for (auto& Pair : S.mapGeometry)
-   {
-      Retire (S, Pair.second.pIndexArray);
-      Retire (S, Pair.second.pUv1Array);
-      Retire (S, Pair.second.pTangentArray);
-      Retire (S, Pair.second.pUvArray);
-      Retire (S, Pair.second.pWeightArray);
-      Retire (S, Pair.second.pJointArray);
-      Retire (S, Pair.second.pNormalArray);
-      Retire (S, Pair.second.pPositionArray);
-      Retire (S, Pair.second.pGeometry);
-   }
+      GeometryGpu_Retire (S, Pair.second);
    S.mapGeometry.clear ();
 
    for (auto& Pair : S.mapBone)

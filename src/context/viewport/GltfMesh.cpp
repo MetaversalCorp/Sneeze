@@ -1072,6 +1072,7 @@ namespace
        &&  a.pfWeight  &&  b.pfWeight
        &&  a.uCount_Vertex > 0  &&  b.uCount_Vertex > 0
        &&  ((a.pfNormal == nullptr) == (b.pfNormal == nullptr))
+       &&  ((a.pfColor == nullptr) == (b.pfColor == nullptr))
        &&  ((a.pfTexCoord == nullptr) == (b.pfTexCoord == nullptr))
        &&  ((a.pfTexCoord1 == nullptr) == (b.pfTexCoord1 == nullptr))
        &&  ((a.pfTangent == nullptr) == (b.pfTangent == nullptr))
@@ -1158,6 +1159,7 @@ namespace
 
          data.pfPosition    = nullptr;
          data.pfNormal      = nullptr;
+         data.pfColor       = nullptr;
          data.pfTexCoord    = nullptr;
          data.pfTexCoord1   = nullptr;
          data.pfTangent     = nullptr;
@@ -1175,6 +1177,8 @@ namespace
             const uint32_t nVertex     = src.uCount_Vertex;
 
             stream.aPosition.insert (stream.aPosition.end (), src.pfPosition, src.pfPosition + static_cast<size_t> (nVertex) * 3);
+            if (src.pfColor)
+               stream.aColor.insert (stream.aColor.end (), src.pfColor, src.pfColor + static_cast<size_t> (nVertex) * 4);
             if (src.pfNormal)
                stream.aNormal.insert (stream.aNormal.end (), src.pfNormal, src.pfNormal + static_cast<size_t> (nVertex) * 3);
             if (src.pfTexCoord)
@@ -1209,6 +1213,8 @@ namespace
          GLTF_RENDER_MODEL::MESH_STREAM& live = out.aMerged.back ();
          data.uCount_Vertex = static_cast<uint32_t> (live.aPosition.size () / 3);
          data.pfPosition    = live.aPosition.data ();
+         if (!live.aColor.empty ())
+            data.pfColor = live.aColor.data ();
          if (!live.aNormal.empty ())
             data.pfNormal = live.aNormal.data ();
          if (!live.aTexCoord.empty ())

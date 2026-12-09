@@ -14,14 +14,18 @@
 
 #include <Sneeze.h>
 #include "gltf/Gltf.h"
+#include "meshoptimizer/meshoptimizer.h"
 #include "context/viewport/Viewport.h"
 
+#include <algorithm>
+#include <nlohmann/json.hpp>
 #include <cmath>
 #include <cstdio>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -484,6 +488,24 @@ static void TestMergeSameMaterial ()
    }
 }
 
+static const std::vector<float> colorA = { 1, 0, 0, 0.25f, 0, 1, 0, 0.5f, 0, 0, 1, 0.75f };
+static const std::vector<float> colorB = { 1, 1, 0, 1, 1, 0, 1, 0.5f, 0, 1, 1, 0.25f };
+
+static bool MergedColorsMatch (const SNEEZE::MESH_DATA& draw)
+{
+   if (!draw.pfColor  ||  !draw.puIndex  ||  draw.uCount_Index != 6  ||  draw.uCount_Vertex != 6)
+      return false;
+   for (size_t i = 0; i < 6; ++i)
+   {
+      const auto& expected = i < 3 ? colorA : colorB;
+      const auto vertex = draw.puIndex[i];
+      if (vertex >= draw.uCount_Vertex  ||  !std::equal (expected.data () + (i % 3) * 4,
+          expected.data () + (i % 3 + 1) * 4, draw.pfColor + vertex * 4))
+         return false;
+   }
+   return true;
+}
+
 static void TestMergeSkinnedMeshes ()
 {
    std::printf ("\n[Test 16] Merge skinned same-material primitives across meshes\n");
@@ -497,6 +519,8 @@ static void TestMergeSkinnedMeshes ()
    primA.aWeight = { 1.0f, 0.0f, 0.0f, 0.0f,  1.0f, 0.0f, 0.0f, 0.0f,  1.0f, 0.0f, 0.0f, 0.0f };
    primB.aJoint  = { 0, 0, 0, 0,  0, 0, 0, 0,  0, 0, 0, 0 };
    primB.aWeight = { 1.0f, 0.0f, 0.0f, 0.0f,  1.0f, 0.0f, 0.0f, 0.0f,  1.0f, 0.0f, 0.0f, 0.0f };
+   primA.aColor = colorA;
+   primB.aColor = colorB;
    meshA.aPrimitive.push_back (std::move (primA));
    meshB.aPrimitive.push_back (std::move (primB));
    model.aMesh.push_back (std::move (meshA));
@@ -537,7 +561,16 @@ static void TestMergeSkinnedMeshes ()
       Check (render.aMesh[0].nSkin == 0, "Merged draw stays skin 0");
       Check (render.aMesh[0].puJoint != nullptr  &&  render.aMesh[0].pfWeight != nullptr, "Merged draw keeps joints and weights");
       Check (render.aMerged.size () == 1, "Concatenated streams live on the render model");
+      Check (MergedColorsMatch (render.aMesh[0]), "Cross-mesh skinned merge preserves aligned RGBA colors");
    }
+   auto mixed = render.model;
+   mixed.aMesh[1].aPrimitive[0].aColor.clear ();
+   SNEEZE::GLTF_RENDER_MODEL mixedRender;
+   Check (SNEEZE::Gltf_Render_Model_Build (std::move (mixed), Mat4_Identity (), mixedRender)
+      && mixedRender.aMesh.size () == 2, "Colored and uncolored skinned meshes remain separate draws");
+   if (mixedRender.aMesh.size () == 2)
+      Check (mixedRender.aMesh[0].pfColor != nullptr && mixedRender.aMesh[1].pfColor == nullptr,
+         "Mixed skinned draws retain their respective color streams");
 }
 
 static MAT4 Mat4_Translate (double dX, double dY, double dZ)
@@ -650,6 +683,252 @@ static void PackGlb (const std::string& sJson, const uint8_t* pBin, size_t nBin,
       aOut.insert (aOut.end (), pBin, pBin + nBin);
    for (uint32_t n = 0; n < nBinPad; n++)
       aOut.push_back (0);
+}
+
+static nlohmann::json VertexColorFixture (std::vector<uint8_t>& aBin)
+{
+   aBin.clear ();
+   const float aPosition[] = { 0, 0, 0, 1, 0, 0, 0, 1, 0 };
+   for (float f : aPosition)
+      WriteF32LE (aBin, f);
+   return nlohmann::json::parse (R"({
+      "asset":{"version":"2.0"},
+      "buffers":[{"byteLength":36}],
+      "bufferViews":[{"buffer":0,"byteLength":36}],
+      "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],
+      "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+      "nodes":[{"mesh":0}],"scenes":[{"nodes":[0]}],"scene":0
+   })");
+}
+
+static void VertexColorAccessor (nlohmann::json& json, const std::vector<uint8_t>& aBin,
+                                 int nType, const char* szType, bool bNormalized)
+{
+   json["bufferViews"].push_back ({{"buffer", 0}, {"byteOffset", 36}, {"byteLength", aBin.size () - 36}});
+   json["accessors"].push_back ({{"bufferView", 1}, {"componentType", nType}, {"type", szType}, {"count", 3}, {"normalized", bNormalized}});
+   json["meshes"][0]["primitives"][0]["attributes"]["COLOR_0"] = 1;
+}
+
+static bool LoadVertexColorFixture (nlohmann::json json, const std::vector<uint8_t>& aBin,
+                                   SNEEZE::DEP::GLTF_MODEL& model, std::string& sError)
+{
+   json["buffers"][0]["byteLength"] = aBin.size ();
+   std::vector<uint8_t> aGlb;
+   PackGlb (json.dump (), aBin.data (), aBin.size (), aGlb);
+   return SNEEZE::DEP::GLTF::Load (aGlb.data (), aGlb.size (), model, sError);
+}
+
+static void TestVertexColorAccessor ()
+{
+   std::printf ("\n[COLOR_0] Linear RGB/RGBA, normalized integers, sparse and compressed accessors\n");
+   SNEEZE::DEP::GLTF_MODEL model;
+   std::string sError;
+   std::vector<uint8_t> aBin;
+   auto json = VertexColorFixture (aBin);
+   bool bOk = LoadVertexColorFixture (json, aBin, model, sError);
+   Check (bOk && model.aMesh[0].aPrimitive[0].aColor.empty (), "Missing COLOR_0 retains empty stream");
+
+   for (int nComponent : { 3, 4 })
+   {
+      json = VertexColorFixture (aBin);
+      for (int n = 0; n < 3; n++)
+      {
+         WriteF32LE (aBin, 0.25f); WriteF32LE (aBin, 0.5f); WriteF32LE (aBin, 1.0f);
+         if (nComponent == 4) WriteF32LE (aBin, 0.75f);
+      }
+      VertexColorAccessor (json, aBin, 5126, nComponent == 3 ? "VEC3" : "VEC4", false);
+      bOk = LoadVertexColorFixture (json, aBin, model, sError);
+      Check (bOk, nComponent == 3 ? "FLOAT VEC3 COLOR_0 loads" : "FLOAT VEC4 COLOR_0 loads");
+      if (bOk)
+      {
+         const auto& aColor = model.aMesh[0].aPrimitive[0].aColor;
+         Check (aColor.size () == 12 && aColor[0] == 0.25f && aColor[1] == 0.5f && aColor[2] == 1.0f,
+                "Linear RGB is preserved without sRGB conversion");
+         Check (aColor.size () == 12 && aColor[3] == (nComponent == 3 ? 1.0f : 0.75f),
+                "VEC3 defaults alpha to one; VEC4 preserves alpha");
+      }
+   }
+
+   for (int nType : { 5121, 5123 })
+   {
+      for (int nComponent : { 3, 4 })
+      {
+         json = VertexColorFixture (aBin);
+         for (int n = 0; n < 3; n++)
+         {
+            for (int k = 0; k < nComponent; k++)
+            {
+               const uint32_t nValue = k == 0 ? 0 : k == 1 ? (nType == 5121 ? 128 : 32768)
+                  : k == 3 ? (nType == 5121 ? 64 : 16384) : (nType == 5121 ? 255 : 65535);
+               aBin.push_back (static_cast<uint8_t> (nValue));
+               if (nType == 5123) aBin.push_back (static_cast<uint8_t> (nValue >> 8));
+            }
+         }
+         VertexColorAccessor (json, aBin, nType, nComponent == 3 ? "VEC3" : "VEC4", true);
+         bOk = LoadVertexColorFixture (json, aBin, model, sError);
+         Check (bOk, "Normalized unsigned COLOR_0 loads for RGB and RGBA");
+         if (bOk)
+         {
+            const auto& aColor = model.aMesh[0].aPrimitive[0].aColor;
+            Check (aColor.size () == 12 && aColor[0] == 0 && aColor[2] == 1
+               && std::fabs (aColor[3] - (nComponent == 3 ? 1.0f : nType == 5121 ? 64.0f / 255 : 16384.0f / 65535)) < 1.0e-6f
+               && std::fabs (aColor[1] - (nType == 5121 ? 128.0f / 255 : 32768.0f / 65535)) < 1.0e-6f,
+               "Integer channels normalize to linear [0,1] RGBA");
+         }
+      }
+   }
+
+   for (float fInvalid : { -0.01f, 1.01f, std::numeric_limits<float>::infinity (), std::numeric_limits<float>::quiet_NaN () })
+   {
+      json = VertexColorFixture (aBin);
+      for (int n = 0; n < 9; n++) WriteF32LE (aBin, n == 0 ? fInvalid : 0.5f);
+      VertexColorAccessor (json, aBin, 5126, "VEC3", false);
+      Check (!LoadVertexColorFixture (json, aBin, model, sError) && sError.find ("COLOR_0") != std::string::npos,
+         "Non-finite or out-of-range float COLOR_0 is rejected clearly");
+   }
+
+   json = VertexColorFixture (aBin);
+   for (int n = 0; n < 3; n++)
+      aBin.insert (aBin.end (), { 99, 99, 99, 99, 0, 128, 255, 64 });
+   VertexColorAccessor (json, aBin, 5121, "VEC4", true);
+   json["bufferViews"][1]["byteStride"] = 8;
+   json["accessors"][1]["byteOffset"] = 4;
+   bOk = LoadVertexColorFixture (json, aBin, model, sError);
+   Check (bOk && model.aMesh[0].aPrimitive[0].aColor.size () == 12
+      && std::fabs (model.aMesh[0].aPrimitive[0].aColor[11] - 64.0f / 255) < 1.0e-6f,
+      "Interleaved COLOR_0 respects accessor offset and view stride");
+
+   json = VertexColorFixture (aBin);
+   aBin.insert (aBin.end (), { 1, 0, 0, 0, 255, 128, 0, 64 });
+   json["bufferViews"].push_back ({{"buffer", 0}, {"byteOffset", 36}, {"byteLength", 1}});
+   json["bufferViews"].push_back ({{"buffer", 0}, {"byteOffset", 40}, {"byteLength", 4}});
+   json["accessors"].push_back ({{"componentType", 5121}, {"type", "VEC4"}, {"count", 3}, {"normalized", true},
+      {"sparse", {{"count", 1}, {"indices", {{"bufferView", 1}, {"componentType", 5121}}}, {"values", {{"bufferView", 2}}}}}});
+   json["meshes"][0]["primitives"][0]["attributes"]["COLOR_0"] = 1;
+   bOk = LoadVertexColorFixture (json, aBin, model, sError);
+   Check (bOk && model.aMesh[0].aPrimitive[0].aColor.size () == 12
+      && model.aMesh[0].aPrimitive[0].aColor[0] == 0
+      && model.aMesh[0].aPrimitive[0].aColor[3] == 0
+      && model.aMesh[0].aPrimitive[0].aColor[4] == 1
+      && std::fabs (model.aMesh[0].aPrimitive[0].aColor[7] - 64.0f / 255) < 1.0e-6f,
+      "Sparse COLOR_0 applies overrides over implicit zero RGBA");
+
+   auto rgbSparse = json;
+   rgbSparse["accessors"][1]["type"] = "VEC3";
+   rgbSparse["bufferViews"][2]["byteLength"] = 3;
+   bOk = LoadVertexColorFixture (rgbSparse, aBin, model, sError);
+   Check (bOk && model.aMesh[0].aPrimitive[0].aColor[3] == 1
+      && model.aMesh[0].aPrimitive[0].aColor[7] == 1, "Sparse VEC3 supplies alpha one even for implicit zero RGB");
+
+   auto invalid = json;
+   std::vector<uint8_t> aSparseBin = aBin;
+   aSparseBin.insert (aSparseBin.end (), { 0, 255, 0, 255 });
+   invalid["accessors"][1]["sparse"]["count"] = 2;
+   invalid["bufferViews"][1]["byteLength"] = 2;
+   invalid["bufferViews"][2]["byteLength"] = 8;
+   aSparseBin[36] = 1; aSparseBin[37] = 1;
+   Check (!LoadVertexColorFixture (invalid, aSparseBin, model, sError) && !sError.empty (), "Duplicate sparse indices are rejected");
+   aSparseBin[36] = 2;
+   Check (!LoadVertexColorFixture (invalid, aSparseBin, model, sError) && !sError.empty (), "Descending sparse indices are rejected");
+
+   invalid = json;
+   invalid["accessors"][1]["sparse"]["count"] = 4;
+   Check (!LoadVertexColorFixture (invalid, aBin, model, sError) && sError.find ("COLOR_0: sparse count") != std::string::npos, "Sparse count beyond accessor count is rejected");
+   invalid = json; invalid["bufferViews"][2]["byteLength"] = 3;
+   Check (!LoadVertexColorFixture (invalid, aBin, model, sError) && !sError.empty (), "Truncated sparse values are rejected");
+   aBin[36] = 3;
+   Check (!LoadVertexColorFixture (json, aBin, model, sError) && !sError.empty (), "Out-of-range sparse index is rejected");
+
+   json = VertexColorFixture (aBin);
+   const uint8_t aColor[] = { 255, 0, 0, 255, 0, 255, 0, 128, 0, 0, 255, 64 };
+   std::vector<uint8_t> aCompressed (meshopt_encodeVertexBufferBound (3, 4));
+   const size_t nCompressed = meshopt_encodeVertexBuffer (aCompressed.data (), aCompressed.size (), aColor, 3, 4);
+   Check (nCompressed > 0, "Meshopt color fixture encoded");
+   aCompressed.resize (nCompressed);
+   aBin.insert (aBin.end (), aCompressed.begin (), aCompressed.end ());
+   VertexColorAccessor (json, aBin, 5121, "VEC4", true);
+   json["extensionsUsed"] = { "EXT_meshopt_compression" };
+   json["extensionsRequired"] = { "EXT_meshopt_compression" };
+   json["buffers"].push_back ({{"byteLength", 12}});
+   json["bufferViews"][1] = {{"buffer", 1}, {"byteLength", 12}, {"byteStride", 4},
+      {"extensions", {{"EXT_meshopt_compression", {{"buffer", 0}, {"byteOffset", 36}, {"byteLength", nCompressed},
+         {"byteStride", 4}, {"count", 3}, {"mode", "ATTRIBUTES"}}}}}};
+   bOk = LoadVertexColorFixture (json, aBin, model, sError);
+   Check (bOk && model.aMesh[0].aPrimitive[0].aColor.size () == 12
+      && model.aMesh[0].aPrimitive[0].aColor[0] == 1
+      && model.aMesh[0].aPrimitive[0].aColor[5] == 1
+      && model.aMesh[0].aPrimitive[0].aColor[10] == 1,
+      "Meshopt COLOR_0 reads decoded bytes without a fallback buffer");
+   if (!bOk) std::printf ("    meshopt error: %s\n", sError.c_str ());
+   invalid = json;
+   invalid["bufferViews"][1]["extensions"]["EXT_meshopt_compression"]["count"] = 4;
+   Check (!LoadVertexColorFixture (invalid, aBin, model, sError) && !sError.empty (), "Invalid meshopt decoded size is rejected");
+
+   json = VertexColorFixture (aBin);
+   aBin.insert (aBin.end (), aColor, aColor + sizeof (aColor));
+   VertexColorAccessor (json, aBin, 5121, "VEC4", true);
+   invalid = json; invalid["accessors"][1]["count"] = 2;
+   Check (!LoadVertexColorFixture (invalid, aBin, model, sError) && sError.find ("COLOR_0") != std::string::npos, "Mismatched COLOR_0 count is rejected clearly");
+   invalid = json; invalid["accessors"][1]["type"] = "VEC2";
+   Check (!LoadVertexColorFixture (invalid, aBin, model, sError) && sError.find ("COLOR_0") != std::string::npos, "Wrong COLOR_0 vector type is rejected clearly");
+   invalid = json; invalid["accessors"][1]["normalized"] = false;
+   Check (!LoadVertexColorFixture (invalid, aBin, model, sError) && sError.find ("COLOR_0") != std::string::npos, "Unnormalized integer COLOR_0 is rejected clearly");
+   invalid = json; invalid["accessors"][1]["byteOffset"] = 12;
+   Check (!LoadVertexColorFixture (invalid, aBin, model, sError) && !sError.empty (), "Out-of-range COLOR_0 accessor offset is rejected");
+   invalid = json; invalid["bufferViews"][1]["byteStride"] = 2;
+   Check (!LoadVertexColorFixture (invalid, aBin, model, sError) && !sError.empty (), "COLOR_0 stride smaller than the element is rejected");
+   invalid = json; invalid["bufferViews"][1]["byteLength"] = 8;
+   Check (!LoadVertexColorFixture (invalid, aBin, model, sError) && !sError.empty (), "Truncated COLOR_0 data is rejected");
+   invalid = json; invalid["bufferViews"][1]["byteOffset"] = 1024;
+   Check (!LoadVertexColorFixture (invalid, aBin, model, sError) && !sError.empty (), "Out-of-range COLOR_0 buffer view is rejected");
+   invalid = json; invalid["accessors"][1]["bufferView"] = 999;
+   Check (!LoadVertexColorFixture (invalid, aBin, model, sError) && !sError.empty (), "Invalid COLOR_0 buffer view index is rejected");
+   invalid = json; invalid["meshes"][0]["primitives"][0]["attributes"]["COLOR_0"] = 999;
+   Check (!LoadVertexColorFixture (invalid, aBin, model, sError) && !sError.empty (), "Invalid COLOR_0 accessor index is rejected");
+}
+
+static void TestVertexColorMerge ()
+{
+   std::printf ("\n[COLOR_0] Draw ownership and merge alignment\n");
+   for (int nCase = 0; nCase < 4; nCase++)
+   {
+      SNEEZE::DEP::GLTF_MODEL model;
+      SNEEZE::DEP::GLTF_MESH mesh;
+      auto a = Prim_Triangle (0, 0);
+      auto b = Prim_Triangle (0, 2);
+      a.aColor = colorA;
+      if (nCase != 1) b.aColor = colorB;
+      if (nCase == 3) a.aColor.clear ();
+      mesh.aPrimitive.push_back (std::move (a));
+      if (nCase != 0) mesh.aPrimitive.push_back (std::move (b));
+      model.aMesh.push_back (std::move (mesh));
+      model.aMaterial.emplace_back ();
+      SNEEZE::DEP::GLTF_NODE node;
+      node.transform = Mat4_Identity (); node.nMesh = 0;
+      model.aNode.push_back (node); model.aRoot.push_back (0);
+      SNEEZE::GLTF_RENDER_MODEL render;
+      const bool bBuilt = SNEEZE::Gltf_Render_Model_Build (std::move (model), Mat4_Identity (), render);
+      const bool bMixed = nCase == 1 || nCase == 3;
+      Check (bBuilt && render.aMesh.size () == (bMixed ? 2 : 1),
+         bMixed ? "Mixed colored/uncolored primitives remain separate draws" : "Colored primitive(s) build one draw");
+      if (bBuilt && render.aMesh.size () == (bMixed ? 2 : 1))
+      {
+         const auto& draw = render.aMesh[nCase == 3 ? 1 : 0];
+         Check (draw.pfColor != nullptr, "Draw retains an owned RGBA color stream");
+         if (draw.pfColor)
+         {
+            const auto& expected = nCase == 3 ? colorB : colorA;
+            Check (std::equal (expected.begin (), expected.end (), draw.pfColor),
+                   "Color channel order and vertex alpha survive render build");
+            if (nCase == 1 || nCase == 3)
+            {
+               Check (render.aMesh[nCase == 1 ? 1 : 0].pfColor == nullptr,
+                  "Uncolored primitive keeps a null color stream");
+            }
+            if (nCase == 2) Check (MergedColorsMatch (draw), "Merged colors align with the second primitive indices");
+         }
+      }
+   }
 }
 
 static void TestVrm10Required ()
@@ -2144,6 +2423,8 @@ int RunGltfTests (int /*nArgc*/, char** /*aArgv*/)
 
    TestEmptyInput ();
    TestGarbageInput ();
+   TestVertexColorAccessor ();
+   TestVertexColorMerge ();
    TestLoadGlb ();
    TestBuildRenderModel ();
    TestDracoGlb ();
