@@ -914,8 +914,8 @@ under "Remaining work".
 - Build commands must run on their own: the auto-review classifier blocks compound
   build-plus-check commands, and it has repeatedly (wrongly) blocked Rubidium builds
   citing a "don't build" instruction that does not exist - request approval and retry.
-- Commits: since 2026-12-07 the AI commits most of the time (Dean: "These projects have
-  gotten too complex for me to handle"). Push only when Dean says so. Commit Map first
+- Commits: the AI does the commits and pushes (Dean: "These projects have gotten too
+  complex for me to handle"), but only when Dean says so - never on its own. Commit Map first
   (both engines build against it), then Sneeze, then Gezundheit, then the apps.
 - If a file edit needs permission while Dean is away, stop and wait for him (his words:
   "if you try to modify a file that requires permission, you'll need to wait until I
@@ -1781,29 +1781,63 @@ terrestrial objects, so inside one, up is its surface's +Z (its spin axis).
 - Not yet: an avatar choosing another orientation inside an atmosphere (flying) is
   a separate upgrade.
 
+### Developer guides (2026-12-08, both engines + both apps)
+
+Two Developer-menu items, "Show Orbit Guides" and "Show Body Guides", saved as
+`developer.guides.orbit` / `developer.guides.body` in `settings.json` and passed
+as `ENGINE::CONFIG::bGuides_Orbit` / `bGuides_Body`. Body guides: each surface's
+axes, equator, meridians and barycenter line, plus a light-orange +Z line
+through each counterweighted system's barycenter. Orbit guides: for the orbit
+nearest the eye among a star system's children, its major and minor axes, +Y
+and normal through the focus, and the equinox and solstice lines (spin axis x
+orbit normal), fading with the trail. Full description in `Control.md`
+"Guides".
+
+### Real-world checks (2026-12-08, Dean, done)
+
+Read off the orbit guides in Artemis against USNO and NASA times:
+- December solstice 2026: aligned at 20:50:35 UTC (USNO 20:50); Earth's axis
+ leans away from the Sun.
+- March equinox 2027: 20:29:53 UTC (USNO 20:25).
+- Perihelion 2027: the Earth-Moon barycentre crosses the major axis at
+ 2027-01-03 23:48 UTC (JPL, barycentre: 2027-01-04 02:32). Within the
+ eyeballing error, since the distance changes by only a few km over those
+ hours.
+- Total solar eclipse of 2027-08-02 (NASA greatest eclipse 10:06:40 UTC): Sun,
+ Moon and Earth-Moon barycentre line up at 05:00:46 UTC, about 5 hours early,
+ the Moon about 2.5 deg ahead along its orbit (not out of its plane). Expected
+ of a single ellipse fitted at 2027-01-01: the Sun's perturbations of the Moon
+ (evection, variation, annual equation) are not modelled. The fix, for Phase 3:
+ a set of fitted lunar orbits, each exact for its own window (say one per
+ lunar month), blended at the seams. Not yet checked: the 2027-02-06 annular
+ eclipse (15:59:38 UTC), five weeks from the fit, which should land within
+ minutes.
+
 ### Remaining work (2026-12-08)
 
 Commits, pushes and the Debug Map/Halogen rebuilds are handled at commit time and are
 not listed.
 
-*Data and checks*
-1. Real-world checks: the Moon's position and phase, seasons, eclipse timing against
- an ephemeris. Dean will say when.
-2. Confirm `fColor` arrives correctly from the live map service.
+*Data*
+1. Confirm `fColor` arrives correctly from the live map service. The database
+ stores colours as numbers (`0x88CCFF` = 8,965,375 in the REAL column) while the
+ engine reads `fColor`'s bits, so Map's `Source_IO_RMCObject.cpp` reader likely
+ needs to convert. `patch_db.sql` was applied to the live database on 2026-12-08
+ (verified against the dump `E:\Dev\Universe-RMCObject-Newer.txt`).
 
 *Camera*
-3. Which way is up (see there): built in both engines. Replace the apps' message
+2. Which way is up (see there): built in both engines. Replace the apps' message
  boxes with a small panel the engine owns (Dean's choice): an HTML/CSS panel held in
  front of the camera whose button accepts the new up (`VIEWPORT::Reorient`), clicked
  through the same ray test fabric panels use.
 
-*With Dave, or parked*
-4. Guest SDK `tmPeriod`/`tmOrigin` -> `dtx`, all five SDKs (with Dave).
-5. Naming sweeps (`r` prefix, `qwComposed`), all-or-nothing. Parked.
+*With Dave*
+3. Guest SDK `tmPeriod`/`tmOrigin` -> `dtx`, all five SDKs (with Dave).
 
 For Dave, later (not in this plan): a camera position relative to an arbitrary
 object, and the Inspector diagnostics page (anchor, position, lat/long/alt, frame
-rates, simulated time; then remove the MOVE / ANCHOR / CAMPOSE logs).
+rates, simulated time; then remove the MOVE / ANCHOR / CAMPOSE logs and the
+once-a-second FPS trace).
 
 Not in this plan: removing `Terrestrial_Override` (terrestrial data). Decided against:
 anchoring the camera to a system's barycentre. Settled: surfaces never declare

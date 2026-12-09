@@ -158,7 +158,8 @@ namespace SNEEZE
 
       struct CONFIG
       {
-         bool                          bLines;   // True = Draw orientation guide lines (equator, meridians, tilt axes) around bodies, False = Hides them
+         bool                          bGuides_Body;   // True = Draw body guides (axes, equator, meridians, barycenter line) around bodies, False = Hides them
+         bool                          bGuides_Orbit;  // True = Draw orbit guides (major and minor axes, focus +Y, normal) for a star system's children, False = Hides them
          bool                          bMovement;      // True = Show Movement in Logs, False = Doesn't Write them
          USER_DEFAULT                  Default;
       };

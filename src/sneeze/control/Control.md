@@ -78,7 +78,7 @@ it. That state lives on the viewport in `VIEWPORT::COMPOSITOR_STATE` (reached vi
 a preview re-frame), the learned node extents (metres, keyed by composed
 OBJECTIX), the one-shot camera-placement latch (`m_bFramed`), the last `SCENE*`
 seen, a frame counter, and the trail, surface and ring caches (see "Orbit
-trails", "Orientation guides" and "Rings" below; an entry is dropped the first
+trails", "Guides" and "Rings" below; an entry is dropped the first
 frame its node is not traversed), the up state (see "Which way is up"), and the
 resource holds (see "Resources"; released the first frame they are not asked
 for, and all of them on `Deactivate`). A recreated job therefore leaves the
@@ -495,32 +495,62 @@ to the outer radius in the node's frame, lit, double-sided, alpha-blended, with
 the texture clamped. It joins the model draws (`MESH_BUILD`) and is submitted
 with them.
 
-**Orientation guides.** When `ENGINE::CONFIG::bLines` is set (read once per
-frame), every celestial surface also emits curves showing its body frame: the
-three axes (X red, Y green, Z blue), the equator (yellow), the longitude 0 and
-180 half-meridians (cyan, magenta), and a white line toward the barycenter the
-body orbits: the origin of the frame its nearest orbiting ancestor moves in
-(Earth -> the solar-system root; the Moon -> Earth's planet system, whether the
-orbit sits on the Moon or on a moon system). Orbit fields on the surface itself
-are ignored. Every celestial system (`IsCounterweight`: star systems and the
-four system types) emits one pastel-blue line along its +Z through its origin,
-which the counterweight makes its barycenter, out to its bound each way (its
-measured extent without one); a body circling the line shows the counterweight
-at work. Traversal records one `GUIDE_BUILD` per surface (metres, unit axes,
-true radius) and per system (`bSystem`, its bound in place of the radius);
-`Guides_Build` turns it into curves at the flatten seam, with the rings just
-above the sphere and a system line's points halved toward the barycenter and
-toward the eye (`GUIDE_SYSTEM_HALVINGS = 24`) so no span swells into a wedge.
-A system line is drawn once its bound passes the guide pixel gate, as thin as a
-moon trail (`GUIDE_SCREEN_SYSTEM`). Otherwise tube thickness is
-`GUIDE_SCREEN_FRAC` of each point's distance from the eye, a constant on-screen
-width. Guides follow the pixel gate and the atmosphere rule above. The surface
-cache keeps the guides as last built (world metres); they are rebuilt only once
-the centre's motion, the axes' turn, the reach's change (`Guide_Reach`) or the
-camera's move would change them by `GUIDE_ERROR_PX = 0.5` on screen
-(`Guide_Error`), judged at the guides' nearest distance to the camera
-(`Guide_Near`: for a system's axis, the eye's distance to the line), and
-otherwise re-emitted from the cache, placed relative to the camera.
+**Guides.** Two flags, read once per frame, draw developer guides.
+
+*Body guides* (`ENGINE::CONFIG::bGuides_Body`): every celestial surface emits
+curves showing its body frame: the three axes (X red, Y green, Z blue), the
+equator (yellow), the longitude 0 and 180 half-meridians (cyan, magenta), and
+a white line toward the barycenter the body orbits: the origin of the frame
+its nearest orbiting ancestor moves in (Earth -> the solar-system root; the
+Moon -> Earth's planet system, whether the orbit sits on the Moon or on a moon
+system). Orbit fields on the surface itself are ignored. Every system that
+carries a counterweight also emits one light-orange line along its +Z through
+its origin, which the counterweight makes its barycenter, its bound (or,
+without one, its measured extent) each way.
+
+*Orbit guides* (`ENGINE::CONFIG::bGuides_Orbit`): every orbit whose system's
+parent is a star system (planets, and the comets and asteroids directly under
+a star; a planet's moons are left out, since a hundred of them would bury it in
+lines) emits lines in its orbit plane's frame, which no node carries (a
+system takes its parent's axes; the orbit's orientation is `OrbitOrientation`,
+the frame its trail is drawn in). With the occupied focus F (the primary's
+centre: the elements are primary-centric), semi-major axis a, semi-minor b and
+c = a e: the major axis, the orbit's +X, from apoapsis through both foci to
+periapsis (light red); the orbit's +Y through F, the latus rectum, b^2 / a each
+way (light green); the minor axis, parallel to it through the ellipse's centre
+(light yellow); and the orbit's normal, +Z, through F, a each way (light blue).
+When the system's body (its star, planet, moon or debris child) has a spin
+axis tilted to the orbit, two more lines through F run from the ellipse to the
+ellipse: the equinox line, where the body's equator crosses the orbit plane
+(spin axis x orbit normal, light cyan), and the solstice line at right angles
+to it in the plane (light magenta). Their four ends are where the body is at
+its equinoxes and solstices. They are taken from the trail's own ellipse,
+frame and spread (periapsis at eccentric anomaly 0, apoapsis at pi, the minor
+axis's ends at +-pi/2; `Guide_Lines`) and fade in and out with the trail
+(`Orbit_Fade`). Every such orbit shares its star as the focus, so all of them
+at once is a starburst of lines through the star: one orbit is drawn at a
+time, the one whose system is nearest the eye (`Guides_Orbit_Nearest`),
+standing in for selecting an orbit.
+
+Traversal records one `GUIDE_BUILD` per surface (metres, unit axes, true
+radius), per system (`bSystem`: the barycenter, the system's axes, its bound;
+keyed by `Node_Key` slot 7, apart from its orbit's slots 1-6) and per orbit
+(`bOrbit`: the focus, the orbit's axes, a and b as drawn, and with `bEquinox`
+the equinox direction); `Guides_Build` turns it into curves at the flatten
+seam, with the rings just above the sphere and each system or orbit line's
+points halved toward its origin and toward the eye
+(`GUIDE_LINE_HALVINGS = 24`) so no span swells into a wedge. A system's line
+is drawn once its length passes the guide pixel gate, an orbit's lines once
+its major axis does, as thin as a moon trail (`GUIDE_SCREEN_LINE`). Otherwise
+tube thickness is `GUIDE_SCREEN_FRAC` of each point's distance from the eye, a
+constant on-screen width. Guides follow the pixel gate and the atmosphere rule
+above. The surface cache keeps the guides as last built (world metres); they
+are rebuilt only once the centre's motion, the axes' turn, the reach's change
+(`Guide_Reach`) or the camera's move would change them by
+`GUIDE_ERROR_PX = 0.5` on screen (`Guide_Error`), judged at the guides'
+nearest distance to the camera (`Guide_Near`: for a system or an orbit, the
+eye's distance to the nearest line), and otherwise re-emitted from the cache,
+placed relative to the camera.
 
 **Resources.** The compositor never opens a file. Each frame it asks the
 engine's `RESOURCE_MANAGER` (`src/sneeze/resource/Resource.md`) for the
