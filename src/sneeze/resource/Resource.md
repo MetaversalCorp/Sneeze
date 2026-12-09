@@ -62,6 +62,7 @@ pool (pool 6, 4 agents):
 3. **Build.** The bytes are parsed and built on a RESOURCE agent, off the
    compositor and off the network threads. glTF models are built with
    `Gltf_Render_Model_Build`; a tileset JSON is parsed with `Tileset_Load`.
+   A glTF URL ending in `#scene=N` builds that scene instead of the default.
    Build failures are logged (`GLTF`, `TILESET`, `RESOURCE`).
 
 Asks for the same cache, URL and read that arrive while a load is in progress

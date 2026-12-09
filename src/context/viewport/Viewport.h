@@ -21,6 +21,7 @@
 #include "Scene.h"
 
 #include <unordered_map>
+#include <memory>
 
 struct UV_SPHERE
 {
@@ -244,12 +245,25 @@ namespace SNEEZE
          std::vector<uint32_t>                              aIndex;
       };
       std::vector<MESH_STREAM>                              aMerged;                                // concatenated skinned draws; aMesh borrows these
+
+      // One node's morphed copy of a primitive. aMesh borrows its streams, so
+      // the copy lives as long as the render model. Two nodes with the same
+      // mesh, primitive and weights share one.
+      struct MORPH_BAKE
+      {
+         int                                nMesh = -1;
+         int                                nPrim = -1;
+         std::vector<float>                 aWeight;
+         std::unique_ptr<DEP::GLTF_PRIMITIVE> pPrim;
+      };
+
+      std::vector<MORPH_BAKE>                               aMorphBake;
       std::vector<MESH_DATA>                                aMesh;                                  // renderer-ready draw list
       RMAP::MAP::MAP_OBJECT::VEC3                           vCenter         = { 0.0, 0.0, 0.0 };    // model-space AABB center (post-placement)
       double                                                dRadius         = 0.0;                  // bounding-sphere radius about vCenter
    };
 
-   // Flattens model's default-scene node hierarchy (each node composed under
+   // Flattens the selected scene's node hierarchy (each node composed under
    // matPlacement), decodes base-color and emissive textures to RGBA8, merges same-material
    // primitives within each mesh and skinned same-material primitives across
    // meshes, resolves materials, computes bounds, and fills out with a

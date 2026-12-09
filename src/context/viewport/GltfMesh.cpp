@@ -117,8 +117,10 @@ namespace
    bool Primitive_Compatible (const DEP::GLTF_PRIMITIVE& primA, const DEP::GLTF_PRIMITIVE& primB)
    {
       bool bResult = false;
+      bool bMorph  = !primA.aMorph.empty ()  ||  !primB.aMorph.empty ()  ||  primA.bFlatNormal  ||  primB.bFlatNormal;
 
-      if (!primA.aPosition.empty ()  &&  !primB.aPosition.empty ()
+      if (!bMorph
+       &&  !primA.aPosition.empty ()  &&  !primB.aPosition.empty ()
        &&  primA.nMaterial == primB.nMaterial
        &&  primA.eTopology == primB.eTopology
        &&  primA.aNormal.empty () == primB.aNormal.empty ()
@@ -300,7 +302,8 @@ namespace
    // twice) with materials that draw alike.
    bool Primitive_SharedStreams (const DEP::GLTF_MODEL& model, const DEP::GLTF_PRIMITIVE& primA, const DEP::GLTF_PRIMITIVE& primB)
    {
-      bool bShared = !primA.aIndex.empty ()  &&  !primB.aIndex.empty ()  &&  primA.eTopology == primB.eTopology;
+      bool bShared = primA.aMorph.empty ()  &&  primB.aMorph.empty ()  &&  !primA.bFlatNormal  &&  !primB.bFlatNormal
+                  &&  !primA.aIndex.empty ()  &&  !primB.aIndex.empty ()  &&  primA.eTopology == primB.eTopology;
 
       if (bShared  &&  primA.nMaterial != primB.nMaterial)
       {
@@ -932,8 +935,45 @@ namespace
    void Mesh_Emit (GLTF_RENDER_MODEL& out, int nMesh, const MAT4& matWorld, const MAT4& matInstance, int nSkin, int nNode)
    {
       const DEP::GLTF_MESH& mesh = out.model.aMesh[nMesh];
-      for (const DEP::GLTF_PRIMITIVE& prim : mesh.aPrimitive)
+      std::vector<float>    aWeight;
+
+      if (nNode >= 0  &&  nNode < static_cast<int> (out.model.aNode.size ())  &&  !out.model.aNode[static_cast<size_t> (nNode)].aWeight.empty ())
+         aWeight = out.model.aNode[static_cast<size_t> (nNode)].aWeight;
+      else
+         aWeight = mesh.aWeight;
+
+      for (size_t nPrim = 0; nPrim < mesh.aPrimitive.size (); nPrim++)
       {
+         const DEP::GLTF_PRIMITIVE* pPrim = &mesh.aPrimitive[nPrim];
+
+         if (!pPrim->aMorph.empty ())
+         {
+            GLTF_RENDER_MODEL::MORPH_BAKE* pBake = nullptr;
+
+            for (GLTF_RENDER_MODEL::MORPH_BAKE& bake : out.aMorphBake)
+            {
+               if (bake.nMesh == nMesh  &&  bake.nPrim == static_cast<int> (nPrim)  &&  bake.aWeight == aWeight)
+                  pBake = &bake;
+            }
+
+            if (pBake == nullptr)
+            {
+               GLTF_RENDER_MODEL::MORPH_BAKE bake;
+
+               bake.nMesh   = nMesh;
+               bake.nPrim   = static_cast<int> (nPrim);
+               bake.aWeight = aWeight;
+               bake.pPrim   = std::make_unique<DEP::GLTF_PRIMITIVE> ();
+               DEP::GLTF::Morph_Bake (*pPrim, aWeight, *bake.pPrim);
+               out.aMorphBake.push_back (std::move (bake));
+               pBake = &out.aMorphBake.back ();
+            }
+
+            pPrim = pBake->pPrim.get ();
+         }
+
+         const DEP::GLTF_PRIMITIVE& prim = *pPrim;
+
          if (prim.aPosition.empty ())
             continue;
          if (Blend_IsInvisible (out, prim.nMaterial))
@@ -1358,6 +1398,15 @@ namespace
                const size_t nUV1Count = prim.aTexCoord1.size () / 2;
                for (size_t i = 0; i < nUV1Count; i++)
                   prim.aTexCoord1[i * 2 + 1] = 1.0f - prim.aTexCoord1[i * 2 + 1];
+
+               // v' = 1 - (v + w dv) = (1 - v) - w dv, so the delta flips sign.
+               for (DEP::GLTF_PRIMITIVE::MORPH& morph : prim.aMorph)
+               {
+                  for (size_t i = 0; i + 1 < morph.aTexCoord.size (); i += 2)
+                     morph.aTexCoord[i + 1] = -morph.aTexCoord[i + 1];
+                  for (size_t i = 0; i + 1 < morph.aTexCoord1.size (); i += 2)
+                     morph.aTexCoord1[i + 1] = -morph.aTexCoord1[i + 1];
+               }
             }
          }
       }

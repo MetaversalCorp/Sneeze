@@ -59,15 +59,47 @@ static MAT4 Mat4_Identity ()
 // decoded textures are counted as they are.
 static size_t Model_Bytes (const GLTF_RENDER_MODEL* pModel, size_t nFile);
 
+// The glTF scene a URL ending in #scene=N asks for; -1 (the file's default)
+// for anything else, including an index too large to be real.
+static int Scene_Index (const std::string& sUrl)
+{
+   int    nScene = -1;
+   size_t nHash  = sUrl.rfind ('#');
+
+   if (nHash != std::string::npos  &&  sUrl.compare (nHash + 1, 6, "scene=") == 0)
+   {
+      size_t nPos   = nHash + 7;
+      int    nValue = 0;
+      bool   bDigit = false;
+      bool   bRange = true;
+
+      while (nPos < sUrl.size ()  &&  sUrl[nPos] >= '0'  &&  sUrl[nPos] <= '9')
+      {
+         bDigit = true;
+         bRange = bRange  &&  nValue < 100000;
+         if (bRange)
+            nValue = nValue * 10 + (sUrl[nPos] - '0');
+         nPos++;
+      }
+
+      if (bDigit  &&  bRange  &&  nPos == sUrl.size ())
+         nScene = nValue;
+   }
+
+   return nScene;
+}
+
 // A glTF that names external buffers or images cannot be built until they have
 // been read. With no pExternal, such a glTF builds nothing and reports what it
 // needs in paNeed; the caller reads those files and builds again.
+
 static RESOURCE* Build_Gltf (SNEEZE::ENGINE* pEngine, const uint8_t* pData, size_t nLen, const MAT4& mPlacement, const std::string& sUrl, const DEP::GLTF_EXTERNAL_MAP* pExternal, std::vector<DEP::GLTF_EXTERNAL>* paNeed)
 {
    RESOURCE*   pResource = nullptr;
    std::string sError;
    DEP::GLTF_MODEL model;
    bool        bNeed = false;
+   const int   nScene = Scene_Index (sUrl);
 
    if (pExternal == nullptr  &&  paNeed != nullptr  &&  pData != nullptr  &&  nLen > 0)
    {
@@ -82,7 +114,7 @@ static RESOURCE* Build_Gltf (SNEEZE::ENGINE* pEngine, const uint8_t* pData, size
 
    if (!bNeed)
    {
-      if (pData != nullptr  &&  nLen > 0  &&  DEP::GLTF::Load (pData, nLen, model, sError, pExternal))
+      if (pData != nullptr  &&  nLen > 0  &&  DEP::GLTF::Load (pData, nLen, model, sError, pExternal, nScene))
       {
          GLTF_RENDER_MODEL* pModel = new GLTF_RENDER_MODEL ();
          size_t             nFile  = nLen;

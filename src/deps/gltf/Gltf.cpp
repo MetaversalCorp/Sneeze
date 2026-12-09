@@ -605,48 +605,67 @@ namespace
          Primitive_Clear (out);
    }
 
-   // Adds weight times one morph target's deltas to a stream. Only the first
-   // three components move, so a tangent keeps its handedness.
+   // Reads one morph-target attribute when the base primitive has that
+   // attribute and the accessor matches it. A vec3 COLOR_0 delta is stored as
+   // vec4 with a zero alpha, so it leaves the base alpha alone.
    template <typename ADAPTER>
-   void Morph_Stream (const fastgltf::Asset& asset, const fastgltf::Primitive& prim, size_t nTarget, const char* szName, double dWeight, std::vector<float>& aOut, size_t nStride, const ADAPTER& adapter)
+   void Morph_Delta (const fastgltf::Asset& asset, const fastgltf::Primitive& prim, size_t nTarget, const char* szName, size_t nVertex, size_t nComp, std::vector<float>& aOut, const ADAPTER& adapter)
    {
       auto itTarget = prim.findTargetAttribute (nTarget, szName);
 
-      if (nStride > 0  &&  itTarget != prim.targets[nTarget].cend ()  &&  itTarget->accessorIndex < asset.accessors.size ()
-       &&  asset.accessors[itTarget->accessorIndex].type == fastgltf::AccessorType::Vec3)
+      if (nVertex > 0  &&  itTarget != prim.targets[nTarget].cend ()  &&  itTarget->accessorIndex < asset.accessors.size ())
       {
-         std::vector<float> aDelta;
-         const size_t       nVertex = aOut.size () / nStride;
+         const fastgltf::Accessor& accessor = asset.accessors[itTarget->accessorIndex];
 
-         Stream_Read<fastgltf::math::fvec3> (asset, asset.accessors[itTarget->accessorIndex], aDelta, 3, adapter);
-         if (aDelta.size () == nVertex * 3)
+         if (accessor.count == nVertex  &&  nComp == 3  &&  accessor.type == fastgltf::AccessorType::Vec3)
+            Stream_Read<fastgltf::math::fvec3> (asset, accessor, aOut, 3, adapter);
+         else if (accessor.count == nVertex  &&  nComp == 2  &&  accessor.type == fastgltf::AccessorType::Vec2)
+            Stream_Read<fastgltf::math::fvec2> (asset, accessor, aOut, 2, adapter);
+         else if (accessor.count == nVertex  &&  nComp == 4  &&  accessor.type == fastgltf::AccessorType::Vec4)
+            Stream_Read<fastgltf::math::fvec4> (asset, accessor, aOut, 4, adapter);
+         else if (accessor.count == nVertex  &&  nComp == 4  &&  accessor.type == fastgltf::AccessorType::Vec3)
          {
-            for (size_t nI = 0; nI < nVertex; nI++)
+            std::vector<float> aRgb;
+
+            Stream_Read<fastgltf::math::fvec3> (asset, accessor, aRgb, 3, adapter);
+            if (aRgb.size () == nVertex * 3)
             {
-               for (size_t nC = 0; nC < 3; nC++)
-                  aOut[nI * nStride + nC] += static_cast<float> (dWeight) * aDelta[nI * 3 + nC];
+               aOut.assign (nVertex * 4, 0.0f);
+               for (size_t nI = 0; nI < nVertex; nI++)
+               {
+                  aOut[nI * 4 + 0] = aRgb[nI * 3 + 0];
+                  aOut[nI * 4 + 1] = aRgb[nI * 3 + 1];
+                  aOut[nI * 4 + 2] = aRgb[nI * 3 + 2];
+               }
             }
          }
       }
    }
 
-   // The mesh's default weights are applied once, here; animated weights are
-   // not loaded.
+   // Targets are stored, not applied: a node may override the mesh weights,
+   // and two nodes can instance one mesh at different weights.
    template <typename ADAPTER>
-   void Morph_Apply (const fastgltf::Asset& asset, const fastgltf::Mesh& mesh, const fastgltf::Primitive& prim, GLTF_PRIMITIVE& out, const ADAPTER& adapter)
+   void Morph_Read (const fastgltf::Asset& asset, const fastgltf::Primitive& prim, GLTF_PRIMITIVE& out, const ADAPTER& adapter)
    {
-      for (size_t nT = 0; nT < prim.targets.size ()  &&  nT < mesh.weights.size (); nT++)
-      {
-         const double dWeight = static_cast<double> (mesh.weights[nT]);
+      const size_t nVertex = out.aPosition.size () / 3;
 
-         if (dWeight != 0.0  &&  !out.aPosition.empty ())
-         {
-            Morph_Stream (asset, prim, nT, "POSITION", dWeight, out.aPosition, 3, adapter);
-            if (out.aNormal.size () == out.aPosition.size ())
-               Morph_Stream (asset, prim, nT, "NORMAL", dWeight, out.aNormal, 3, adapter);
-            if (out.aTangent.size () == (out.aPosition.size () / 3) * 4)
-               Morph_Stream (asset, prim, nT, "TANGENT", dWeight, out.aTangent, 4, adapter);
-         }
+      for (size_t nT = 0; nT < prim.targets.size (); nT++)
+      {
+         GLTF_PRIMITIVE::MORPH morph;
+
+         Morph_Delta (asset, prim, nT, "POSITION", nVertex, 3, morph.aPosition, adapter);
+         if (out.aNormal.size () == nVertex * 3)
+            Morph_Delta (asset, prim, nT, "NORMAL", nVertex, 3, morph.aNormal, adapter);
+         if (out.aTangent.size () == nVertex * 4)
+            Morph_Delta (asset, prim, nT, "TANGENT", nVertex, 3, morph.aTangent, adapter);
+         if (out.aTexCoord.size () == nVertex * 2)
+            Morph_Delta (asset, prim, nT, "TEXCOORD_0", nVertex, 2, morph.aTexCoord, adapter);
+         if (out.aTexCoord1.size () == nVertex * 2)
+            Morph_Delta (asset, prim, nT, "TEXCOORD_1", nVertex, 2, morph.aTexCoord1, adapter);
+         if (out.aColor.size () == nVertex * 4)
+            Morph_Delta (asset, prim, nT, "COLOR_0", nVertex, 4, morph.aColor, adapter);
+
+         out.aMorph.push_back (std::move (morph));
       }
    }
 
@@ -748,7 +767,7 @@ namespace
    }
 
    template <typename ADAPTER>
-   bool Primitive_Map (const fastgltf::Asset& asset, const fastgltf::Mesh& mesh, const fastgltf::Primitive& prim, GLTF_PRIMITIVE& out, const ADAPTER& adapter, std::string& sError)
+   bool Primitive_Map (const fastgltf::Asset& asset, const fastgltf::Primitive& prim, GLTF_PRIMITIVE& out, const ADAPTER& adapter, std::string& sError)
    {
       bool bResult = true;
       const bool bLineList  = prim.type == fastgltf::PrimitiveType::Lines;
@@ -783,6 +802,7 @@ namespace
             if (itTangent != prim.attributes.cend ())
                Stream_Read<fastgltf::math::fvec4> (asset, asset.accessors[itTangent->accessorIndex], out.aTangent, 4, adapter);
 
+            Color_Read (asset, prim, out, adapter);
             Indices_Read (asset, prim, out, adapter);
          }
 
@@ -806,9 +826,17 @@ namespace
                out.aTangent.clear ();
 
             out.nMaterial = prim.materialIndex.has_value () ? static_cast<int> (*prim.materialIndex) : -1;
-            Morph_Apply (asset, mesh, prim, out, adapter);
+            Morph_Read (asset, prim, out, adapter);
             if (out.aNormal.size () != out.aPosition.size ())
-               Flat_Normals (out);
+            {
+               if (out.aMorph.empty ())
+                  Flat_Normals (out);
+               else
+               {
+                  out.aNormal.clear ();
+                  out.bFlatNormal = true;
+               }
+            }
             Bound_FromPosition (out);
          }
       }
@@ -851,6 +879,10 @@ namespace
             break;
 
          GLTF_MESH meshOut;
+
+         for (fastgltf::num dWeight : mesh.weights)
+            meshOut.aWeight.push_back (static_cast<float> (dWeight));
+
          meshOut.aPrimitive.reserve (mesh.primitives.size ());
          for (const fastgltf::Primitive& prim : mesh.primitives)
          {
@@ -858,7 +890,7 @@ namespace
                break;
 
             GLTF_PRIMITIVE primOut;
-            if (!Primitive_Map (asset, mesh, prim, primOut, adapter, sError))
+            if (!Primitive_Map (asset, prim, primOut, adapter, sError))
                bResult = false;
             else
                meshOut.aPrimitive.push_back (std::move (primOut));
@@ -1092,7 +1124,7 @@ namespace
       }, node.transform);
    }
 
-   void Nodes_Map (const fastgltf::Asset& asset, GLTF_MODEL& model)
+   void Nodes_Map (const fastgltf::Asset& asset, GLTF_MODEL& model, int nScene)
    {
       model.aNode.reserve (asset.nodes.size ());
       for (const fastgltf::Node& node : asset.nodes)
@@ -1106,8 +1138,12 @@ namespace
             for (int nRow = 0; nRow < 4; ++nRow)
                nodeOut.transform.d[nColumn * 4 + nRow] = matrix[nColumn][nRow];
 
-         nodeOut.nMesh = node.meshIndex.has_value () ? static_cast<int> (*node.meshIndex) : -1;
-         nodeOut.nSkin = node.skinIndex.has_value () ? static_cast<int> (*node.skinIndex) : -1;
+         nodeOut.nMesh   = node.meshIndex.has_value () ? static_cast<int> (*node.meshIndex) : -1;
+         nodeOut.nSkin   = node.skinIndex.has_value () ? static_cast<int> (*node.skinIndex) : -1;
+         nodeOut.nCamera = node.cameraIndex.has_value () ? static_cast<int> (*node.cameraIndex) : -1;
+
+         for (fastgltf::num dWeight : node.weights)
+            nodeOut.aWeight.push_back (static_cast<float> (dWeight));
 
          nodeOut.aChild.reserve (node.children.size ());
          for (std::size_t nChild : node.children)
@@ -1116,13 +1152,54 @@ namespace
          model.aNode.push_back (std::move (nodeOut));
       }
 
-      size_t nScene = asset.defaultScene.has_value () ? *asset.defaultScene : 0;
-      if (nScene < asset.scenes.size ())
+      model.aScene.reserve (asset.scenes.size ());
+      for (const fastgltf::Scene& scene : asset.scenes)
       {
-         const fastgltf::Scene& scene = asset.scenes[nScene];
-         model.aRoot.reserve (scene.nodeIndices.size ());
+         GLTF_SCENE Scene;
+
+         Scene.sName = std::string (scene.name);
          for (std::size_t nRoot : scene.nodeIndices)
-            model.aRoot.push_back (static_cast<int> (nRoot));
+            Scene.aRoot.push_back (static_cast<int> (nRoot));
+
+         model.aScene.push_back (std::move (Scene));
+      }
+
+      if (nScene >= 0  &&  nScene < static_cast<int> (model.aScene.size ()))
+      {
+         model.nScene = nScene;
+         model.aRoot  = model.aScene[static_cast<size_t> (nScene)].aRoot;
+      }
+   }
+
+   void Cameras_Map (const fastgltf::Asset& asset, GLTF_MODEL& model)
+   {
+      model.aCamera.reserve (asset.cameras.size ());
+      for (const fastgltf::Camera& camera : asset.cameras)
+      {
+         GLTF_CAMERA Camera;
+
+         Camera.sName = std::string (camera.name);
+
+         if (const fastgltf::Camera::Perspective* pPerspective = std::get_if<fastgltf::Camera::Perspective> (&camera.camera))
+         {
+            Camera.bPerspective = true;
+            Camera.dYFov        = static_cast<double> (pPerspective->yfov);
+            Camera.dZNear       = static_cast<double> (pPerspective->znear);
+            Camera.bZFar        = pPerspective->zfar.has_value ();
+            Camera.dZFar        = Camera.bZFar ? static_cast<double> (*pPerspective->zfar) : 0.0;
+            Camera.dAspect      = pPerspective->aspectRatio.has_value () ? static_cast<double> (*pPerspective->aspectRatio) : 0.0;
+         }
+         else if (const fastgltf::Camera::Orthographic* pOrtho = std::get_if<fastgltf::Camera::Orthographic> (&camera.camera))
+         {
+            Camera.bPerspective = false;
+            Camera.bZFar        = true;
+            Camera.dXMag        = static_cast<double> (pOrtho->xmag);
+            Camera.dYMag        = static_cast<double> (pOrtho->ymag);
+            Camera.dZNear       = static_cast<double> (pOrtho->znear);
+            Camera.dZFar        = static_cast<double> (pOrtho->zfar);
+         }
+
+         model.aCamera.push_back (std::move (Camera));
       }
    }
 
@@ -1730,6 +1807,92 @@ namespace
          }
       }
    }
+
+   // fastgltf 0.9 rejects a node that carries weights (its parser inverts the
+   // success test and reports the file invalid), so they are lifted out before
+   // it parses and put back on the nodes afterwards. A file that never says
+   // "weights" is passed through without a second JSON parse.
+   void Node_Weights_Take (const uint8_t*& pData, size_t& nLen, std::vector<uint8_t>& aOwned, std::vector<std::vector<float>>& aWeight)
+   {
+      aWeight.clear ();
+
+      const bool bGlb   = pData  &&  nLen >= 20  &&  pData[0] == 'g'  &&  pData[1] == 'l'  &&  pData[2] == 'T'  &&  pData[3] == 'F';
+      size_t     nStart = bGlb ? 20 : 0;
+      size_t     nEnd   = nLen;
+
+      if (bGlb)
+         nEnd = std::min (nLen, 20 + static_cast<size_t> (U32LE_Read (pData + 12)));
+
+      const bool bWeight = pData  &&  nStart < nEnd  &&  std::string_view (reinterpret_cast<const char*> (pData + nStart), nEnd - nStart).find ("\"weights\"") != std::string_view::npos;
+
+      auto Take = [&] (nlohmann::json& j) -> bool
+      {
+         bool bChanged = false;
+
+         if (j.is_object ()  &&  j.contains ("nodes")  &&  j["nodes"].is_array ())
+         {
+            nlohmann::json& aNode = j["nodes"];
+
+            aWeight.resize (aNode.size ());
+            for (size_t nI = 0; nI < aNode.size (); nI++)
+            {
+               if (aNode[nI].is_object ()  &&  aNode[nI].contains ("weights")  &&  aNode[nI]["weights"].is_array ())
+               {
+                  for (const nlohmann::json& jWeight : aNode[nI]["weights"])
+                  {
+                     if (jWeight.is_number ())
+                        aWeight[nI].push_back (jWeight.get<float> ());
+                  }
+
+                  aNode[nI].erase ("weights");
+                  bChanged = true;
+               }
+            }
+         }
+
+         return bChanged;
+      };
+
+      if (bWeight  &&  bGlb  &&  U32LE_Read (pData + 4) == 2  &&  U32LE_Read (pData + 16) == 0x4E4F534A)
+      {
+         const uint32_t nJson = U32LE_Read (pData + 12);
+
+         if (20ull + nJson <= nLen)
+         {
+            nlohmann::json j = nlohmann::json::parse (pData + 20, pData + 20 + nJson, nullptr, false);
+
+            if (!j.is_discarded ()  &&  Take (j))
+            {
+               Glb_Pack (j.dump (), pData + 20 + nJson, nLen - (20 + static_cast<size_t> (nJson)), aOwned);
+               pData = aOwned.data ();
+               nLen  = aOwned.size ();
+            }
+         }
+      }
+      else if (bWeight  &&  !bGlb)
+      {
+         size_t nFirst = 0;
+
+         if (nLen >= 3  &&  pData[0] == 0xEF  &&  pData[1] == 0xBB  &&  pData[2] == 0xBF)
+            nFirst = 3;
+         while (nFirst < nLen  &&  std::isspace (static_cast<unsigned char> (pData[nFirst])))
+            nFirst++;
+
+         if (nFirst < nLen  &&  pData[nFirst] == '{')
+         {
+            nlohmann::json j = nlohmann::json::parse (pData + nFirst, pData + nLen, nullptr, false);
+
+            if (!j.is_discarded ()  &&  Take (j))
+            {
+               std::string sJson = j.dump ();
+
+               aOwned.assign (sJson.begin (), sJson.end ());
+               pData = aOwned.data ();
+               nLen  = aOwned.size ();
+            }
+         }
+      }
+   }
 }
 
 // The extensions the parser accepts. KHR_mesh_quantization is the important
@@ -1842,6 +2005,87 @@ bool GLTF::Initialize ()
    return true;
 }
 
+static void Morph_Add (std::vector<float>& aBase, const std::vector<float>& aDelta, size_t nStride, size_t nDelta, float dWeight)
+{
+   const size_t nVertex = nStride > 0 ? aBase.size () / nStride : 0;
+
+   if (dWeight != 0.0f  &&  nDelta > 0  &&  nDelta <= nStride  &&  aDelta.size () == nVertex * nDelta)
+   {
+      for (size_t nI = 0; nI < nVertex; nI++)
+      {
+         for (size_t nC = 0; nC < nDelta; nC++)
+            aBase[nI * nStride + nC] += dWeight * aDelta[nI * nDelta + nC];
+      }
+   }
+}
+
+void GLTF::Morph_Bake (const GLTF_PRIMITIVE& prim, const std::vector<float>& aWeight, GLTF_PRIMITIVE& out)
+{
+   out = prim;
+   out.aMorph.clear ();
+   out.bFlatNormal = false;
+
+   for (size_t nT = 0; nT < prim.aMorph.size (); nT++)
+   {
+      const float dWeight = nT < aWeight.size () ? aWeight[nT] : 0.0f;
+      const GLTF_PRIMITIVE::MORPH& morph = prim.aMorph[nT];
+
+      Morph_Add (out.aPosition, morph.aPosition, 3, 3, dWeight);
+      Morph_Add (out.aNormal, morph.aNormal, 3, 3, dWeight);
+      Morph_Add (out.aTangent, morph.aTangent, 4, 3, dWeight);
+      Morph_Add (out.aTexCoord, morph.aTexCoord, 2, 2, dWeight);
+      Morph_Add (out.aTexCoord1, morph.aTexCoord1, 2, 2, dWeight);
+      Morph_Add (out.aColor, morph.aColor, 4, 4, dWeight);
+   }
+
+   if (prim.bFlatNormal)
+      Flat_Normals (out);
+
+   Bound_FromPosition (out);
+}
+
+static bool Weight_Any (const std::vector<float>& aWeight)
+{
+   bool bAny = false;
+
+   for (float dWeight : aWeight)
+      bAny = bAny  ||  dWeight != 0.0f;
+
+   return bAny;
+}
+
+// Targets no node draws with a nonzero weight change nothing, so they are
+// dropped and the primitive behaves like any other (it merges and shares
+// streams). Most avatars ship dozens of blend shapes, all at rest.
+static void Morph_Prune (GLTF_MODEL& model)
+{
+   for (size_t nMesh = 0; nMesh < model.aMesh.size (); nMesh++)
+   {
+      GLTF_MESH& mesh  = model.aMesh[nMesh];
+      bool       bLive = false;
+
+      for (const GLTF_NODE& node : model.aNode)
+      {
+         if (node.nMesh == static_cast<int> (nMesh))
+            bLive = bLive  ||  Weight_Any (node.aWeight.empty () ? mesh.aWeight : node.aWeight);
+      }
+
+      for (GLTF_PRIMITIVE& prim : mesh.aPrimitive)
+      {
+         if (!bLive  &&  !prim.aMorph.empty ())
+         {
+            prim.aMorph.clear ();
+            if (prim.bFlatNormal)
+            {
+               Flat_Normals (prim);
+               Bound_FromPosition (prim);
+            }
+            prim.bFlatNormal = false;
+         }
+      }
+   }
+}
+
 bool GLTF::External_List (const uint8_t* pData, size_t nLen, std::vector<GLTF_EXTERNAL>& aExternal, std::string& sError)
 {
    bool bResult = false;
@@ -1851,10 +2095,13 @@ bool GLTF::External_List (const uint8_t* pData, size_t nLen, std::vector<GLTF_EX
 
    if (pData != nullptr  &&  nLen > 0)
    {
-      const uint8_t*       pLoad = pData;
-      size_t               nLoad = nLen;
-      std::vector<uint8_t> aVrm;
+      const uint8_t*                  pLoad = pData;
+      size_t                          nLoad = nLen;
+      std::vector<uint8_t>            aVrm;
+      std::vector<uint8_t>            aNodeWeightBytes;
+      std::vector<std::vector<float>> aNodeWeight;
       Vrm_Required_Allow (pLoad, nLoad, aVrm);
+      Node_Weights_Take (pLoad, nLoad, aNodeWeightBytes, aNodeWeight);
 
       auto expBuffer = fastgltf::GltfDataBuffer::FromBytes (reinterpret_cast<const std::byte*> (pLoad), nLoad);
       if (expBuffer)
@@ -1918,7 +2165,7 @@ bool GLTF::External_List (const uint8_t* pData, size_t nLen, std::vector<GLTF_EX
    return bResult;
 }
 
-bool GLTF::Load (const uint8_t* pData, size_t nLen, GLTF_MODEL& model, std::string& sError, const GLTF_EXTERNAL_MAP* pExternal)
+bool GLTF::Load (const uint8_t* pData, size_t nLen, GLTF_MODEL& model, std::string& sError, const GLTF_EXTERNAL_MAP* pExternal, int nScene)
 {
    bool bResult = false;
 
@@ -1930,7 +2177,10 @@ bool GLTF::Load (const uint8_t* pData, size_t nLen, GLTF_MODEL& model, std::stri
       const uint8_t* pLoad = pData;
       size_t         nLoad = nLen;
       std::vector<uint8_t> aVrm;
+      std::vector<uint8_t> aNodeWeightBytes;
+      std::vector<std::vector<float>> aNodeWeight;
       Vrm_Required_Allow (pLoad, nLoad, aVrm);
+      Node_Weights_Take (pLoad, nLoad, aNodeWeightBytes, aNodeWeight);
 
       auto expBuffer = fastgltf::GltfDataBuffer::FromBytes (reinterpret_cast<const std::byte*> (pLoad), nLoad);
       if (expBuffer)
@@ -1962,12 +2212,35 @@ bool GLTF::Load (const uint8_t* pData, size_t nLen, GLTF_MODEL& model, std::stri
                Textures_Map (asset, model, adapter);
                if (Meshes_Map (asset, model, adapter, sError))
                {
-                  Nodes_Map (asset, model);
-                  Skins_Map (asset, model, adapter);
-                  Animations_Map (asset, model, adapter);
-                  if (Json_HasVrmc (reinterpret_cast<const char*> (pLoad), nLoad))
-                     Vrm_Extras_Map (pLoad, nLoad, model);
-                  bResult = true;
+                  int  nChosen = nScene;
+                  bool bScene  = true;
+
+                  if (nChosen < 0)
+                     nChosen = asset.defaultScene.has_value () ? static_cast<int> (*asset.defaultScene) : 0;
+                  if (nScene >= 0  &&  nChosen >= static_cast<int> (asset.scenes.size ()))
+                  {
+                     sError = "glTF scene index is out of range";
+                     bScene = false;
+                  }
+                  else if (nChosen >= static_cast<int> (asset.scenes.size ()))
+                     nChosen = -1;
+
+                  if (bScene)
+                  {
+                     Nodes_Map (asset, model, nChosen);
+                     for (size_t nI = 0; nI < aNodeWeight.size ()  &&  nI < model.aNode.size (); nI++)
+                     {
+                        if (!aNodeWeight[nI].empty ())
+                           model.aNode[nI].aWeight = aNodeWeight[nI];
+                     }
+                     Morph_Prune (model);
+                     Cameras_Map (asset, model);
+                     Skins_Map (asset, model, adapter);
+                     Animations_Map (asset, model, adapter);
+                     if (Json_HasVrmc (reinterpret_cast<const char*> (pLoad), nLoad))
+                        Vrm_Extras_Map (pLoad, nLoad, model);
+                     bResult = true;
+                  }
                }
             }
          }
@@ -1985,6 +2258,9 @@ bool GLTF::Load (const uint8_t* pData, size_t nLen, GLTF_MODEL& model, std::stri
    {
       sError = "empty glTF data";
    }
+
+   if (!bResult)
+      model = GLTF_MODEL ();
 
    return bResult;
 }

@@ -53,15 +53,23 @@ tables it references, records skins (`JOINTS_0` / `WEIGHTS_0` plus inverse-bind
 matrices, including when those attributes are Draco-compressed), records
 glTF `animations` as node TRS clips (`GLTF_CHANNEL` translation / rotation /
 scale; LINEAR, STEP, and CUBICSPLINE; morph-weight channels are skipped), and
-records the scene's root node indices. Each `GLTF_NODE` keeps authored rest TRS
+records the scene's root node indices. `Load`'s `nScene` selects which
+scene (below 0 means the asset's default scene, and an index past the scenes
+fails the load). Every scene is kept in `aScene`, and its cameras are kept in
+`aCamera` with the node that carries one (`nCamera`); a camera is not applied
+to the view. Each `GLTF_NODE` keeps authored rest TRS
 (`aTranslation`, `aRotation` xyzw, `aScale`) alongside the composed local
 `transform`. Geometry is converted to flat, renderer-ready
 streams. Triangles, triangle strips and fans (the last two become a triangle
 list, winding kept) and the three line modes are mapped; points are skipped.
-A mesh's default morph weights (`mesh.weights`) are applied once to the
-positions, normals and tangents of its primitives; morph weight animation is
-not loaded. A triangle primitive with no `NORMAL` gets flat normals, as glTF
-requires, which splits its vertices per triangle (tangents are not generated).
+A mesh's morph targets are stored as deltas. They are applied when the model
+is built into draws, at the node's weights when it has any and at the mesh's
+default weights otherwise, to position, normal, tangent xyz, texcoord and
+color. A mesh no node draws with a nonzero weight loses its targets at load
+(an avatar's blend shapes at rest), so it merges and shares streams like any
+other. Morph weight animation is not loaded. A triangle primitive with no
+`NORMAL` gets flat normals, as glTF requires, generated after those weights
+(which splits its vertices per triangle). Tangents are not generated.
 Image bytes are kept **encoded** (the renderer
 decodes albedo, emissive, metallic-roughness, normal, and occlusion maps to RGBA8 via `SNEEZE::IMAGE::Decode` (maps larger
 than 1024 on a side are then box-filtered down), so the loader

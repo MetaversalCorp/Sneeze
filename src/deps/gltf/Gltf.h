@@ -34,9 +34,11 @@ namespace SNEEZE
       // line list (index pairs): Filament has no line loop, and a 1px line has
       // no join, so the closed edge is just one more segment. Points and
       // Draco-compressed lines, strips and fans are not loaded.
-      // Morph targets are applied at the mesh's default weights (the
-      // positions, normals and tangents are the weighted sum); the weights
-      // are not animated.
+      // Morph targets are stored as deltas and applied when the model is built
+      // into draws, at the node's weights or, when it has none, the mesh's
+      // default weights. The sum covers position, normal, tangent xyz,
+      // texcoord and color. The weights are not animated. Targets no node
+      // draws with a nonzero weight are dropped at load.
       // Vertex streams are flat and renderer-ready: positions/normals are
       // x,y,z triples, texcoords are u,v pairs, COLOR_0 is rgba, indices are
       // 32-bit. aBoundMin/Max is the position AABB (model space) when bBound
@@ -67,6 +69,23 @@ namespace SNEEZE
          float                 aBoundMin[3] = { 0.0f, 0.0f, 0.0f };
          float                 aBoundMax[3] = { 0.0f, 0.0f, 0.0f };
          bool                  bBound       = false;
+         bool                  bFlatNormal  = false;  // no authored NORMAL; generated after morph weights
+
+         // One morph target's deltas, present only for attributes the base
+         // primitive has. aTangent is vec3 (the tangent's xyz; its w is not
+         // morphed). aColor is vec4, with a zero alpha delta when the accessor
+         // was vec3. Weights are applied per node, not here.
+         struct MORPH
+         {
+            std::vector<float> aPosition;
+            std::vector<float> aNormal;
+            std::vector<float> aTangent;
+            std::vector<float> aTexCoord;
+            std::vector<float> aTexCoord1;
+            std::vector<float> aColor;
+         };
+
+         std::vector<MORPH> aMorph;
       };
 
       // Metallic-roughness PBR factors plus texture references (base color,
@@ -167,6 +186,7 @@ namespace SNEEZE
       struct GLTF_MESH
       {
          std::vector<GLTF_PRIMITIVE> aPrimitive;
+         std::vector<float>          aWeight;     // default morph weights; a node may override them
       };
 
       // A node in the glTF hierarchy. transform is the node's local transform
@@ -179,7 +199,31 @@ namespace SNEEZE
          double           aScale[3]       = { 1.0, 1.0, 1.0, };
          int              nMesh     = -1;         // index into GLTF_MODEL::aMesh, -1 = none
          int              nSkin     = -1;         // index into GLTF_MODEL::aSkin, -1 = none
+         int              nCamera   = -1;         // index into GLTF_MODEL::aCamera, -1 = none
          std::vector<int> aChild;
+         std::vector<float> aWeight;              // overrides the mesh's morph weights when non-empty
+      };
+
+      // One glTF camera. A perspective camera with bZFar false has an infinite
+      // far plane. Cameras are recorded only; nothing aims the view at one.
+      struct GLTF_CAMERA
+      {
+         std::string sName;
+         bool        bPerspective = true;
+         bool        bZFar        = false;   // perspective: false means infinite
+         double      dYFov        = 0.0;     // perspective, radians
+         double      dAspect      = 0.0;     // perspective, 0 when the asset omits it
+         double      dZNear       = 0.0;
+         double      dZFar        = 0.0;
+         double      dXMag        = 0.0;     // orthographic
+         double      dYMag        = 0.0;
+      };
+
+      // One scene: a name and its root node indices.
+      struct GLTF_SCENE
+      {
+         std::string      sName;
+         std::vector<int> aRoot;
       };
 
       // One glTF animation channel (node TRS). Morph weights are not loaded.
@@ -232,7 +276,7 @@ namespace SNEEZE
       };
 
       // A faithful CPU image of a loaded glTF/GLB: the geometry, materials,
-      // textures, skins, animations, and the node hierarchy of the default scene.
+      // textures, skins, animations, cameras, scenes, and the node hierarchy of the selected scene.
       struct GLTF_MODEL
       {
          std::vector<GLTF_MESH>       aMesh;
@@ -241,7 +285,10 @@ namespace SNEEZE
          std::vector<GLTF_NODE>       aNode;
          std::vector<GLTF_SKIN>       aSkin;
          std::vector<GLTF_ANIMATION>  aAnimation;
-         std::vector<int>             aRoot;      // root node indices of the default scene
+         std::vector<GLTF_SCENE>      aScene;
+         int                          nScene = -1; // index into aScene that aRoot came from, -1 when the asset has none
+         std::vector<int>             aRoot;      // root node indices of the selected scene
+         std::vector<GLTF_CAMERA>     aCamera;
          std::vector<GLTF_CONSTRAINT> aConstraint;
          std::vector<GLTF_HUMANOID>   aHumanoid;  // VRMC_vrm / VRMC_vrm_animation bone map
       };
@@ -271,7 +318,16 @@ namespace SNEEZE
          // A glTF that names external buffers or images loads only when
          // pExternal has them (see External_List); a missing buffer fails the
          // load, a missing image leaves its texture empty.
-         static bool Load (const uint8_t* pData, size_t nLen, GLTF_MODEL& model, std::string& sError, const GLTF_EXTERNAL_MAP* pExternal = nullptr);
+         // nScene selects which scene's roots aRoot receives: below 0 means
+         // the asset's default scene (scene 0 when it names none). An index
+         // past the asset's scenes fails the load.
+         static bool Load (const uint8_t* pData, size_t nLen, GLTF_MODEL& model, std::string& sError, const GLTF_EXTERNAL_MAP* pExternal = nullptr, int nScene = -1);
+
+         // Applies morph weights to a copy of a primitive: position, normal,
+         // tangent xyz, texcoord and color deltas, then flat normals when the
+         // primitive has no authored ones. aWeight aligns with aMorph; a
+         // missing weight is 0. out does not carry the targets.
+         static void Morph_Bake (const GLTF_PRIMITIVE& prim, const std::vector<float>& aWeight, GLTF_PRIMITIVE& out);
 
          // The external buffers and images a glTF/GLB needs, each once. Images
          // no texture uses are left out. Returns false when it cannot be parsed.

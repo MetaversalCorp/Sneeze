@@ -2240,8 +2240,119 @@ static void TestGltfCore ()
    {
       const std::vector<float>& aP = model.aMesh[0].aPrimitive[0].aPosition;
 
-      Check (aP[2] == 0.5f  &&  aP[5] == 0.5f  &&  aP[8] == 0.5f  &&  aP[3] == 1.0f, "Default morph weights are applied to the positions");
+      Check (aP[2] == 0.0f  &&  aP[5] == 0.0f  &&  aP[8] == 0.0f, "Morph weights are not baked into the stored primitive");
+      Check (model.aMesh[0].aWeight.size () == 1  &&  model.aMesh[0].aWeight[0] == 0.5f
+          && model.aMesh[0].aPrimitive[0].aMorph.size () == 1
+          && model.aMesh[0].aPrimitive[0].aMorph[0].aPosition.size () == 9
+          && model.aMesh[0].aPrimitive[0].aMorph[0].aPosition[2] == 1.0f, "The target and the mesh's default weight are kept");
+
+      SNEEZE::DEP::GLTF_PRIMITIVE baked;
+      SNEEZE::DEP::GLTF::Morph_Bake (model.aMesh[0].aPrimitive[0], model.aMesh[0].aWeight, baked);
+      Check (baked.aPosition.size () == 9  &&  baked.aPosition[2] == 0.5f  &&  baked.aPosition[5] == 0.5f  &&  baked.aPosition[8] == 0.5f  &&  baked.aPosition[3] == 1.0f, "Baking the default weight moves each vertex by half its delta");
    }
+}
+
+// Test 31: scenes, cameras, and a node's morph weights (including texcoord and color)
+static void TestSceneCameraMorph ()
+{
+   std::printf ("\n[Test 31] scenes, cameras and node morph weights\n");
+
+   const char* szScene =
+      "{"
+      "\"asset\":{\"version\":\"2.0\"},"
+      "\"scene\":1,"
+      "\"scenes\":[{\"name\":\"A\",\"nodes\":[0]},{\"name\":\"B\",\"nodes\":[1,2]}],"
+      "\"nodes\":[{\"camera\":0},{\"camera\":1},{}],"
+      "\"cameras\":["
+      "{\"name\":\"persp\",\"type\":\"perspective\",\"perspective\":{\"yfov\":0.5,\"znear\":0.1,\"aspectRatio\":1.5}},"
+      "{\"name\":\"ortho\",\"type\":\"orthographic\",\"orthographic\":{\"xmag\":2,\"ymag\":1,\"zfar\":10,\"znear\":0.2}}"
+      "]"
+      "}";
+   const std::vector<uint8_t> aScene (szScene, szScene + std::strlen (szScene));
+   SNEEZE::DEP::GLTF_MODEL model;
+   std::string sError;
+
+   bool bOk = SNEEZE::DEP::GLTF::Load (aScene.data (), aScene.size (), model, sError);
+   Check (bOk  &&  model.aScene.size () == 2  &&  model.nScene == 1  &&  model.aRoot.size () == 2  &&  model.aRoot[0] == 1  &&  model.aRoot[1] == 2, "The default scene is the one the asset names");
+   Check (bOk  &&  model.aScene[0].sName == "A"  &&  model.aScene[0].aRoot.size () == 1  &&  model.aScene[0].aRoot[0] == 0, "The other scene is kept");
+   Check (bOk  &&  model.aCamera.size () == 2
+       && model.aNode[0].nCamera == 0  &&  model.aNode[1].nCamera == 1  &&  model.aNode[2].nCamera < 0, "Nodes point at their cameras");
+   auto Close = [] (double dA, double dB) { return std::fabs (dA - dB) < 1.0e-5; };
+   Check (bOk  &&  model.aCamera[0].bPerspective  &&  Close (model.aCamera[0].dYFov, 0.5)  &&  Close (model.aCamera[0].dAspect, 1.5)  &&  Close (model.aCamera[0].dZNear, 0.1)  &&  !model.aCamera[0].bZFar, "A perspective camera with no far plane is infinite");
+   Check (bOk  &&  !model.aCamera[1].bPerspective  &&  Close (model.aCamera[1].dXMag, 2.0)  &&  Close (model.aCamera[1].dYMag, 1.0)  &&  Close (model.aCamera[1].dZFar, 10.0)  &&  Close (model.aCamera[1].dZNear, 0.2), "An orthographic camera is read");
+
+   bOk = SNEEZE::DEP::GLTF::Load (aScene.data (), aScene.size (), model, sError, nullptr, 0);
+   Check (bOk  &&  model.nScene == 0  &&  model.aRoot.size () == 1  &&  model.aRoot[0] == 0, "An explicit scene index selects that scene");
+   Check (!SNEEZE::DEP::GLTF::Load (aScene.data (), aScene.size (), model, sError, nullptr, 3)  &&  model.aNode.empty (), "A scene index past the asset fails and leaves the model empty");
+
+   std::vector<uint8_t> aBin;
+   const float aPos[]   = { 0.0f, 0.0f, 0.0f,  1.0f, 0.0f, 0.0f,  0.0f, 1.0f, 0.0f };
+   const float aUv[]    = { 0.0f, 0.0f,  1.0f, 0.0f,  0.0f, 1.0f };
+   const float aColor[] = { 1.0f, 0.0f, 0.0f, 1.0f,  1.0f, 0.0f, 0.0f, 1.0f,  1.0f, 0.0f, 0.0f, 1.0f };
+   const float aDPos[]  = { 0.0f, 0.0f, 1.0f,  0.0f, 0.0f, 1.0f,  0.0f, 0.0f, 1.0f };
+   const float aDUv[]   = { 0.0f, 0.5f,  0.0f, 0.5f,  0.0f, 0.5f };
+   const float aDColor[] = { 0.0f, 0.0f, 1.0f, 0.0f,  0.0f, 0.0f, 1.0f, 0.0f,  0.0f, 0.0f, 1.0f, 0.0f };
+   for (float fValue : aPos)    Bin_Float (aBin, fValue);
+   for (float fValue : aUv)     Bin_Float (aBin, fValue);
+   for (float fValue : aColor)  Bin_Float (aBin, fValue);
+   for (float fValue : aDPos)   Bin_Float (aBin, fValue);
+   for (float fValue : aDUv)    Bin_Float (aBin, fValue);
+   for (float fValue : aDColor) Bin_Float (aBin, fValue);
+
+   const char* szMorph =
+      "{"
+      "\"asset\":{\"version\":\"2.0\"},"
+      "\"scene\":0,\"scenes\":[{\"nodes\":[0]}],"
+      "\"nodes\":[{\"mesh\":0,\"weights\":[1]}],"
+      "\"meshes\":[{\"weights\":[0.5],\"primitives\":[{\"attributes\":{\"POSITION\":0,\"TEXCOORD_0\":1,\"COLOR_0\":2},\"targets\":[{\"POSITION\":3,\"TEXCOORD_0\":4,\"COLOR_0\":5}]}]}],"
+      "\"accessors\":["
+      "{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},"
+      "{\"bufferView\":1,\"componentType\":5126,\"count\":3,\"type\":\"VEC2\"},"
+      "{\"bufferView\":2,\"componentType\":5126,\"count\":3,\"type\":\"VEC4\"},"
+      "{\"bufferView\":3,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},"
+      "{\"bufferView\":4,\"componentType\":5126,\"count\":3,\"type\":\"VEC2\"},"
+      "{\"bufferView\":5,\"componentType\":5126,\"count\":3,\"type\":\"VEC4\"}"
+      "],"
+      "\"bufferViews\":["
+      "{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},"
+      "{\"buffer\":0,\"byteOffset\":36,\"byteLength\":24},"
+      "{\"buffer\":0,\"byteOffset\":60,\"byteLength\":48},"
+      "{\"buffer\":0,\"byteOffset\":108,\"byteLength\":36},"
+      "{\"buffer\":0,\"byteOffset\":144,\"byteLength\":24},"
+      "{\"buffer\":0,\"byteOffset\":168,\"byteLength\":48}"
+      "],"
+      "\"buffers\":[{\"byteLength\":216}]"
+      "}";
+   std::vector<uint8_t> aGlb = Glb_Pack (szMorph, aBin);
+   bOk = SNEEZE::DEP::GLTF::Load (aGlb.data (), aGlb.size (), model, sError);
+   Check (bOk  &&  model.aNode.size () == 1  &&  model.aNode[0].aWeight.size () == 1  &&  model.aNode[0].aWeight[0] == 1.0f, "A node's morph weights are kept");
+
+   SNEEZE::GLTF_RENDER_MODEL render;
+   MAT4 matIdentity = Mat4_Identity ();
+   bool bBuilt = bOk  &&  SNEEZE::Gltf_Render_Model_Build (std::move (model), matIdentity, render);
+   Check (bBuilt  &&  render.aMesh.size () == 1  &&  render.aMesh[0].uCount_Vertex == 3, "The morphed node builds one draw");
+   if (bBuilt  &&  render.aMesh.size () == 1  &&  render.aMesh[0].pfPosition  &&  render.aMesh[0].pfTexCoord  &&  render.aMesh[0].pfColor)
+   {
+      Check (render.aMesh[0].pfPosition[2] == 1.0f  &&  render.aMesh[0].pfPosition[5] == 1.0f, "The node's weight overrides the mesh weight");
+      Check (render.aMesh[0].pfTexCoord[1] == 0.5f  &&  render.aMesh[0].pfTexCoord[3] == 0.5f, "TEXCOORD_0 deltas are applied");
+      Check (render.aMesh[0].pfColor[2] == 1.0f  &&  render.aMesh[0].pfColor[3] == 1.0f, "COLOR_0 deltas are applied and the alpha is kept");
+      Check (render.aMesh[0].pfNormal != nullptr  &&  render.aMesh[0].pfNormal[2] == 1.0f, "Flat normals are generated from the morphed positions");
+   }
+   else
+      Check (false, "The draw carries position, texcoord, color and a flat normal");
+
+   std::string sExternal (szMorph);
+   sExternal.replace (sExternal.find ("{\"byteLength\":216}"), std::strlen ("{\"byteLength\":216}"), "{\"uri\":\"morph.bin\",\"byteLength\":216}");
+   const std::vector<uint8_t> aExternalJson (sExternal.begin (), sExternal.end ());
+   std::vector<SNEEZE::DEP::GLTF_EXTERNAL> aExternal;
+   Check (SNEEZE::DEP::GLTF::External_List (aExternalJson.data (), aExternalJson.size (), aExternal, sError)  &&  aExternal.size () == 1  &&  aExternal[0].sUri == "morph.bin", "External_List reads a glTF whose nodes carry weights");
+
+   std::string sRest (szMorph);
+   sRest.replace (sRest.find ("\"weights\":[1]"), std::strlen ("\"weights\":[1]"), "\"weights\":[0]");
+   sRest.replace (sRest.find ("\"weights\":[0.5]"), std::strlen ("\"weights\":[0.5]"), "\"weights\":[0]");
+   std::vector<uint8_t> aRest = Glb_Pack (sRest.c_str (), aBin);
+   bOk = SNEEZE::DEP::GLTF::Load (aRest.data (), aRest.size (), model, sError);
+   Check (bOk  &&  model.aMesh.size () == 1  &&  model.aMesh[0].aPrimitive.size () == 1  &&  model.aMesh[0].aPrimitive[0].aMorph.empty ()  &&  !model.aMesh[0].aPrimitive[0].bFlatNormal  &&  !model.aMesh[0].aPrimitive[0].aNormal.empty (), "Targets at rest everywhere are dropped and flat normals made at load");
 }
 
 int RunGltfTests (int /*nArgc*/, char** /*aArgv*/)
@@ -2276,6 +2387,7 @@ int RunGltfTests (int /*nArgc*/, char** /*aArgv*/)
    TestRigidAnimationPose ();
    TestLinePrimitives ();
    TestGltfCore ();
+   TestSceneCameraMorph ();
 
    std::printf ("\n=== Results: %d passed, %d failed ===\n", nPassed, nFailed);
 
