@@ -27,6 +27,7 @@
 #include <cstddef>
 #include <cstring>
 #include <memory>
+#include <optional>
 
 using namespace SNEEZE::DEP;
 
@@ -62,36 +63,21 @@ namespace
 
       if (nBuffer < asset.buffers.size ())
       {
+         auto slice = [&] (const std::byte* data, size_t size)
+         {
+            if (nOffset <= size  &&  nLength <= size - nOffset)
+            {
+               pOut = nOffset ? data + nOffset : data;
+               nOut = nLength;
+               bResult = true;
+            }
+         };
          std::visit (fastgltf::visitor
          {
             [] (const auto&) {},
-            [&] (const fastgltf::sources::Array& array)
-            {
-               if (nOffset + nLength <= array.bytes.size_bytes ())
-               {
-                  pOut = array.bytes.data () + nOffset;
-                  nOut = nLength;
-                  bResult = true;
-               }
-            },
-            [&] (const fastgltf::sources::Vector& vector)
-            {
-               if (nOffset + nLength <= vector.bytes.size ())
-               {
-                  pOut = vector.bytes.data () + nOffset;
-                  nOut = nLength;
-                  bResult = true;
-               }
-            },
-            [&] (const fastgltf::sources::ByteView& view)
-            {
-               if (nOffset + nLength <= view.bytes.size ())
-               {
-                  pOut = view.bytes.data () + nOffset;
-                  nOut = nLength;
-                  bResult = true;
-               }
-            },
+            [&] (const fastgltf::sources::Array& a) { slice (a.bytes.data (), a.bytes.size_bytes ()); },
+            [&] (const fastgltf::sources::Vector& v) { slice (v.bytes.data (), v.bytes.size ()); },
+            [&] (const fastgltf::sources::ByteView& v) { slice (v.bytes.data (), v.bytes.size ()); },
          }, asset.buffers[nBuffer].data);
       }
 
@@ -123,6 +109,21 @@ namespace
                const size_t nStride = compression.byteStride;
                const size_t nCount  = compression.count;
                std::vector<std::byte>& aOut = aDecompressed[nView];
+               const bool bAttribute = compression.mode == fastgltf::MeshoptCompressionMode::Attributes;
+               const bool bStride = bAttribute ? (nStride > 0  &&  nStride <= 256  &&  nStride % 4 == 0)
+                  : (nStride == 2  ||  nStride == 4);
+               const bool bFilter = compression.filter == fastgltf::MeshoptCompressionFilter::None
+                  || (bAttribute  &&  ((compression.filter == fastgltf::MeshoptCompressionFilter::Octahedral  &&  (nStride == 4  ||  nStride == 8))
+                     || (compression.filter == fastgltf::MeshoptCompressionFilter::Quaternion  &&  nStride == 8)
+                     || (compression.filter == fastgltf::MeshoptCompressionFilter::Exponential  &&  nStride % 4 == 0)));
+               if (!bStride  ||  !bFilter  ||  nCount == 0  ||  nCount > aOut.max_size () / nStride
+                   || nCount * nStride != view.byteLength
+                   || (compression.mode == fastgltf::MeshoptCompressionMode::Triangles  &&  nCount % 3 != 0))
+               {
+                  sError = "EXT_meshopt_compression: count, stride, filter or decoded byte length is invalid";
+                  bResult = false;
+                  break;
+               }
                aOut.resize (nCount * nStride);
 
                int nCode = 0;
@@ -152,6 +153,148 @@ namespace
          aDecompressed.clear ();
 
       return bResult;
+   }
+
+   // Check the storage before handing it to fastgltf's unchecked accessor helpers.
+   // Meshopt views use decoded bytes instead of the (possibly absent) fallback buffer.
+   bool Color_ViewBytes (const fastgltf::Asset& asset, size_t nView, const BUFFER_ADAPTER& adapter,
+                         const std::byte*& pBytes, size_t& nBytes)
+   {
+      if (nView >= asset.bufferViews.size ())
+         return false;
+      const fastgltf::BufferView& view = asset.bufferViews[nView];
+      if (view.meshoptCompression)
+      {
+         if (!adapter.pDecompressed  ||  nView >= adapter.pDecompressed->size ())
+            return false;
+         const auto& aBytes = (*adapter.pDecompressed)[nView];
+         pBytes = aBytes.data ();
+         nBytes = aBytes.size ();
+         return nBytes == view.byteLength;
+      }
+      return view.bufferIndex < asset.buffers.size ()
+          && view.byteOffset <= asset.buffers[view.bufferIndex].byteLength
+          && view.byteLength <= asset.buffers[view.bufferIndex].byteLength - view.byteOffset
+          && Buffer_Bytes (asset, view.bufferIndex, view.byteOffset, view.byteLength, pBytes, nBytes);
+   }
+
+   bool Color_RangeFits (size_t nBytes, size_t nOffset, size_t nCount, size_t nStride, size_t nElement)
+   {
+      return nCount > 0  &&  nStride >= nElement  &&  nOffset <= nBytes
+          && nElement <= nBytes - nOffset
+          && nCount - 1 <= (nBytes - nOffset - nElement) / nStride;
+   }
+
+   bool Color_Metadata (const fastgltf::Asset& asset, const fastgltf::Primitive& prim,
+                        const fastgltf::Accessor*& pColor, std::string& sError)
+   {
+      pColor = nullptr;
+      const auto itColor = prim.findAttribute ("COLOR_0");
+      if (itColor == prim.attributes.cend ())
+         return true;
+      if (itColor->accessorIndex >= asset.accessors.size ())
+         sError = "COLOR_0: accessor index is out of range";
+      else
+      {
+         const fastgltf::Accessor& color = asset.accessors[itColor->accessorIndex];
+         const auto itPosition = prim.findAttribute ("POSITION");
+         const bool bFloat = color.componentType == fastgltf::ComponentType::Float  &&  !color.normalized;
+         const bool bNormalized = color.normalized
+            && (color.componentType == fastgltf::ComponentType::UnsignedByte
+                || color.componentType == fastgltf::ComponentType::UnsignedShort);
+         if (color.type != fastgltf::AccessorType::Vec3  &&  color.type != fastgltf::AccessorType::Vec4)
+            sError = "COLOR_0: expected VEC3 or VEC4";
+         else if (!bFloat  &&  !bNormalized)
+            sError = "COLOR_0: expected FLOAT or normalized UNSIGNED_BYTE/UNSIGNED_SHORT";
+         else if (itPosition == prim.attributes.cend ()  ||  itPosition->accessorIndex >= asset.accessors.size ())
+            sError = "COLOR_0: a valid POSITION accessor is required";
+         else if (color.count == 0  ||  color.count != asset.accessors[itPosition->accessorIndex].count)
+            sError = "COLOR_0: count must match POSITION";
+         else if (color.count > std::vector<float> ().max_size () / 4)
+            sError = "COLOR_0: vertex count is too large";
+         else
+         {
+            pColor = &color;
+            return true;
+         }
+      }
+      return false;
+   }
+
+   bool Color_StorageValid (const fastgltf::Asset& asset, const fastgltf::Accessor& color,
+                            const BUFFER_ADAPTER& adapter, std::string& sError)
+   {
+      const size_t nComponent = fastgltf::getComponentByteSize (color.componentType);
+      const size_t nElement = fastgltf::getElementByteSize (color.type, color.componentType);
+      const std::byte* pBytes = nullptr;
+      size_t nBytes = 0;
+      if (color.bufferViewIndex)
+      {
+         const size_t nView = *color.bufferViewIndex;
+         if (!Color_ViewBytes (asset, nView, adapter, pBytes, nBytes))
+         {
+            sError = "COLOR_0: buffer view is unavailable or out of range";
+            return false;
+         }
+         const auto& view = asset.bufferViews[nView];
+         const size_t nStride = view.byteStride.value_or (nElement);
+         if (color.byteOffset % nComponent != 0  ||  view.byteOffset % nComponent != 0
+             || nStride % nComponent != 0
+             || !Color_RangeFits (nBytes, color.byteOffset, color.count, nStride, nElement))
+         {
+            sError = "COLOR_0: accessor offset, stride or byte range is invalid";
+            return false;
+         }
+      }
+      else if (color.byteOffset != 0)
+      {
+         sError = "COLOR_0: byteOffset requires a buffer view";
+         return false;
+      }
+
+      if (color.sparse)
+      {
+         const auto& sparse = *color.sparse;
+         if (sparse.count == 0  ||  sparse.count > color.count
+             || (sparse.indexComponentType != fastgltf::ComponentType::UnsignedByte
+                 && sparse.indexComponentType != fastgltf::ComponentType::UnsignedShort
+                 && sparse.indexComponentType != fastgltf::ComponentType::UnsignedInt))
+         {
+            sError = "COLOR_0: sparse count or index type is invalid";
+            return false;
+         }
+         const size_t nIndexSize = fastgltf::getComponentByteSize (sparse.indexComponentType);
+         if (!Color_ViewBytes (asset, sparse.indicesBufferView, adapter, pBytes, nBytes)
+             || asset.bufferViews[sparse.indicesBufferView].byteStride
+             || sparse.indicesByteOffset % nIndexSize != 0
+             || !Color_RangeFits (nBytes, sparse.indicesByteOffset, sparse.count, nIndexSize, nIndexSize))
+         {
+            sError = "COLOR_0: sparse index byte range is invalid";
+            return false;
+         }
+         size_t nPrevious = 0;
+         for (size_t n = 0; n < sparse.count; n++)
+         {
+            size_t nIndex = 0;
+            for (size_t k = 0; k < nIndexSize; k++)
+               nIndex |= static_cast<size_t> (std::to_integer<uint8_t> (pBytes[sparse.indicesByteOffset + n * nIndexSize + k])) << (k * 8);
+            if (nIndex >= color.count  ||  (n > 0  &&  nIndex <= nPrevious))
+            {
+               sError = "COLOR_0: sparse indices must be increasing and in range";
+               return false;
+            }
+            nPrevious = nIndex;
+         }
+         if (!Color_ViewBytes (asset, sparse.valuesBufferView, adapter, pBytes, nBytes)
+             || asset.bufferViews[sparse.valuesBufferView].byteStride
+             || sparse.valuesByteOffset % nComponent != 0
+             || !Color_RangeFits (nBytes, sparse.valuesByteOffset, sparse.count, nElement, nElement))
+         {
+            sError = "COLOR_0: sparse value byte range is invalid";
+            return false;
+         }
+      }
+      return true;
    }
 
    // Copies one vertex attribute accessor into a flat float stream, N components
@@ -236,7 +379,8 @@ namespace
       return bResult;
    }
 
-   bool Draco_Map (const fastgltf::Asset& asset, const fastgltf::Primitive& prim, GLTF_PRIMITIVE& out, std::string& sError)
+   bool Draco_Map (const fastgltf::Asset& asset, const fastgltf::Primitive& prim, const fastgltf::Accessor* pColor,
+                   std::optional<size_t> colorId, GLTF_PRIMITIVE& out, std::string& sError)
    {
       bool bResult = false;
 
@@ -315,6 +459,39 @@ namespace
                      {
                         const draco::PointAttribute* pWeight = pMesh->GetAttributeByUniqueId (static_cast<uint32_t> (itWeightId->accessorIndex));
                         Draco_FillAttribute (pWeight, nPoint, 4, out.aWeight);
+                     }
+
+                     if (colorId)
+                     {
+                        if (!pColor  ||  pColor->count != nPoint  ||  *colorId > UINT32_MAX)
+                        {
+                           sError = "KHR_draco_mesh_compression: COLOR_0 accessor or count is invalid";
+                           return false;
+                        }
+                        const draco::PointAttribute* pAttribute = pMesh->GetAttributeByUniqueId (static_cast<uint32_t> (*colorId));
+                        const int nComponents = pColor->type == fastgltf::AccessorType::Vec3 ? 3 : 4;
+                        const draco::DataType eType = pColor->componentType == fastgltf::ComponentType::Float ? draco::DT_FLOAT32
+                           : pColor->componentType == fastgltf::ComponentType::UnsignedByte ? draco::DT_UINT8 : draco::DT_UINT16;
+                        if (!pAttribute  ||  pAttribute->num_components () != nComponents  ||  pAttribute->data_type () != eType)
+                        {
+                           sError = "KHR_draco_mesh_compression: COLOR_0 attribute type is invalid";
+                           return false;
+                        }
+                        out.aColor.assign (static_cast<size_t> (nPoint) * 4, 1.0f);
+                        const float fScale = pColor->normalized  &&  !pAttribute->normalized ()
+                           ? (eType == draco::DT_UINT8 ? 1.0f / 255.0f : 1.0f / 65535.0f) : 1.0f;
+                        for (uint32_t n = 0; n < nPoint; n++)
+                        {
+                           float aValue[4] = {};
+                           const auto nMapped = pAttribute->mapped_index (draco::PointIndex (n));
+                           if (nMapped.value () >= pAttribute->size ()  ||  !pAttribute->ConvertValue (nMapped, static_cast<int8_t> (nComponents), aValue))
+                           {
+                              sError = "KHR_draco_mesh_compression: COLOR_0 decode failed";
+                              return false;
+                           }
+                           for (int k = 0; k < nComponents; k++)
+                              out.aColor[static_cast<size_t> (n) * 4 + k] = aValue[k] * fScale;
+                        }
                      }
 
                      const uint32_t nIndex = pMesh->num_faces () * 3;
@@ -440,36 +617,23 @@ namespace
    // COLOR_0 becomes rgba. Vec3 gets alpha 1. fastgltf de-normalizes integer
    // components, so a normalized byte color arrives as 0..1.
    template <typename ADAPTER>
-   void Color_Read (const fastgltf::Asset& asset, const fastgltf::Primitive& prim, GLTF_PRIMITIVE& out, const ADAPTER& adapter)
+   void Color_Read (const fastgltf::Asset& asset, const fastgltf::Accessor& accessor, GLTF_PRIMITIVE& out, const ADAPTER& adapter)
    {
-      auto itColor = prim.findAttribute ("COLOR_0");
-      const size_t nVertex = out.aPosition.size () / 3;
-
-      if (itColor != prim.attributes.cend ()  &&  nVertex > 0)
+      if (accessor.count != out.aPosition.size () / 3)
+         return;
+      if (accessor.type == fastgltf::AccessorType::Vec4)
+         Stream_Read<fastgltf::math::fvec4> (asset, accessor, out.aColor, 4, adapter);
+      else if (accessor.type == fastgltf::AccessorType::Vec3)
       {
-         const fastgltf::Accessor& accessor = asset.accessors[itColor->accessorIndex];
-
-         if (accessor.count == nVertex  &&  accessor.type == fastgltf::AccessorType::Vec4)
-            Stream_Read<fastgltf::math::fvec4> (asset, accessor, out.aColor, 4, adapter);
-         else if (accessor.count == nVertex  &&  accessor.type == fastgltf::AccessorType::Vec3)
-         {
-            std::vector<float> aRgb;
-            Stream_Read<fastgltf::math::fvec3> (asset, accessor, aRgb, 3, adapter);
-            if (aRgb.size () == nVertex * 3)
+         out.aColor.assign (accessor.count * 4, 1.0f);
+         size_t offset = 0;
+         fastgltf::iterateAccessor<fastgltf::math::fvec3> (asset, accessor,
+            [&] (fastgltf::math::fvec3 rgb)
             {
-               out.aColor.resize (nVertex * 4);
-               for (size_t nI = 0; nI < nVertex; nI++)
-               {
-                  out.aColor[nI * 4 + 0] = aRgb[nI * 3 + 0];
-                  out.aColor[nI * 4 + 1] = aRgb[nI * 3 + 1];
-                  out.aColor[nI * 4 + 2] = aRgb[nI * 3 + 2];
-                  out.aColor[nI * 4 + 3] = 1.0f;
-               }
-            }
-         }
-
-         if (out.aColor.size () != nVertex * 4)
-            out.aColor.clear ();
+               for (size_t k = 0; k < 3; ++k)
+                  out.aColor[offset + k] = rgb[k];
+               offset += 4;
+            }, adapter);
       }
    }
 
@@ -547,8 +711,21 @@ namespace
 
       if (prim.type == fastgltf::PrimitiveType::Triangles)
       {
+         const fastgltf::Accessor* pColor = nullptr;
+         if (!Color_Metadata (asset, prim, pColor, sError))
+            return false;
+         std::optional<size_t> colorId;
          if (prim.dracoCompression)
-            bResult = Draco_Map (asset, prim, out, sError);
+         {
+            const auto it = prim.dracoCompression->findAttribute ("COLOR_0");
+            if (it != prim.dracoCompression->attributes.cend ())
+               colorId = it->accessorIndex;
+         }
+         if (pColor  &&  !colorId  &&  !Color_StorageValid (asset, *pColor, adapter, sError))
+            return false;
+
+         if (prim.dracoCompression)
+            bResult = Draco_Map (asset, prim, pColor, colorId, out, sError);
          else
          {
             auto itPosition = prim.findAttribute ("POSITION");
@@ -572,6 +749,23 @@ namespace
                Stream_Read<fastgltf::math::fvec4> (asset, asset.accessors[itTangent->accessorIndex], out.aTangent, 4, adapter);
 
             Indices_Read (asset, prim, out, adapter);
+         }
+
+         if (bResult  &&  pColor)
+         {
+            if (!colorId)
+               Color_Read (asset, *pColor, out, adapter);
+            if (out.aColor.size () / 4 != out.aPosition.size () / 3)
+            {
+               sError = "COLOR_0: decoded count must match POSITION";
+               return false;
+            }
+            for (float channel : out.aColor)
+               if (!std::isfinite (channel)  ||  channel < 0.0f  ||  channel > 1.0f)
+               {
+                  sError = "COLOR_0: components must be finite and in [0,1]";
+                  return false;
+               }
          }
 
          if (bResult)
@@ -601,7 +795,9 @@ namespace
             Stream_Read<fastgltf::math::fvec3> (asset, asset.accessors[itPosition->accessorIndex], out.aPosition, 3, adapter);
 
          Indices_Read (asset, prim, out, adapter);
-         Color_Read (asset, prim, out, adapter);
+         const auto color = prim.findAttribute ("COLOR_0");
+         if (color != prim.attributes.cend ()  &&  color->accessorIndex < asset.accessors.size ())
+            Color_Read (asset, asset.accessors[color->accessorIndex], out, adapter);
 
          auto itTexCoord = prim.findAttribute ("TEXCOORD_0");
          if (itTexCoord != prim.attributes.cend ())

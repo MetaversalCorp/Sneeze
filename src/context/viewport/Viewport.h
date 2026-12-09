@@ -123,7 +123,7 @@ namespace SNEEZE
    // One drawable surface extracted from a loaded glTF/GLB: an indexed triangle
    // mesh or a 1px line list, with a baked world transform and a
    // metallic-roughness material. Line draws (eTopology kLINES) are forced
-   // unlit; pfColor is COLOR_0 and multiplies the material color. Vertex
+   // unlit. Vertex
    // streams and optional decoded maps are borrowed pointers --
    // the caller owns the backing storage for the lifetime of the submission
    // (mirrors PANEL_DATA). Normals/texcoords/color/indices/texture may be absent.
@@ -149,7 +149,7 @@ namespace SNEEZE
       const float*                                          pfTexCoord      = nullptr;   // uv pairs (TEXCOORD_0), or null
       const float*                                          pfTexCoord1     = nullptr;   // uv pairs (TEXCOORD_1), or null
       const float*                                          pfTangent       = nullptr;   // xyzw tangents, or null
-      const float*                                          pfColor         = nullptr;   // rgba COLOR_0, or null
+      const float*                                          pfColor         = nullptr;   // linear RGBA COLOR_0, or null (white)
       const uint16_t*                                       puJoint         = nullptr;   // 4 indices per vertex, or null
       const float*                                          pfWeight        = nullptr;   // 4 weights per vertex, or null
       const float*                                          pfBoneMatrix    = nullptr;   // 16 floats per bone, or null
@@ -239,6 +239,7 @@ namespace SNEEZE
          std::vector<float>                                 aTexCoord;
          std::vector<float>                                 aTexCoord1;
          std::vector<float>                                 aTangent;
+         std::vector<float>                                 aColor;
          std::vector<uint16_t>                              aJoint;
          std::vector<float>                                 aWeight;
          std::vector<uint32_t>                              aIndex;
