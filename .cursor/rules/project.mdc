@@ -1799,11 +1799,7 @@ not listed.
 
 *With Dave, or parked*
 4. Guest SDK `tmPeriod`/`tmOrigin` -> `dtx`, all five SDKs (with Dave).
-5. Network-release leftovers: GCC/Clang build of the new sources, gating the
- live-internet tests, socket.io's unchecked TLS, progress events, Sneeze `VERSION`,
- SneezeDoc.
-6. Naming sweeps (`r` prefix, `qwComposed`), all-or-nothing. Parked.
-7. Building the tool crates against a local SDK. Parked.
+5. Naming sweeps (`r` prefix, `qwComposed`), all-or-nothing. Parked.
 
 For Dave, later (not in this plan): a camera position relative to an arbitrary
 object, and the Inspector diagnostics page (anchor, position, lat/long/alt, frame
