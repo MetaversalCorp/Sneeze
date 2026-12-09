@@ -500,7 +500,7 @@ with them.
 *Body guides* (`ENGINE::CONFIG::bGuides_Body`): every celestial surface emits
 curves showing its body frame: the three axes (X red, Y green, Z blue), the
 equator (yellow), the longitude 0 and 180 half-meridians (cyan, magenta), and
-a white line toward the barycenter the body orbits: the origin of the frame
+a light-orange line toward the barycenter the body orbits: the origin of the frame
 its nearest orbiting ancestor moves in (Earth -> the solar-system root; the
 Moon -> Earth's planet system, whether the orbit sits on the Moon or on a moon
 system). Orbit fields on the surface itself are ignored. Every system that
@@ -537,20 +537,22 @@ radius), per system (`bSystem`: the barycenter, the system's axes, its bound;
 keyed by `Node_Key` slot 7, apart from its orbit's slots 1-6) and per orbit
 (`bOrbit`: the focus, the orbit's axes, a and b as drawn, and with `bEquinox`
 the equinox direction); `Guides_Build` turns it into curves at the flatten
-seam, with the rings just above the sphere and each system or orbit line's
-points halved toward its origin and toward the eye
-(`GUIDE_LINE_HALVINGS = 24`) so no span swells into a wedge. A system's line
-is drawn once its length passes the guide pixel gate, an orbit's lines once
-its major axis does, as thin as a moon trail (`GUIDE_SCREEN_LINE`). Otherwise
-tube thickness is `GUIDE_SCREEN_FRAC` of each point's distance from the eye, a
-constant on-screen width. Guides follow the pixel gate and the atmosphere rule
-above. The surface cache keeps the guides as last built (world metres); they
-are rebuilt only once the centre's motion, the axes' turn, the reach's change
-(`Guide_Reach`) or the camera's move would change them by
-`GUIDE_ERROR_PX = 0.5` on screen (`Guide_Error`), judged at the guides'
-nearest distance to the camera (`Guide_Near`: for a system or an orbit, the
-eye's distance to the nearest line), and otherwise re-emitted from the cache,
-placed relative to the camera.
+seam, with the rings just above the sphere. Every guide is `GUIDE_WIDTH_PX = 1`
+pixel wide: each point's tube radius is half that width in radians (from the
+pixels per radian) times its distance from the eye. The tube interpolates the
+radius between points, so a long span next to the eye would swell into a
+wedge; each line's points (`Guide_Line_Points`: a body's axes and barycenter
+line, a system's or orbit's lines) are halved toward its origin and toward its
+point nearest the eye, and each ring's (`Guide_Arc_Points`) toward its point
+nearest the eye, `GUIDE_HALVINGS = 24` times. A system's line is drawn once its
+length passes the guide pixel gate, an orbit's lines once its major axis does.
+Guides follow the pixel gate and the atmosphere rule above. The surface cache
+keeps the guides as last built (world metres); they are rebuilt only once the
+centre's motion, the axes' turn, the reach's change (`Guide_Reach`) or the
+camera's move would change them by `GUIDE_ERROR_PX = 0.5` on screen
+(`Guide_Error`), judged at the guides' nearest distance to the camera
+(`Guide_Near`: the eye's distance to the nearest line or ring), and otherwise
+re-emitted from the cache, placed relative to the camera.
 
 **Resources.** The compositor never opens a file. Each frame it asks the
 engine's `RESOURCE_MANAGER` (`src/sneeze/resource/Resource.md`) for the

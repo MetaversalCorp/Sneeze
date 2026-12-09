@@ -1564,7 +1564,9 @@ The anchor file log (`anchor_diag.log`) was deleted from Gezundheit on 2026-12-0
 - **Committed and pushed 2026-12-08:** the build-break fix (`<mutex>`), the
   resource manager, per-store single-flight and which way is up, in Sneeze,
   Gezundheit (on top of Dave's XYZRP commits), Rubidium and Artemis (on top of
-  Dave's commits).
+  Dave's commits); later the same day, the developer guides in all four.
+- **Committed 2026-12-09, not pushed:** guides 1 px wide, and the body's
+  barycenter line light orange, in Sneeze and Gezundheit.
 - Debug Map and Debug Halogen were built before `7d7a4e1` and `v1.1.28`; only
   Release has been rebuilt since. A `-Sync` will not see them (the checkouts
   were moved by hand and already match the pins), so rebuild those two deps in

@@ -279,25 +279,23 @@ static constexpr double RESOURCE_GUESS_FILL   = 0.5;
 
 // Body guides (Config.bGuides_Body) and orbit guides (Config.bGuides_Orbit).
 // Built at the flatten seam, once the camera fixes each body's or orbit's drawn
-// size on screen, and submitted as curves. Tube thickness is a fraction of each
-// point's distance from the eye (a constant on-screen width); a body's rings sit
-// GUIDE_SURFACE_LIFT x the drawn radius and its axes reach GUIDE_AXIS_EXTEND x
-// it. An orbit's lines and a system's +Z line are as thin as a moon trail,
-// each line's points halved toward its origin and toward the eye
-// GUIDE_LINE_HALVINGS times. Curve colours are linear, not sRGB.
-static constexpr double GUIDE_SCREEN_FRAC      = 0.0010;
-static constexpr double GUIDE_SCREEN_LINE      = 0.0005;
+// size on screen, and submitted as curves GUIDE_WIDTH_PX wide on screen. A
+// body's rings sit GUIDE_SURFACE_LIFT x the drawn radius and its axes reach
+// GUIDE_AXIS_EXTEND x it. Each line's points are halved toward its origin and
+// toward the eye, and each ring's toward the eye, GUIDE_HALVINGS times. Curve
+// colours are linear, not sRGB.
+static constexpr double GUIDE_WIDTH_PX         = 1.0;
 static constexpr double GUIDE_AXIS_EXTEND      = 1.5;
 static constexpr double GUIDE_SURFACE_LIFT     = 1.002;
 static constexpr int    GUIDE_SEGMENTS         = 128;
-static constexpr int    GUIDE_LINE_HALVINGS    = 24;
+static constexpr int    GUIDE_HALVINGS         = 24;
 static const RGB        GUIDE_RGB_X            = { 1.0f, 0.0f, 0.0f };   // body +X axis
 static const RGB        GUIDE_RGB_Y            = { 0.0f, 1.0f, 0.0f };   // body +Y axis
 static const RGB        GUIDE_RGB_Z            = { 0.0f, 0.0f, 1.0f };   // body +Z axis (spin axis)
 static const RGB        GUIDE_RGB_EQUATOR      = { 1.0f, 1.0f, 0.0f };   // equator ring (body XY plane) -- yellow
 static const RGB        GUIDE_RGB_MERIDIAN_0   = { 0.0f, 1.0f, 1.0f };   // longitude 0 meridian, pole->+X->pole -- cyan
 static const RGB        GUIDE_RGB_MERIDIAN_180 = { 1.0f, 0.0f, 1.0f };   // longitude 180 meridian, pole->-X->pole -- magenta
-static const RGB        GUIDE_RGB_BARYCENTER   = { 1.0f, 1.0f, 1.0f };   // line toward the barycenter the body orbits -- white
+static const RGB        GUIDE_RGB_BARYCENTER   = { 0.8f, 0.4f, 0.1f };   // line toward the barycenter the body orbits -- light orange, as GUIDE_RGB_SYSTEM_Z
 static const RGB        GUIDE_RGB_SYSTEM_Z     = { 0.8f, 0.4f, 0.1f };   // system +Z axis through its barycenter -- light orange (sRGB about 0.91, 0.66, 0.35)
 static const RGB        GUIDE_RGB_ORBIT_X      = { 0.8f, 0.1f, 0.1f };   // orbit major axis (orbit +X) -- light red (sRGB about 0.91, 0.35, 0.35)
 static const RGB        GUIDE_RGB_ORBIT_Y      = { 0.1f, 0.8f, 0.1f };   // orbit +Y through the focus -- light green (sRGB about 0.35, 0.91, 0.35)
@@ -1523,14 +1521,7 @@ static MAT4 Mat4_OrientOnly (const MAT4& m)
    return mOrient;
 }
 
-// A guide's tube thickness as a fraction of each point's distance from the eye.
-static double Guide_ScreenFrac (const GUIDE_BUILD& Guide_Build)
-{
-   return (Guide_Build.bOrbit  ||  Guide_Build.bSystem) ? GUIDE_SCREEN_LINE : GUIDE_SCREEN_FRAC;
-}
-
-// One straight orbit or system guide, from vOrigin + vDir * dFrom to vOrigin +
-// vDir * dTo.
+// One straight guide, from vOrigin + vDir * dFrom to vOrigin + vDir * dTo.
 struct GUIDE_LINE
 {
    RMAP::MAP::MAP_OBJECT::VEC3   vOrigin;
@@ -1540,6 +1531,25 @@ struct GUIDE_LINE
    RGB                           rgbColor;
 };
 
+// One guide ring, vCenter + dRadius (cos t vA + sin t vB) for t from dStart to
+// dEnd, drawn with at least nSeg even steps, at key slot qwSlot.
+struct GUIDE_ARC
+{
+   RMAP::MAP::MAP_OBJECT::VEC3   vCenter;
+   RMAP::MAP::MAP_OBJECT::VEC3   vA;
+   RMAP::MAP::MAP_OBJECT::VEC3   vB;
+   double                        dRadius;
+   double                        dStart;
+   double                        dEnd;
+   int                           nSeg;
+   RGB                           rgbColor;
+   uint64_t                      qwSlot;
+};
+
+// A body's lines are its three axes (X red, Y green, Z blue) and, with bBary,
+// a light-orange line toward the barycenter it orbits, each from its centre out to
+// GUIDE_AXIS_EXTEND x its drawn radius.
+//
 // A system's guide (bSystem) is one line along its +Z through its origin,
 // which the counterweight makes its barycenter, its bound each way.
 //
@@ -1552,8 +1562,8 @@ struct GUIDE_LINE
 // also the equinox and solstice lines through F, each from the ellipse to the
 // ellipse: a chord through F at angle t from periapsis meets the ellipse
 // p / (1 + e cos t) out and p / (1 - e cos t) back. Their four ends are where
-// the body is at its equinoxes and solstices. Returns the count: 1 for a
-// system, 4 or 6 for an orbit.
+// the body is at its equinoxes and solstices. Returns the count: 3 or 4 for a
+// body, 1 for a system, 4 or 6 for an orbit.
 static int Guide_Lines (const GUIDE_BUILD& Guide_Build, GUIDE_LINE aLine[6])
 {
    const RMAP::MAP::MAP_OBJECT::VEC3& vFocus = Guide_Build.vCenter;
@@ -1571,6 +1581,21 @@ static int Guide_Lines (const GUIDE_BUILD& Guide_Build, GUIDE_LINE aLine[6])
    {
       aLine[0] = { vFocus, Guide_Build.vAxisZ, -dA, dA, GUIDE_RGB_SYSTEM_Z };
       nLine = 1;
+   }
+   else if (!Guide_Build.bOrbit)
+   {
+      double dAxisEnd = dA * GUIDE_SURFACE_LIFT * GUIDE_AXIS_EXTEND;
+
+      aLine[0] = { vFocus, vX,                 0.0, dAxisEnd, GUIDE_RGB_X };
+      aLine[1] = { vFocus, Guide_Build.vAxisY, 0.0, dAxisEnd, GUIDE_RGB_Y };
+      aLine[2] = { vFocus, Guide_Build.vAxisZ, 0.0, dAxisEnd, GUIDE_RGB_Z };
+      nLine = 3;
+
+      if (Guide_Build.bBary)
+      {
+         aLine[3] = { vFocus, Guide_Build.vBaryDir, 0.0, dAxisEnd, GUIDE_RGB_BARYCENTER };
+         nLine = 4;
+      }
    }
    else
    {
@@ -1608,29 +1633,135 @@ static RMAP::MAP::MAP_OBJECT::VEC3 Guide_Line_Point (const GUIDE_LINE& Line, dou
    return { Line.vOrigin.dX + Line.vDir.dX * dS, Line.vOrigin.dY + Line.vDir.dY * dS, Line.vOrigin.dZ + Line.vDir.dZ * dS };
 }
 
-// Build the orientation guides for one body: its three axes (X red, Y green, Z
-// blue), its equator (body XY plane, yellow), its two half-meridians in the body
-// XZ plane (longitude 0 through +X cyan, longitude 180 through -X magenta), and --
-// when bBary -- a white line toward the barycenter the body orbits. For an orbit
-// (bOrbit), its lines (see Guide_Lines), in light colours: the major axis red, the
-// +Y through the focus green, the minor axis yellow, the normal blue, and with
-// bEquinox the equinox line cyan and the solstice line magenta. For a system
-// (bSystem), its light-orange +Z line through its barycenter. Runs at the
+// Each point's tube radius follows its own distance from the eye and the tube
+// interpolates between points, so a long span next to the eye would swell into
+// a wedge. A line's points are its ends, its origin and its point nearest the
+// eye, with the spacing halved toward the origin and toward that point
+// GUIDE_HALVINGS times, which keeps every span short next to its distance.
+static std::vector<RMAP::MAP::MAP_OBJECT::VEC3> Guide_Line_Points (const GUIDE_LINE& Line, const RMAP::MAP::MAP_OBJECT::VEC3& vEye)
+{
+   double dLength = std::max (std::fabs (Line.dFrom), std::fabs (Line.dTo));
+   double dFoot   = Guide_Line_Foot (Line, vEye);
+
+   std::vector<double> adS = { Line.dFrom, 0.0, dFoot, Line.dTo };
+   for (int k = 0; k <= GUIDE_HALVINGS; k++)
+   {
+      double dStep = dLength * std::ldexp (1.0, -k);
+      double adStep[4] = { -dStep, dStep, dFoot - dStep, dFoot + dStep };
+
+      for (double dS : adStep)
+      {
+         if (dS > Line.dFrom  &&  dS < Line.dTo)
+            adS.push_back (dS);
+      }
+   }
+   std::sort (adS.begin (), adS.end ());
+   adS.erase (std::unique (adS.begin (), adS.end ()), adS.end ());
+
+   std::vector<RMAP::MAP::MAP_OBJECT::VEC3> aPt;
+   aPt.reserve (adS.size ());
+   for (double dS : adS)
+      aPt.push_back (Guide_Line_Point (Line, dS));
+
+   return aPt;
+}
+
+// A body's rings: its equator over the full turn in (X, Y), and its two
+// half-meridians over a half turn each in (X, Z), longitude 0 running pole ->
+// +X -> pole (cyan) and longitude 180 pole -> -X -> pole (magenta), all just
+// above the drawn radius. Returns the count: 3 for a body, 0 otherwise.
+static int Guide_Arcs (const GUIDE_BUILD& Guide_Build, GUIDE_ARC aArc[3])
+{
+   int nArc = 0;
+
+   if (!Guide_Build.bOrbit  &&  !Guide_Build.bSystem)
+   {
+      const RMAP::MAP::MAP_OBJECT::VEC3& vCenter = Guide_Build.vCenter;
+      const RMAP::MAP::MAP_OBJECT::VEC3& vX      = Guide_Build.vAxisX;
+      const RMAP::MAP::MAP_OBJECT::VEC3& vY      = Guide_Build.vAxisY;
+      const RMAP::MAP::MAP_OBJECT::VEC3& vZ      = Guide_Build.vAxisZ;
+      double                             dRadius = Guide_Build.dRadiusM * GUIDE_SURFACE_LIFT;
+      double                             dHalfPi = TWO_PI * 0.25;
+
+      aArc[0] = { vCenter, vX, vY, dRadius, 0.0,      TWO_PI,                 GUIDE_SEGMENTS,     GUIDE_RGB_EQUATOR,      5 };
+      aArc[1] = { vCenter, vX, vZ, dRadius, -dHalfPi, dHalfPi,                GUIDE_SEGMENTS / 2, GUIDE_RGB_MERIDIAN_0,   6 };
+      aArc[2] = { vCenter, vX, vZ, dRadius, dHalfPi,  dHalfPi + TWO_PI * 0.5, GUIDE_SEGMENTS / 2, GUIDE_RGB_MERIDIAN_180, 7 };
+      nArc = 3;
+   }
+
+   return nArc;
+}
+
+// Where along a guide ring the point nearest vEye lies: the eye's own angle
+// about the ring's centre, or, past either end, the nearer end.
+static double Guide_Arc_Foot (const GUIDE_ARC& Arc, const RMAP::MAP::MAP_OBJECT::VEC3& vEye)
+{
+   RMAP::MAP::MAP_OBJECT::VEC3 vToEye = { vEye.dX - Arc.vCenter.dX, vEye.dY - Arc.vCenter.dY, vEye.dZ - Arc.vCenter.dZ };
+
+   double dT = std::fmod (std::atan2 (Vec3_Dot (vToEye, Arc.vB), Vec3_Dot (vToEye, Arc.vA)) - Arc.dStart, TWO_PI);
+   if (dT < 0.0)
+      dT += TWO_PI;
+   dT += Arc.dStart;
+
+   if (dT > Arc.dEnd)
+      dT = (dT - Arc.dEnd < Arc.dStart + TWO_PI - dT) ? Arc.dEnd : Arc.dStart;
+
+   return dT;
+}
+
+static RMAP::MAP::MAP_OBJECT::VEC3 Guide_Arc_Point (const GUIDE_ARC& Arc, double dT)
+{
+   double dCos = std::cos (dT) * Arc.dRadius;
+   double dSin = std::sin (dT) * Arc.dRadius;
+
+   return { Arc.vCenter.dX + Arc.vA.dX * dCos + Arc.vB.dX * dSin, Arc.vCenter.dY + Arc.vA.dY * dCos + Arc.vB.dY * dSin, Arc.vCenter.dZ + Arc.vA.dZ * dCos + Arc.vB.dZ * dSin };
+}
+
+// A ring's points: nSeg even steps, plus its point nearest the eye with the
+// spacing halved toward it GUIDE_HALVINGS times, for the same reason as a
+// line's (Guide_Line_Points).
+static std::vector<RMAP::MAP::MAP_OBJECT::VEC3> Guide_Arc_Points (const GUIDE_ARC& Arc, const RMAP::MAP::MAP_OBJECT::VEC3& vEye)
+{
+   double dSpan = (Arc.dEnd - Arc.dStart) / static_cast<double> (Arc.nSeg);
+   double dFoot = Guide_Arc_Foot (Arc, vEye);
+
+   std::vector<double> adT = { dFoot };
+   for (int i = 0; i <= Arc.nSeg; i++)
+      adT.push_back (Arc.dStart + dSpan * static_cast<double> (i));
+   for (int k = 0; k <= GUIDE_HALVINGS; k++)
+   {
+      double dStep = dSpan * std::ldexp (1.0, -k);
+      double adStep[2] = { dFoot - dStep, dFoot + dStep };
+
+      for (double dT : adStep)
+      {
+         if (dT > Arc.dStart  &&  dT < Arc.dEnd)
+            adT.push_back (dT);
+      }
+   }
+   std::sort (adT.begin (), adT.end ());
+   adT.erase (std::unique (adT.begin (), adT.end ()), adT.end ());
+
+   std::vector<RMAP::MAP::MAP_OBJECT::VEC3> aPt;
+   aPt.reserve (adT.size ());
+   for (double dT : adT)
+      aPt.push_back (Guide_Arc_Point (Arc, dT));
+
+   return aPt;
+}
+
+// Build the guides for one body, orbit or system: a body's lines (see
+// Guide_Lines) and rings (see Guide_Arcs); an orbit's lines, in light colours:
+// the major axis red, the +Y through the focus green, the minor axis yellow,
+// the normal blue, and with bEquinox the equinox line cyan and the solstice
+// line magenta; a system's light-orange +Z line through its barycenter. Each
+// point's tube radius is dScreenFrac of its distance from the eye. Runs at the
 // flatten seam: vEye and the emitted curves are world metres (the cache keeps
 // them there; the emit makes them submit-relative), and the rings hug the same
-// radius the sphere emit draws. Axes run from the centre out past the surface;
-// their inner half is occluded by the body, like each ring's far arc.
-static void Guides_Build (const GUIDE_BUILD& Guide_Build, const RMAP::MAP::MAP_OBJECT::VEC3& vEye, std::vector<CURVE_DATA>& aCurve_Data)
+// radius the sphere emit draws. A body's axes run from the centre out past the
+// surface; their inner half is occluded by the body, like each ring's far arc.
+static void Guides_Build (const GUIDE_BUILD& Guide_Build, const RMAP::MAP::MAP_OBJECT::VEC3& vEye, double dScreenFrac, std::vector<CURVE_DATA>& aCurve_Data)
 {
-   RMAP::MAP::MAP_OBJECT::VEC3 vCenter = Guide_Build.vCenter;
-   RMAP::MAP::MAP_OBJECT::VEC3 vX      = Guide_Build.vAxisX;
-   RMAP::MAP::MAP_OBJECT::VEC3 vY      = Guide_Build.vAxisY;
-   RMAP::MAP::MAP_OBJECT::VEC3 vZ      = Guide_Build.vAxisZ;
-   double                      dRadius = Guide_Build.dRadiusM * GUIDE_SURFACE_LIFT;
-
-   // Each guide has a fixed slot, so its key holds whether or not the
-   // barycenter line is drawn.
-   double dScreenFrac = Guide_ScreenFrac (Guide_Build);
    auto fnPush = [&] (const std::vector<RMAP::MAP::MAP_OBJECT::VEC3>& aPt, const RGB& rgb, uint64_t qwSlot)
    {
       CURVE_DATA Curve_Data;
@@ -1648,81 +1779,21 @@ static void Guides_Build (const GUIDE_BUILD& Guide_Build, const RMAP::MAP::MAP_O
       aCurve_Data.push_back (std::move (Curve_Data));
    };
 
-   if (Guide_Build.bOrbit  ||  Guide_Build.bSystem)
-   {
-      // Each point's tube radius follows its own distance from the eye and the
-      // tube interpolates between points, so a long span between two far points
-      // would swell into a wedge. Halving the spacing toward each line's origin
-      // and toward its point nearest the eye keeps every span short next to its
-      // distance. An orbit's lines take slots 1-6 of its system's key; a
-      // system's line has a key of its own (slot 7), drawn at offset 0.
-      GUIDE_LINE aLine[6];
-      int        nLine = Guide_Lines (Guide_Build, aLine);
+   // Each guide has a fixed slot, so its key holds whether or not the
+   // barycenter line is drawn. An orbit's lines take slots 1-6 of its key, a
+   // body's lines slots 1-4 and its rings 5-7; a system's line has a key of its
+   // own (slot 7), drawn at offset 0.
+   GUIDE_LINE aLine[6];
+   int        nLine = Guide_Lines (Guide_Build, aLine);
 
-      for (int n = 0; n < nLine; n++)
-      {
-         const GUIDE_LINE& Line = aLine[n];
+   for (int n = 0; n < nLine; n++)
+      fnPush (Guide_Line_Points (aLine[n], vEye), aLine[n].rgbColor, Guide_Build.bSystem ? 0 : static_cast<uint64_t> (n + 1));
 
-         double dLength = std::max (std::fabs (Line.dFrom), std::fabs (Line.dTo));
-         double dFoot   = Guide_Line_Foot (Line, vEye);
+   GUIDE_ARC aArc[3];
+   int       nArc = Guide_Arcs (Guide_Build, aArc);
 
-         std::vector<double> adS = { Line.dFrom, 0.0, dFoot, Line.dTo };
-         for (int k = 0; k <= GUIDE_LINE_HALVINGS; k++)
-         {
-            double dStep = dLength * std::ldexp (1.0, -k);
-            double adStep[4] = { -dStep, dStep, dFoot - dStep, dFoot + dStep };
-
-            for (double dS : adStep)
-            {
-               if (dS > Line.dFrom  &&  dS < Line.dTo)
-                  adS.push_back (dS);
-            }
-         }
-         std::sort (adS.begin (), adS.end ());
-         adS.erase (std::unique (adS.begin (), adS.end ()), adS.end ());
-
-         std::vector<RMAP::MAP::MAP_OBJECT::VEC3> aPt;
-         aPt.reserve (adS.size ());
-         for (double dS : adS)
-            aPt.push_back (Guide_Line_Point (Line, dS));
-         fnPush (aPt, Line.rgbColor, Guide_Build.bSystem ? 0 : static_cast<uint64_t> (n + 1));
-      }
-   }
-   else
-   {
-      double dAxisEnd = dRadius * GUIDE_AXIS_EXTEND;
-      fnPush ({ vCenter, { vCenter.dX + vX.dX * dAxisEnd, vCenter.dY + vX.dY * dAxisEnd, vCenter.dZ + vX.dZ * dAxisEnd } }, GUIDE_RGB_X, 1);
-      fnPush ({ vCenter, { vCenter.dX + vY.dX * dAxisEnd, vCenter.dY + vY.dY * dAxisEnd, vCenter.dZ + vY.dZ * dAxisEnd } }, GUIDE_RGB_Y, 2);
-      fnPush ({ vCenter, { vCenter.dX + vZ.dX * dAxisEnd, vCenter.dY + vZ.dY * dAxisEnd, vCenter.dZ + vZ.dZ * dAxisEnd } }, GUIDE_RGB_Z, 3);
-
-      if (Guide_Build.bBary)
-      {
-         const RMAP::MAP::MAP_OBJECT::VEC3& vBaryDir = Guide_Build.vBaryDir;
-         fnPush ({ vCenter, { vCenter.dX + vBaryDir.dX * dAxisEnd, vCenter.dY + vBaryDir.dY * dAxisEnd, vCenter.dZ + vBaryDir.dZ * dAxisEnd } }, GUIDE_RGB_BARYCENTER, 4);
-      }
-
-      // Rings as arcs over two basis vectors: center + R*(cos t * A + sin t * B).
-      auto fnArc = [&] (double dStart, double dEnd, int nSeg, const RMAP::MAP::MAP_OBJECT::VEC3& vA, const RMAP::MAP::MAP_OBJECT::VEC3& vB, const RGB& rgb, uint64_t qwSlot)
-      {
-         std::vector<RMAP::MAP::MAP_OBJECT::VEC3> aPt;
-         aPt.reserve (nSeg + 1);
-         for (int i = 0; i <= nSeg; i++)
-         {
-            double dT   = dStart + (dEnd - dStart) * (static_cast<double> (i) / static_cast<double> (nSeg));
-            double dCos = std::cos (dT) * dRadius;
-            double dSin = std::sin (dT) * dRadius;
-            aPt.push_back ({ vCenter.dX + vA.dX * dCos + vB.dX * dSin, vCenter.dY + vA.dY * dCos + vB.dY * dSin, vCenter.dZ + vA.dZ * dCos + vB.dZ * dSin });
-         }
-         fnPush (aPt, rgb, qwSlot);
-      };
-
-      // Equator over the full turn in (X, Y); each half-meridian over a half turn in
-      // (X, Z): longitude 0 runs pole -> +X -> pole, longitude 180 pole -> -X -> pole.
-      double dHalfPi = TWO_PI * 0.25;
-      fnArc (0.0,       TWO_PI,                 GUIDE_SEGMENTS,     vX, vY, GUIDE_RGB_EQUATOR,      5);
-      fnArc (-dHalfPi,  dHalfPi,                GUIDE_SEGMENTS / 2, vX, vZ, GUIDE_RGB_MERIDIAN_0,   6);
-      fnArc ( dHalfPi,  dHalfPi + TWO_PI * 0.5, GUIDE_SEGMENTS / 2, vX, vZ, GUIDE_RGB_MERIDIAN_180, 7);
-   }
+   for (int n = 0; n < nArc; n++)
+      fnPush (Guide_Arc_Points (aArc[n], vEye), aArc[n].rgbColor, aArc[n].qwSlot);
 }
 
 // A body's drawn diameter in pixels; from inside, the body spans a half turn.
@@ -1799,29 +1870,22 @@ static double Guide_Reach (const GUIDE_BUILD& Guide_Build)
    return dReach;
 }
 
-// How near the guides come to the eye. A body's guides lie within its reach of
-// its centre (floored at CURVE_NEAR_FLOOR x the reach); an orbit's or system's
-// lines are segments, measured directly (floored at their finest point
-// spacing). Metres.
+// How near the guides come to the eye: each line and ring measured directly at
+// its point nearest the eye, floored at the finest point spacing. Metres.
 static double Guide_Near (const GUIDE_BUILD& Guide_Build, const RMAP::MAP::MAP_OBJECT::VEC3& vEye, double dReach)
 {
-   double dNear = 0.0;
+   GUIDE_LINE aLine[6];
+   int        nLine = Guide_Lines (Guide_Build, aLine);
+   GUIDE_ARC  aArc[3];
+   int        nArc  = Guide_Arcs (Guide_Build, aArc);
+   double     dNear = Vec3_Distance (vEye, Guide_Build.vCenter) + dReach;
 
-   if (Guide_Build.bOrbit  ||  Guide_Build.bSystem)
-   {
-      GUIDE_LINE aLine[6];
-      int        nLine = Guide_Lines (Guide_Build, aLine);
+   for (int n = 0; n < nLine; n++)
+      dNear = std::min (dNear, Vec3_Distance (vEye, Guide_Line_Point (aLine[n], Guide_Line_Foot (aLine[n], vEye))));
+   for (int n = 0; n < nArc; n++)
+      dNear = std::min (dNear, Vec3_Distance (vEye, Guide_Arc_Point (aArc[n], Guide_Arc_Foot (aArc[n], vEye))));
 
-      dNear = Vec3_Distance (vEye, Guide_Line_Point (aLine[0], Guide_Line_Foot (aLine[0], vEye)));
-      for (int n = 1; n < nLine; n++)
-         dNear = std::min (dNear, Vec3_Distance (vEye, Guide_Line_Point (aLine[n], Guide_Line_Foot (aLine[n], vEye))));
-
-      dNear = std::max (dNear, dReach * std::ldexp (1.0, -GUIDE_LINE_HALVINGS));
-   }
-   else
-      dNear = std::max (Vec3_Distance (vEye, Guide_Build.vCenter) - dReach, dReach * CURVE_NEAR_FLOOR);
-
-   return dNear;
+   return std::max (dNear, dReach * std::ldexp (1.0, -GUIDE_HALVINGS));
 }
 
 // Keeps one orbit's guides, the orbit whose system is nearest the eye, and
@@ -1856,7 +1920,7 @@ static void Guides_Orbit_Nearest (std::vector<GUIDE_BUILD>& aGuide_Build, const 
 // The centre's motion, the axes' turn and the reach's change bound how far any
 // guide point moved. A camera move changes each point's tube thickness by up to
 // its length times the thickness fraction, which shows most at the nearest
-// point; it also moves where an orbit's lines pack their points. dNear is the
+// point; it also moves where the guides pack their points. dNear is the
 // guides' nearest distance to the eye (Guide_Near). Metres.
 static double Guide_Error (const VIEWPORT::COMPOSITOR_STATE::SURFACE_CACHE& Surface_Cache, const RMAP::MAP::MAP_OBJECT::VEC3& vCenter, const double adAxis[12], double dReach, const RMAP::MAP::MAP_OBJECT::VEC3& vEye, double dNear, double dScreenFrac, double dPixelPerRad)
 {
@@ -2957,7 +3021,7 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
                Guide_Build.vEquinoxDir  = { 0.0, 0.0, 0.0 };
                Guide_Build.bEquinox     = false;
 
-               // White line toward the barycenter the body orbits -- the origin of
+               // Light-orange line toward the barycenter the body orbits -- the origin of
                // the frame its nearest orbiting ancestor moves in (Earth -> the
                // solar-system root; the Moon -> Earth's planet system). Climb the
                // body chain from the body's frame up to that owner, backing each
@@ -4149,12 +4213,13 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
             double adAxis[12];
             Guide_Axes (Guide_Build, adAxis);
 
-            double dNear = Guide_Near (Guide_Build, vEye, dReach);
+            double dNear       = Guide_Near (Guide_Build, vEye, dReach);
+            double dScreenFrac = 0.5 * GUIDE_WIDTH_PX / dPixelPerRad;
 
-            if (Guide_Error (Surface_Cache, vCenter, adAxis, dReach, vEye, dNear, Guide_ScreenFrac (Guide_Build), dPixelPerRad) >= GUIDE_ERROR_PX)
+            if (Guide_Error (Surface_Cache, vCenter, adAxis, dReach, vEye, dNear, dScreenFrac, dPixelPerRad) >= GUIDE_ERROR_PX)
             {
                Surface_Cache.aGuide.clear ();
-               Guides_Build (Guide_Build, vEye, Surface_Cache.aGuide);
+               Guides_Build (Guide_Build, vEye, dScreenFrac, Surface_Cache.aGuide);
 
                Surface_Cache.vCenter = vCenter;
                Surface_Cache.dReach  = dReach;
