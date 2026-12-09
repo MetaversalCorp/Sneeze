@@ -530,6 +530,13 @@ SNEEZE::ENGINE::ENGINE (IENGINE* pHost) :
 {
 }
 
+bool SNEEZE::ENGINE::Initialize ()
+{
+   CONFIG Config {};
+
+   return Initialize (Config);
+}
+
 bool SNEEZE::ENGINE::Initialize (const CONFIG& Config)
 {
    return m_pImpl->Initialize (Config);

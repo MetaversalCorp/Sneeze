@@ -203,7 +203,8 @@ namespace SNEEZE
 
       IENGINE* Host () const;
 
-      bool Initialize (const CONFIG& Config = CONFIG {});
+      bool Initialize ();
+      bool Initialize (const CONFIG& Config);
 
       void SetConfig (const CONFIG& Config);
       void GetConfig (CONFIG& Config);
