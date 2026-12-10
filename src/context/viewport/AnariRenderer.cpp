@@ -887,9 +887,9 @@ void RENDERER::ANARI::Resize (int nWidth, int nHeight)
 
 void RENDERER::ANARI::SetCamera (const CAMERA_DATA& Camera_Data)
 {
-   float afPosition[3]  = { static_cast<float> (Camera_Data.vPosition.dX),  static_cast<float> (Camera_Data.vPosition.dY),  static_cast<float> (Camera_Data.vPosition.dZ) };
-   float afDirection[3] = { static_cast<float> (Camera_Data.vDirection.dX), static_cast<float> (Camera_Data.vDirection.dY), static_cast<float> (Camera_Data.vDirection.dZ) };
-   float afUp[3]        = { static_cast<float> (Camera_Data.vUp.dX),        static_cast<float> (Camera_Data.vUp.dY),        static_cast<float> (Camera_Data.vUp.dZ) };
+   float afPosition[3]  = { static_cast<float> (Camera_Data.dp3Position.dX),  static_cast<float> (Camera_Data.dp3Position.dY),  static_cast<float> (Camera_Data.dp3Position.dZ) };
+   float afDirection[3] = { static_cast<float> (Camera_Data.dv3Direction.dX), static_cast<float> (Camera_Data.dv3Direction.dY), static_cast<float> (Camera_Data.dv3Direction.dZ) };
+   float afUp[3]        = { static_cast<float> (Camera_Data.dv3Up.dX),        static_cast<float> (Camera_Data.dv3Up.dY),        static_cast<float> (Camera_Data.dv3Up.dZ) };
 
    anariSetParameter (m_pDevice, m_pCamera, "position",  ANARI_FLOAT32_VEC3, afPosition);
    anariSetParameter (m_pDevice, m_pCamera, "direction", ANARI_FLOAT32_VEC3, afDirection);
@@ -924,7 +924,7 @@ void RENDERER::ANARI::SetSceneLighting (const SCENE_LIGHT& Ambient, const SCENE_
    bool bChanged = false;
    bChanged |= (Ambient.rgbColor.fR != m_Ambient.rgbColor.fR  ||  Ambient.rgbColor.fG != m_Ambient.rgbColor.fG  ||  Ambient.rgbColor.fB != m_Ambient.rgbColor.fB  ||  Ambient.fIntensity != m_Ambient.fIntensity);
    bChanged |= (Directional.rgbColor.fR != m_Directional.rgbColor.fR  ||  Directional.rgbColor.fG != m_Directional.rgbColor.fG  ||  Directional.rgbColor.fB != m_Directional.rgbColor.fB  ||  Directional.fIntensity != m_Directional.fIntensity);
-   bChanged |= (Directional.vDirection.dX != m_Directional.vDirection.dX  ||  Directional.vDirection.dY != m_Directional.vDirection.dY  ||  Directional.vDirection.dZ != m_Directional.vDirection.dZ);
+   bChanged |= (Directional.dv3Direction.dX != m_Directional.dv3Direction.dX  ||  Directional.dv3Direction.dY != m_Directional.dv3Direction.dY  ||  Directional.dv3Direction.dZ != m_Directional.dv3Direction.dZ);
 
    if (bChanged)
       m_bSceneDirty = true;
@@ -1836,7 +1836,7 @@ namespace
          Mesh_Entry.pInstance      = anariNewInstance (pDevice, "transform");
          if (Mesh_Entry.pInstance)
          {
-            anariSetParameter (pDevice, Mesh_Entry.pInstance, "transform", ANARI_FLOAT32_MAT4, Mesh_Data.mWorld.f);
+            anariSetParameter (pDevice, Mesh_Entry.pInstance, "transform", ANARI_FLOAT32_MAT4, Mesh_Data.mWorld.afElement);
             MeshEntry_BindBones (pDevice, S, Mesh_Entry, Mesh_Data);
             if (!MeshEntry_AddSkinSurfaces (pDevice, S, Mesh_Entry, aDraw)  ||  !Mesh_Entry.pSkinGroup)
             {
@@ -1851,7 +1851,7 @@ namespace
                Mesh_Entry.uCount_Bone = 0;
             }
             else
-               std::memcpy (Mesh_Entry.m16Comm, Mesh_Data.mWorld.f, sizeof (Mesh_Entry.m16Comm));
+               std::memcpy (Mesh_Entry.m16Comm, Mesh_Data.mWorld.afElement, sizeof (Mesh_Entry.m16Comm));
          }
       }
    }
@@ -1881,7 +1881,7 @@ namespace
          if (Mesh_Entry.pInstance)
          {
             anariSetParameter (pDevice, Mesh_Entry.pInstance, "group", ANARI_GROUP, &pGroup->pGroup);
-            anariSetParameter (pDevice, Mesh_Entry.pInstance, "transform", ANARI_FLOAT32_MAT4, Mesh_Data.mWorld.f);
+            anariSetParameter (pDevice, Mesh_Entry.pInstance, "transform", ANARI_FLOAT32_MAT4, Mesh_Data.mWorld.afElement);
             Mesh_Entry.nSkin = Mesh_Data.nSkin;
             if (Mesh_Data.pfBoneMatrix  &&  Mesh_Data.uCount_Bone > 0)
             {
@@ -1908,7 +1908,7 @@ namespace
                }
             }
             anariCommitParameters (pDevice, Mesh_Entry.pInstance);
-            std::memcpy (Mesh_Entry.m16Comm, Mesh_Data.mWorld.f, sizeof (Mesh_Entry.m16Comm));
+            std::memcpy (Mesh_Entry.m16Comm, Mesh_Data.mWorld.afElement, sizeof (Mesh_Entry.m16Comm));
          }
          else
          {
@@ -1995,9 +1995,9 @@ namespace
 
       Box_Entry.pInstance = anariNewInstance (pDevice, "transform");
       anariSetParameter (pDevice, Box_Entry.pInstance, "group", ANARI_GROUP, &Box_Entry.pGroup);
-      anariSetParameter (pDevice, Box_Entry.pInstance, "transform", ANARI_FLOAT32_MAT4, Box_Data.mWorld.f);
+      anariSetParameter (pDevice, Box_Entry.pInstance, "transform", ANARI_FLOAT32_MAT4, Box_Data.mWorld.afElement);
       anariCommitParameters (pDevice, Box_Entry.pInstance);
-      std::memcpy (Box_Entry.m16Comm, Box_Data.mWorld.f, sizeof (Box_Entry.m16Comm));
+      std::memcpy (Box_Entry.m16Comm, Box_Data.mWorld.afElement, sizeof (Box_Entry.m16Comm));
       Box_Entry.rgbComm = Box_Data.rgbColor;
    }
 
@@ -2108,9 +2108,9 @@ namespace
 
       Panel_Entry.pInstance = anariNewInstance (pDevice, "transform");
       anariSetParameter (pDevice, Panel_Entry.pInstance, "group", ANARI_GROUP, &Panel_Entry.pGroup);
-      anariSetParameter (pDevice, Panel_Entry.pInstance, "transform", ANARI_FLOAT32_MAT4, Panel_Data.mWorld.f);
+      anariSetParameter (pDevice, Panel_Entry.pInstance, "transform", ANARI_FLOAT32_MAT4, Panel_Data.mWorld.afElement);
       anariCommitParameters (pDevice, Panel_Entry.pInstance);
-      std::memcpy (Panel_Entry.m16Comm, Panel_Data.mWorld.f, sizeof (Panel_Entry.m16Comm));
+      std::memcpy (Panel_Entry.m16Comm, Panel_Data.mWorld.afElement, sizeof (Panel_Entry.m16Comm));
    }
 
    void BoxShared_Ensure (ANARIDevice pDevice, RENDERER::ANARI::SCENE_STATE& S, const UV_SPHERE& UnitBox)
@@ -2885,14 +2885,14 @@ namespace
    void Sphere_Transform (const SPHERE_DATA& Sphere_Data, float afTransform[16])
    {
       const float  fR       = Sphere_Data.fRadius;
-      const float* pfOrient = Sphere_Data.mOrient.f;
+      const float* pfOrient = Sphere_Data.mOrient.afElement;
 
       afTransform[0]  = fR * pfOrient[0];  afTransform[1]  = fR * pfOrient[1];  afTransform[2]  = fR * pfOrient[2];   afTransform[3]  = 0.0f;
       afTransform[4]  = fR * pfOrient[4];  afTransform[5]  = fR * pfOrient[5];  afTransform[6]  = fR * pfOrient[6];   afTransform[7]  = 0.0f;
       afTransform[8]  = fR * pfOrient[8];  afTransform[9]  = fR * pfOrient[9];  afTransform[10] = fR * pfOrient[10];  afTransform[11] = 0.0f;
-      afTransform[12] = static_cast<float> (Sphere_Data.vPosition.dX);
-      afTransform[13] = static_cast<float> (Sphere_Data.vPosition.dY);
-      afTransform[14] = static_cast<float> (Sphere_Data.vPosition.dZ);
+      afTransform[12] = static_cast<float> (Sphere_Data.dp3Position.dX);
+      afTransform[13] = static_cast<float> (Sphere_Data.dp3Position.dY);
+      afTransform[14] = static_cast<float> (Sphere_Data.dp3Position.dZ);
       afTransform[15] = 1.0f;
    }
 
@@ -2904,11 +2904,11 @@ namespace
    // non-textured sphere keeps identity here, so that test is a no-op.
    bool SphereEntry_IsCurrent (const SCENE_STATE::SPHERE_ENTRY& Sphere_Entry, const SPHERE_DATA& Sphere_Data)
    {
-      const float* pfOrient = Sphere_Data.mOrient.f;
+      const float* pfOrient = Sphere_Data.mOrient.afElement;
 
-      return static_cast<float> (Sphere_Data.vPosition.dX) == Sphere_Entry.dCommX
-         &&  static_cast<float> (Sphere_Data.vPosition.dY) == Sphere_Entry.dCommY
-         &&  static_cast<float> (Sphere_Data.vPosition.dZ) == Sphere_Entry.dCommZ
+      return static_cast<float> (Sphere_Data.dp3Position.dX) == Sphere_Entry.dCommX
+         &&  static_cast<float> (Sphere_Data.dp3Position.dY) == Sphere_Entry.dCommY
+         &&  static_cast<float> (Sphere_Data.dp3Position.dZ) == Sphere_Entry.dCommZ
          &&  Sphere_Data.fRadius == Sphere_Entry.dCommR
          &&  pfOrient[0] == Sphere_Entry.afCommOrient[0]  &&  pfOrient[1] == Sphere_Entry.afCommOrient[1]  &&  pfOrient[2]  == Sphere_Entry.afCommOrient[2]
          &&  pfOrient[4] == Sphere_Entry.afCommOrient[3]  &&  pfOrient[5] == Sphere_Entry.afCommOrient[4]  &&  pfOrient[6]  == Sphere_Entry.afCommOrient[5]
@@ -2917,11 +2917,11 @@ namespace
 
    void SphereEntry_Commit (SCENE_STATE::SPHERE_ENTRY& Sphere_Entry, const SPHERE_DATA& Sphere_Data)
    {
-      const float* pfOrient = Sphere_Data.mOrient.f;
+      const float* pfOrient = Sphere_Data.mOrient.afElement;
 
-      Sphere_Entry.dCommX = static_cast<float> (Sphere_Data.vPosition.dX);
-      Sphere_Entry.dCommY = static_cast<float> (Sphere_Data.vPosition.dY);
-      Sphere_Entry.dCommZ = static_cast<float> (Sphere_Data.vPosition.dZ);
+      Sphere_Entry.dCommX = static_cast<float> (Sphere_Data.dp3Position.dX);
+      Sphere_Entry.dCommY = static_cast<float> (Sphere_Data.dp3Position.dY);
+      Sphere_Entry.dCommZ = static_cast<float> (Sphere_Data.dp3Position.dZ);
       Sphere_Entry.dCommR = Sphere_Data.fRadius;
       Sphere_Entry.afCommOrient[0] = pfOrient[0];  Sphere_Entry.afCommOrient[1] = pfOrient[1];  Sphere_Entry.afCommOrient[2] = pfOrient[2];
       Sphere_Entry.afCommOrient[3] = pfOrient[4];  Sphere_Entry.afCommOrient[4] = pfOrient[5];  Sphere_Entry.afCommOrient[5] = pfOrient[6];
@@ -3033,7 +3033,7 @@ namespace
          Sphere_Entry.pTextureKey = nullptr;
 
          Sphere_Entry.pGeometry = anariNewGeometry (pDevice, "sphere");
-         float afPosition[3] = { static_cast<float> (Sphere_Data.vPosition.dX), static_cast<float> (Sphere_Data.vPosition.dY), static_cast<float> (Sphere_Data.vPosition.dZ) };
+         float afPosition[3] = { static_cast<float> (Sphere_Data.dp3Position.dX), static_cast<float> (Sphere_Data.dp3Position.dY), static_cast<float> (Sphere_Data.dp3Position.dZ) };
          ANARIArray1D pPositionArray = anariNewArray1D (pDevice, &afPosition, nullptr, nullptr, ANARI_FLOAT32_VEC3, 1);
          anariSetParameter (pDevice, Sphere_Entry.pGeometry, "vertex.position", ANARI_ARRAY1D, &pPositionArray);
          anariSetParameter (pDevice, Sphere_Entry.pGeometry, "radius", ANARI_FLOAT32, &Sphere_Data.fRadius);
@@ -3074,7 +3074,7 @@ namespace
          }
          else
          {
-            float afPosition[3] = { static_cast<float> (Sphere_Data.vPosition.dX), static_cast<float> (Sphere_Data.vPosition.dY), static_cast<float> (Sphere_Data.vPosition.dZ) };
+            float afPosition[3] = { static_cast<float> (Sphere_Data.dp3Position.dX), static_cast<float> (Sphere_Data.dp3Position.dY), static_cast<float> (Sphere_Data.dp3Position.dZ) };
             ANARIArray1D pPositionArray = anariNewArray1D (pDevice, &afPosition, nullptr, nullptr, ANARI_FLOAT32_VEC3, 1);
             anariSetParameter (pDevice, Sphere_Entry.pGeometry, "vertex.position", ANARI_ARRAY1D, &pPositionArray);
             anariSetParameter (pDevice, Sphere_Entry.pGeometry, "radius", ANARI_FLOAT32, &Sphere_Data.fRadius);
@@ -3169,9 +3169,9 @@ namespace
       bool bSame = (aPointA.size () == aPointB.size ());
       for (size_t i = 0; bSame  &&  i < aPointA.size (); i++)
       {
-         bSame = aPointA[i].vPosition.dX == aPointB[i].vPosition.dX
-             &&  aPointA[i].vPosition.dY == aPointB[i].vPosition.dY
-             &&  aPointA[i].vPosition.dZ == aPointB[i].vPosition.dZ
+         bSame = aPointA[i].dp3Position.dX == aPointB[i].dp3Position.dX
+             &&  aPointA[i].dp3Position.dY == aPointB[i].dp3Position.dY
+             &&  aPointA[i].dp3Position.dZ == aPointB[i].dp3Position.dZ
              &&  aPointA[i].fRadius      == aPointB[i].fRadius;
       }
       return bSame;
@@ -3188,9 +3188,9 @@ namespace
       aRadius.reserve (Curve_Data.aPoints.size ());
       for (const CURVE_POINT& Point : Curve_Data.aPoints)
       {
-         aPosition.push_back (static_cast<float> (Point.vPosition.dX));
-         aPosition.push_back (static_cast<float> (Point.vPosition.dY));
-         aPosition.push_back (static_cast<float> (Point.vPosition.dZ));
+         aPosition.push_back (static_cast<float> (Point.dp3Position.dX));
+         aPosition.push_back (static_cast<float> (Point.dp3Position.dY));
+         aPosition.push_back (static_cast<float> (Point.dp3Position.dZ));
          aRadius.push_back (Point.fRadius);
       }
 
@@ -3290,9 +3290,9 @@ namespace
       bool bSame = (aPointA.size () == aPointB.size ());
       for (size_t i = 0; bSame  &&  i < aPointA.size (); i++)
       {
-         bSame = aPointA[i].vPosition.dX == aPointB[i].vPosition.dX
-             &&  aPointA[i].vPosition.dY == aPointB[i].vPosition.dY
-             &&  aPointA[i].vPosition.dZ == aPointB[i].vPosition.dZ
+         bSame = aPointA[i].dp3Position.dX == aPointB[i].dp3Position.dX
+             &&  aPointA[i].dp3Position.dY == aPointB[i].dp3Position.dY
+             &&  aPointA[i].dp3Position.dZ == aPointB[i].dp3Position.dZ
              &&  aPointA[i].fRadius      == aPointB[i].fRadius;
       }
       return bSame;
@@ -3310,9 +3310,9 @@ namespace
       float fMaxRadius = 0.0f;
       for (const STARFIELD_POINT& Star : aStarfield_Data)
       {
-         aPosition.push_back (static_cast<float> (Star.vPosition.dX));
-         aPosition.push_back (static_cast<float> (Star.vPosition.dY));
-         aPosition.push_back (static_cast<float> (Star.vPosition.dZ));
+         aPosition.push_back (static_cast<float> (Star.dp3Position.dX));
+         aPosition.push_back (static_cast<float> (Star.dp3Position.dY));
+         aPosition.push_back (static_cast<float> (Star.dp3Position.dZ));
          if (Star.fRadius > fMaxRadius)
             fMaxRadius = Star.fRadius;
       }
@@ -3887,7 +3887,7 @@ void RENDERER::ANARI::BuildScene (const std::vector<BOX_DATA>& aBox_Data, const 
    if (m_Directional.fIntensity > 0.0f)
    {
       ANARILight pLight = anariNewLight (m_pDevice, "directional");
-      float afDirection[3] = { static_cast<float> (m_Directional.vDirection.dX), static_cast<float> (m_Directional.vDirection.dY), static_cast<float> (m_Directional.vDirection.dZ) };
+      float afDirection[3] = { static_cast<float> (m_Directional.dv3Direction.dX), static_cast<float> (m_Directional.dv3Direction.dY), static_cast<float> (m_Directional.dv3Direction.dZ) };
       float fIrradiance    = m_Directional.fIntensity;
       anariSetParameter (m_pDevice, pLight, "direction", ANARI_FLOAT32_VEC3, afDirection);
       anariSetParameter (m_pDevice, pLight, "color", ANARI_FLOAT32_VEC3, &m_Directional.rgbColor);
@@ -3903,8 +3903,8 @@ void RENDERER::ANARI::BuildScene (const std::vector<BOX_DATA>& aBox_Data, const 
       if (Light.eType == LIGHT_DATA::kSPOT  ||  Light.eType == LIGHT_DATA::kSPOT__DEPRECATED)
       {
          ANARILight pLight = anariNewLight (m_pDevice, "spot");
-         float afPosition[3]  = { static_cast<float> (Light.vPosition.dX), static_cast<float> (Light.vPosition.dY), static_cast<float> (Light.vPosition.dZ) };
-         float afDirection[3] = { static_cast<float> (Light.vDirection.dX), static_cast<float> (Light.vDirection.dY), static_cast<float> (Light.vDirection.dZ) };
+         float afPosition[3]  = { static_cast<float> (Light.dp3Position.dX), static_cast<float> (Light.dp3Position.dY), static_cast<float> (Light.dp3Position.dZ) };
+         float afDirection[3] = { static_cast<float> (Light.dv3Direction.dX), static_cast<float> (Light.dv3Direction.dY), static_cast<float> (Light.dv3Direction.dZ) };
          float fIntensity     = Light.fIntensity;
          float fOpeningAngle  = Light.fOpeningAngle;
          float fFalloffAngle  = Light.fFalloffAngle;
@@ -3928,7 +3928,7 @@ void RENDERER::ANARI::BuildScene (const std::vector<BOX_DATA>& aBox_Data, const 
       else if (Light.eType == LIGHT_DATA::kPOINT  ||  Light.eType == LIGHT_DATA::kPOINT__DEPRECATED)
       {
          ANARILight pLight = anariNewLight (m_pDevice, "point");
-         float afPosition[3] = { static_cast<float> (Light.vPosition.dX), static_cast<float> (Light.vPosition.dY), static_cast<float> (Light.vPosition.dZ) };
+         float afPosition[3] = { static_cast<float> (Light.dp3Position.dX), static_cast<float> (Light.dp3Position.dY), static_cast<float> (Light.dp3Position.dZ) };
          float fIntensity    = Light.fIntensity;
          anariSetParameter (m_pDevice, pLight, "position", ANARI_FLOAT32_VEC3, afPosition);
          anariSetParameter (m_pDevice, pLight, "color", ANARI_FLOAT32_VEC3, &Light.rgbColor);
@@ -3985,7 +3985,7 @@ void RENDERER::ANARI::UpdateScene (const std::vector<BOX_DATA>& aBox_Data, const
          Box_Entry.rgbComm = rgb;
       }
 
-      const float* pfWorld = aBox_Data[i].mWorld.f;
+      const float* pfWorld = aBox_Data[i].mWorld.afElement;
       if (std::memcmp (Box_Entry.m16Comm, pfWorld, sizeof (Box_Entry.m16Comm)) != 0)
       {
          std::memcpy (Box_Entry.m16Comm, pfWorld, sizeof (Box_Entry.m16Comm));
@@ -4002,10 +4002,10 @@ void RENDERER::ANARI::UpdateScene (const std::vector<BOX_DATA>& aBox_Data, const
       if (Panel_Entry.nSerial != Panel_Data.nSerial  ||  Panel_Entry.pPixelKey != Panel_Data.pbPixels)
          PanelEntry_RefreshImage (m_pDevice, S, Panel_Entry, Panel_Data);
 
-      if (std::memcmp (Panel_Entry.m16Comm, Panel_Data.mWorld.f, sizeof (Panel_Entry.m16Comm)) != 0)
+      if (std::memcmp (Panel_Entry.m16Comm, Panel_Data.mWorld.afElement, sizeof (Panel_Entry.m16Comm)) != 0)
       {
-         std::memcpy (Panel_Entry.m16Comm, Panel_Data.mWorld.f, sizeof (Panel_Entry.m16Comm));
-         anariSetParameter (m_pDevice, Panel_Entry.pInstance, "transform", ANARI_FLOAT32_MAT4, Panel_Data.mWorld.f);
+         std::memcpy (Panel_Entry.m16Comm, Panel_Data.mWorld.afElement, sizeof (Panel_Entry.m16Comm));
+         anariSetParameter (m_pDevice, Panel_Entry.pInstance, "transform", ANARI_FLOAT32_MAT4, Panel_Data.mWorld.afElement);
          anariCommitParameters (m_pDevice, Panel_Entry.pInstance);
       }
    }
@@ -4027,10 +4027,10 @@ void RENDERER::ANARI::UpdateScene (const std::vector<BOX_DATA>& aBox_Data, const
 
       const MESH_DATA* pMesh_Data = itDraw->second;
 
-      if (std::memcmp (Mesh_Entry.m16Comm, pMesh_Data->mWorld.f, sizeof (Mesh_Entry.m16Comm)) != 0)
+      if (std::memcmp (Mesh_Entry.m16Comm, pMesh_Data->mWorld.afElement, sizeof (Mesh_Entry.m16Comm)) != 0)
       {
-         std::memcpy (Mesh_Entry.m16Comm, pMesh_Data->mWorld.f, sizeof (Mesh_Entry.m16Comm));
-         anariSetParameter (m_pDevice, Mesh_Entry.pInstance, "transform", ANARI_FLOAT32_MAT4, pMesh_Data->mWorld.f);
+         std::memcpy (Mesh_Entry.m16Comm, pMesh_Data->mWorld.afElement, sizeof (Mesh_Entry.m16Comm));
+         anariSetParameter (m_pDevice, Mesh_Entry.pInstance, "transform", ANARI_FLOAT32_MAT4, pMesh_Data->mWorld.afElement);
          anariCommitParameters (m_pDevice, Mesh_Entry.pInstance);
          bTransformDirty = true;
       }
@@ -4119,7 +4119,7 @@ void RENDERER::ANARI::UpdateScene (const std::vector<BOX_DATA>& aBox_Data, const
          if (!pLight  ||  (!bSpot  &&  !bPoint))
             continue;
 
-         float afPosition[3] = { static_cast<float> (Light.vPosition.dX), static_cast<float> (Light.vPosition.dY), static_cast<float> (Light.vPosition.dZ) };
+         float afPosition[3] = { static_cast<float> (Light.dp3Position.dX), static_cast<float> (Light.dp3Position.dY), static_cast<float> (Light.dp3Position.dZ) };
          float fIntensity    = Light.fIntensity;
          anariSetParameter (m_pDevice, pLight, "position", ANARI_FLOAT32_VEC3, afPosition);
          anariSetParameter (m_pDevice, pLight, "intensity", ANARI_FLOAT32, &fIntensity);
@@ -4137,7 +4137,7 @@ void RENDERER::ANARI::UpdateScene (const std::vector<BOX_DATA>& aBox_Data, const
 
          if (bSpot)
          {
-            float afDirection[3] = { static_cast<float> (Light.vDirection.dX), static_cast<float> (Light.vDirection.dY), static_cast<float> (Light.vDirection.dZ) };
+            float afDirection[3] = { static_cast<float> (Light.dv3Direction.dX), static_cast<float> (Light.dv3Direction.dY), static_cast<float> (Light.dv3Direction.dZ) };
             float fOpeningAngle  = Light.fOpeningAngle;
             float fFalloffAngle  = Light.fFalloffAngle;
             anariSetParameter (m_pDevice, pLight, "direction", ANARI_FLOAT32_VEC3, afDirection);

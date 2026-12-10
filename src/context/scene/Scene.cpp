@@ -17,6 +17,7 @@
 #include "context/viewport/Viewport.h"
 
 using namespace SNEEZE;
+using namespace ECLIPS3;
 
 // Default brightness for an authored "Directional" that omits fBrightness.
 #define SCENE_DEFAULT_BRIGHTNESS 0.5f
@@ -121,15 +122,15 @@ static void HexColor (const std::string& sHex, RGB& rgb)
 // (+X, per the Z-up identity contract) rotated by q -- i.e. column 0 of q's
 // rotation matrix. A directional light is aimed exactly like a spot node, so its
 // travel vector is derived from an authored quaternion the same way.
-static RMAP::MAP::MAP_OBJECT::VEC3 ForwardFromQuat (const RMAP::MAP::MAP_OBJECT::QUAT& q)
+static DVECTOR3 ForwardFromQuat (const DQUAT4& dq4Rotation)
 {
-   RMAP::MAP::MAP_OBJECT::VEC3 vForward;
+   DVECTOR3 dv3Forward;
 
-   vForward.dX = 1.0 - 2.0 * (q.dY * q.dY + q.dZ * q.dZ);
-   vForward.dY =       2.0 * (q.dX * q.dY + q.dW * q.dZ);
-   vForward.dZ =       2.0 * (q.dX * q.dZ - q.dW * q.dY);
+   dv3Forward.dX = 1.0 - 2.0 * (dq4Rotation.dY * dq4Rotation.dY + dq4Rotation.dZ * dq4Rotation.dZ);
+   dv3Forward.dY =       2.0 * (dq4Rotation.dX * dq4Rotation.dY + dq4Rotation.dW * dq4Rotation.dZ);
+   dv3Forward.dZ =       2.0 * (dq4Rotation.dX * dq4Rotation.dZ - dq4Rotation.dW * dq4Rotation.dY);
 
-   return vForward;
+   return dv3Forward;
 }
 
 // ---------------------------------------------------------------------------
@@ -396,8 +397,8 @@ public:
                const nlohmann::json& jRotation = jDirectional[PRIMARY_KEY_DIRECTIONAL_ROTATION];
                if (jRotation.size () >= 4)
                {
-                  RMAP::MAP::MAP_OBJECT::QUAT qRotation = { jRotation[0].get<double> (), jRotation[1].get<double> (), jRotation[2].get<double> (), jRotation[3].get<double> () };
-                  Scene_Light_Directional.vDirection = ForwardFromQuat (qRotation);
+                  DQUAT4 dq4Rotation = { jRotation[0].get<double> (), jRotation[1].get<double> (), jRotation[2].get<double> (), jRotation[3].get<double> () };
+                  Scene_Light_Directional.dv3Direction = ForwardFromQuat (dq4Rotation);
                }
             }
 
@@ -776,7 +777,7 @@ public:
 
          if (DEP::GLTF::Load (pData, nLen, model, sError))
          {
-            MAT4 matPlacement = { { 1.0, 0.0, 0.0, 0.0,  0.0, 1.0, 0.0, 0.0,  0.0, 0.0, 1.0, 0.0,  0.0, 0.0, 0.0, 1.0 } };
+            DMATRIX44 matPlacement = { { 1.0, 0.0, 0.0, 0.0,  0.0, 1.0, 0.0, 0.0,  0.0, 0.0, 1.0, 0.0,  0.0, 0.0, 0.0, 1.0 } };
 
             GLTF_RENDER_MODEL* pModel = new GLTF_RENDER_MODEL ();
 
@@ -798,7 +799,7 @@ public:
                Directional_Light.rgbColor   = { 1.0f, 1.0f, 1.0f };
                // Travels down-forward toward the origin from the default orbit
                // eye's octant (+X,+Y,+Z), lighting the camera-facing side.
-               Directional_Light.vDirection = { -0.5, -0.5, -0.707 };
+               Directional_Light.dv3Direction = { -0.5, -0.5, -0.707 };
 
                Ambient     (Ambient_Light);
                Directional (Directional_Light);

@@ -117,7 +117,7 @@ namespace SNEEZE
       // Per-instance rigid draw worlds (column-major, same space as MESH_DATA::mWorld).
       // Filled by Animation_Tick so two nodes sharing a cached model can pose
       // independently without rewriting the shared aMesh rest transforms.
-      bool                     MeshWorld (uint32_t nDrawIx, MAT4& mWorld) const;
+      bool                     MeshWorld (uint32_t nDrawIx, ECLIPS3::DMATRIX44& mWorld) const;
 
       // Loop clip 0 of the bound model (glTF / VRM-embedded glTF TRS), or the
       // bound retargeted VRMA clip. No-op when the model has no clip. Bind
@@ -198,7 +198,7 @@ namespace SNEEZE
    // SCENE_LIGHT -- a scene-global light held by the SCENE and authored in the
    // primary fabric's "Primary" block, not a node in the graph. Ambient uses
    // rgbColor + fIntensity; the primary directional ("sun") additionally uses
-   // vDirection (the unit vector the light travels along, world space). That
+   // dv3Direction (the unit vector the light travels along, world space). That
    // vector is authored the same way a spot node is aimed -- as a rotation of
    // the identity forward (+X), so the default (identity rotation) travels +X.
    // An fIntensity of 0 is simply an off light and is fully authorable.
@@ -206,9 +206,9 @@ namespace SNEEZE
 
    struct SCENE_LIGHT
    {
-      float                         fIntensity = 0.0f;
-      RGB                           rgbColor   = { 1.0f, 1.0f, 1.0f };
-      RMAP::MAP::MAP_OBJECT::VEC3   vDirection = { 1.0, 0.0, 0.0 };
+      float                         fIntensity   = 0.0f;
+      RGB                           rgbColor     = { 1.0f, 1.0f, 1.0f };
+      ECLIPS3::DVECTOR3             dv3Direction = { 1.0, 0.0, 0.0 };
    };
 
    // ---------------------------------------------------------------------------

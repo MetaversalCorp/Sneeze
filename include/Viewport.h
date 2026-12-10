@@ -45,7 +45,7 @@ namespace SNEEZE
          // with -- inside a body's bound, the node that says which way is up
          // there; otherwise the star, planet or moon that looks largest from
          // the eye):
-         //   m_vPosition  the eye offset from Root's origin, in WORLD axes
+         //   m_dv3Position  the eye offset from Root's origin, in WORLD axes
          //                (metres). The compositor re-roots as the eye moves,
          //                so the eye travels with its body while it orbits.
          //   m_adFrame    the up frame, in WORLD axes: unit columns X, Y and Z
@@ -58,7 +58,7 @@ namespace SNEEZE
          //                eye never derives from a pivot + distance.
          float  m_dTheta     = 0.3f;
          float  m_dPhi       = 0.4f;
-         RMAP::MAP::MAP_OBJECT::VEC3  m_vPosition = { 0.0, 0.0, 0.0 };
+         ECLIPS3::DVECTOR3            m_dv3Position = { 0.0, 0.0, 0.0 };
          double m_adFrame[9] = { 1.0, 0.0, 0.0,  0.0, 1.0, 0.0,  0.0, 0.0, 1.0, };
 
          // Set when the eye has crossed into a region whose up differs: the
@@ -67,20 +67,20 @@ namespace SNEEZE
          bool m_bHalted = false;
 
          // Root: the compositor's identity key for the root node (0 = none;
-         // m_vPosition is then relative to m_vRoot as it last stood), and the
+         // m_dv3Position is then relative to m_dp3Root as it last stood), and the
          // root's origin in world metres as of the last frame. The eye in
-         // world metres is m_vRoot + m_vPosition.
-         uint64_t                     m_qwRoot = 0;
-         RMAP::MAP::MAP_OBJECT::VEC3  m_vRoot  = { 0.0, 0.0, 0.0 };
+         // world metres is m_dp3Root + m_dv3Position.
+         uint64_t                     m_qwRoot  = 0;
+         ECLIPS3::DPOINT3             m_dp3Root = { 0.0, 0.0, 0.0 };
 
          // The centre of Root's body as an offset from Root's origin (WORLD
          // axes, metres): the body Root is or belongs to (a terrestrial
          // object's or a surface's). The surface floor and the speed measure
          // from it. Zero when Root is a body or belongs to none.
-         RMAP::MAP::MAP_OBJECT::VEC3 m_vRootBody = { 0.0, 0.0, 0.0 };
+         ECLIPS3::DVECTOR3 m_dv3RootBody = { 0.0, 0.0, 0.0 };
 
          // The distance (real metres) from the eye to the centre of Root's
-         // body (see m_vRootBody). -1 = not yet measured.
+         // body (see m_dv3RootBody). -1 = not yet measured.
          double m_dRootDistance = -1.0;
 
          // Navigation speed governor: the eye's height (metres) above the
@@ -108,8 +108,8 @@ namespace SNEEZE
          // Final look basis in WORLD axes, recomputed every Update from yaw,
          // pitch and the up frame. The compositor builds the camera from THESE
          // (not from yaw/pitch) so the view and WASD share one frame.
-         RMAP::MAP::MAP_OBJECT::VEC3 m_vLookForward = { 0.0, 0.0, -1.0 };
-         RMAP::MAP::MAP_OBJECT::VEC3 m_vLookUp      = { 0.0, 0.0,  1.0 };
+         ECLIPS3::DVECTOR3 m_dv3LookForward = { 0.0, 0.0, -1.0 };
+         ECLIPS3::DVECTOR3 m_dv3LookUp      = { 0.0, 0.0,  1.0 };
 
          // TEMPORARY movement-speed diagnostics -- set each Update, read by the
          // compositor to log live travel speed while tuning. Remove when settled.
@@ -139,7 +139,7 @@ namespace SNEEZE
          void Frame (const double adFrame[9], bool bKeepLook);
 
          // The look direction in WORLD axes, from yaw, pitch and the up frame.
-         RMAP::MAP::MAP_OBJECT::VEC3 Forward () const;
+         ECLIPS3::DVECTOR3 Forward () const;
       };
 
       // --- Camera absolute world pose ---

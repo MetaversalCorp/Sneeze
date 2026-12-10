@@ -73,7 +73,7 @@ namespace SNEEZE
    // (bAbsolute) and is placed only by the caller's node matrix.
    struct TILE
    {
-      MAT4                     mTransform       = { { 1.0, 0.0, 0.0, 0.0,  0.0, 1.0, 0.0, 0.0,  0.0, 0.0, 1.0, 0.0,  0.0, 0.0, 0.0, 1.0, } };
+      ECLIPS3::DMATRIX44       mTransform       = { { 1.0, 0.0, 0.0, 0.0,  0.0, 1.0, 0.0, 0.0,  0.0, 0.0, 1.0, 0.0,  0.0, 0.0, 0.0, 1.0, } };
       double                   adCenter[3]      = { 0.0, 0.0, 0.0, };
       double                   adAxis[9]        = { 0.0, 0.0, 0.0,  0.0, 0.0, 0.0,  0.0, 0.0, 0.0, }; // box half-axes, local
       double                   dRadius          = 0.0;     // sphere radius, local; 0 when bBox
@@ -120,16 +120,16 @@ namespace SNEEZE
    // World-space bounding sphere of a tile volume after mToWorld. For a region
    // tile the caller passes the node matrix only; for a box or sphere, the
    // accumulated tile transform.
-   void Tileset_Volume (const TILE& Tile, const MAT4& mToWorld, double adCenter[3], double& dRadius);
+   void Tileset_Volume (const TILE& Tile, const ECLIPS3::DMATRIX44& mToWorld, double adCenter[3], double& dRadius);
 
    // One model to draw. mWorld is the accumulated tile transform in the same
    // space as the mNode passed to Tileset_Select. bContentZUp cancels the
    // glTF loader's Y-up conversion for that model.
    struct TILESET_DRAW
    {
-      MAT4        mWorld;
-      std::string sUrl;
-      bool        bContentZUp = false;
+      ECLIPS3::DMATRIX44 mWorld;
+      std::string        sUrl;
+      bool               bContentZUp = false;
    };
 
    // View frustum planes in the same space as mNode: a point p is inside a
@@ -153,7 +153,7 @@ namespace SNEEZE
    // fnHeld reports a content URL that is already a loaded model. It may be
    // null. It does not start a load; it only keeps a loaded finer level from
    // being dropped at the threshold. pFrustum may be null (nothing culled).
-   void Tileset_Select (const TILESET& Tileset, const MAT4& mNode, const double adEye[3], double dPixelPerRad, const TILESET_FRUSTUM* pFrustum, FN_TILESET_CONTENT fnContent, FN_TILESET_HELD fnHeld, void* pUser, std::vector<TILESET_DRAW>& aDraw, double* pdReach);
+   void Tileset_Select (const TILESET& Tileset, const ECLIPS3::DMATRIX44& mNode, const double adEye[3], double dPixelPerRad, const TILESET_FRUSTUM* pFrustum, FN_TILESET_CONTENT fnContent, FN_TILESET_HELD fnHeld, void* pUser, std::vector<TILESET_DRAW>& aDraw, double* pdReach);
 
    // Splits a b3dm payload (3D Tiles batched model: header, feature table,
    // batch table, then a GLB). pGlb points into pData. mPlacement is the
@@ -161,7 +161,7 @@ namespace SNEEZE
    // tile's Z-up space, applied after the glTF's Y-up to Z-up conversion, so
    // it is passed to the glTF loader as the placement unchanged. Returns
    // false unless the magic is b3dm and the header fits.
-   bool Tileset_B3dm (const uint8_t* pData, size_t nLen, const uint8_t*& pGlb, size_t& nGlb, MAT4& mPlacement);
+   bool Tileset_B3dm (const uint8_t* pData, size_t nLen, const uint8_t*& pGlb, size_t& nGlb, ECLIPS3::DMATRIX44& mPlacement);
 }
 
 #endif // SNEEZE_TILESET_H

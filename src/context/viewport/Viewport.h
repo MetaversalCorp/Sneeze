@@ -52,7 +52,7 @@ namespace SNEEZE
    struct SPHERE_DATA
    {
       uint64_t                                              qwKey           = 0;
-      RMAP::MAP::MAP_OBJECT::VEC3                           vPosition;
+      ECLIPS3::DPOINT3                                      dp3Position;
       float                                                 fRadius;
       RGB                                                   rgbColor;
 
@@ -60,7 +60,7 @@ namespace SNEEZE
       // columns; identity = axis-aligned). A textured sphere's surface texture
       // is mapped to the unit sphere's local axes, so without this the texture
       // stays pinned to render-frame axes instead of turning with the body.
-      MAT4F                                                 mOrient         = { { 1.0f, 0.0f, 0.0f, 0.0f,  0.0f, 1.0f, 0.0f, 0.0f,  0.0f, 0.0f, 1.0f, 0.0f,  0.0f, 0.0f, 0.0f, 1.0f } };
+      ECLIPS3::FMATRIX44                                    mOrient         = { { 1.0f, 0.0f, 0.0f, 0.0f,  0.0f, 1.0f, 0.0f, 0.0f,  0.0f, 0.0f, 1.0f, 0.0f,  0.0f, 0.0f, 0.0f, 1.0f } };
 
       const uint8_t*                                        pbTexturePixels = nullptr;
       DIM2                                                  dimTexture      = { 0, 0 };
@@ -69,7 +69,7 @@ namespace SNEEZE
 
    struct CURVE_POINT
    {
-      RMAP::MAP::MAP_OBJECT::VEC3                           vPosition;
+      ECLIPS3::DPOINT3                                      dp3Position;
       float                                                 fRadius;
    };
 
@@ -91,11 +91,11 @@ namespace SNEEZE
    // ENTIRE field is one ANARI sphere geometry with one scalar radius, so a
    // galaxy of thousands of stars costs a constant handful of GPU handles
    // instead of one geometry per point (which exhausts Filament's handle
-   // pool). vPosition is submit-relative metres; fRadius is sized by the
+   // pool). dp3Position is submit-relative metres; fRadius is sized by the
    // compositor to a constant on-screen angle.
    struct STARFIELD_POINT
    {
-      RMAP::MAP::MAP_OBJECT::VEC3                           vPosition;
+      ECLIPS3::DPOINT3                                      dp3Position;
       float                                                 fRadius;
       RGB                                                   rgbColor;
    };
@@ -103,7 +103,7 @@ namespace SNEEZE
 
    struct BOX_DATA
    {
-      MAT4F                                                 mWorld;                // column-major world transform (render space)
+      ECLIPS3::FMATRIX44                                    mWorld;                // column-major world transform (render space)
       RGB                                                   rgbColor;
    };
 
@@ -113,7 +113,7 @@ namespace SNEEZE
    // a pixel buffer, identical in spirit to a textured box.
    struct PANEL_DATA
    {
-      MAT4F                                                 mWorld;                    // column-major world transform (render space), size baked in
+      ECLIPS3::FMATRIX44                                    mWorld;                    // column-major world transform (render space), size baked in
       const uint8_t*                                        pbPixels        = nullptr; // straight-alpha RGBA8, row-major, top-down
       DIM2                                                  dim             = { 0, 0 };
       uint32_t                                              nSerial         = 0;       // raster generation, engine-wide and unique (see Ui_Panel.cpp)
@@ -144,7 +144,7 @@ namespace SNEEZE
 
    struct MESH_DATA
    {
-      MAT4F                                                 mWorld          = {};        // column-major world transform (render space)
+      ECLIPS3::FMATRIX44                                    mWorld          = {};        // column-major world transform (render space)
       const float*                                          pfPosition      = nullptr;   // xyz triples (rest pose when skinned)
       const float*                                          pfNormal        = nullptr;   // xyz triples, or null
       const float*                                          pfTexCoord      = nullptr;   // uv pairs (TEXCOORD_0), or null
@@ -231,8 +231,8 @@ namespace SNEEZE
       std::vector<std::vector<uint8_t>>                     aMaterialPixel;                         // unused (factors stay uniforms)
       std::vector<std::vector<uint8_t>>                     aMaterialEmissivePixel;                 // unused (factors stay uniforms)
       std::vector<std::vector<float>>                       aBonePalette;                           // 16 floats per bone, one vector per skin
-      std::vector<MAT4>                                     aRest;                                  // authored rest local transform, one per node
-      MAT4                                                  mConvert        = { { 1.0, 0.0, 0.0, 0.0,  0.0, 1.0, 0.0, 0.0,  0.0, 0.0, 1.0, 0.0,  0.0, 0.0, 0.0, 1.0, } }; // placement * Y-up Rx(+90)
+      std::vector<ECLIPS3::DMATRIX44>                       aRest;                                  // authored rest local transform, one per node
+      ECLIPS3::DMATRIX44                                    mConvert        = { { 1.0, 0.0, 0.0, 0.0,  0.0, 1.0, 0.0, 0.0,  0.0, 0.0, 1.0, 0.0,  0.0, 0.0, 0.0, 1.0, } }; // placement * Y-up Rx(+90)
       struct MESH_STREAM
       {
          std::vector<float>                                 aPosition;
@@ -267,18 +267,18 @@ namespace SNEEZE
       // assets are built into aPackaged and their draws are already in aMesh.
       struct GLTF_EXTERNAL_DRAW
       {
-         std::string sUrl;
-         MAT4        mInstance = {};
-         bool        bVolume   = false;
-         double      aCenter[3] = { 0.0, 0.0, 0.0 };
-         double      dRadius   = 0.0;
+         std::string        sUrl;
+         ECLIPS3::DMATRIX44 mInstance = {};
+         bool               bVolume   = false;
+         double             aCenter[3] = { 0.0, 0.0, 0.0 };
+         double             dRadius   = 0.0;
       };
 
       std::vector<GLTF_EXTERNAL_DRAW>                       aExternal;
       std::vector<std::unique_ptr<GLTF_RENDER_MODEL>>       aPackaged;
       std::vector<MESH_DATA>                                aMesh;                                  // renderer-ready draw list
-      RMAP::MAP::MAP_OBJECT::VEC3                           vCenter         = { 0.0, 0.0, 0.0 };    // model-space AABB center (post-placement)
-      double                                                dRadius         = 0.0;                  // bounding-sphere radius about vCenter
+      ECLIPS3::DPOINT3                                      dp3Center       = { 0.0, 0.0, 0.0 };    // model-space AABB center (post-placement)
+      double                                                dRadius         = 0.0;                  // bounding-sphere radius about dp3Center
    };
 
    // Flattens the selected scene's node hierarchy (each node composed under
@@ -289,11 +289,11 @@ namespace SNEEZE
    // least one drawable primitive was produced.
    // pExternal holds the uri files the model's packaged children alias; it is
    // read during the call only.
-   bool Gltf_Render_Model_Build (DEP::GLTF_MODEL model, const MAT4& matPlacement, GLTF_RENDER_MODEL& out, const DEP::GLTF_EXTERNAL_MAP* pExternal = nullptr);
+   bool Gltf_Render_Model_Build (DEP::GLTF_MODEL model, const ECLIPS3::DMATRIX44& matPlacement, GLTF_RENDER_MODEL& out, const DEP::GLTF_EXTERNAL_MAP* pExternal = nullptr);
 
    // Samples clip nClip at time dTime (seconds, not wrapped here), reapplies
    // VRMC_node_constraint, and writes one packed palette per skin into aPalette.
-   // Rigid draws also write posed worlds into pMeshWorld (one MAT4F per aMesh
+   // Rigid draws also write posed worlds into pMeshWorld (one FMATRIX44 per aMesh
    // entry = mConvert * posed node global) when pMeshWorld is non-null. Does not
    // mutate render.model or render.aMesh. aNode is a persistent workspace:
    // children are copied when its size disagrees with the model, then only TRS
@@ -301,7 +301,7 @@ namespace SNEEZE
    // Returns false when the clip is missing and the model has no skins.
    bool Gltf_Render_Model_Pose (const GLTF_RENDER_MODEL& render, uint32_t nClip, double dTime, std::vector<std::vector<float>>& aPalette);
    bool Gltf_Render_Model_Pose (const GLTF_RENDER_MODEL& render, const DEP::GLTF_ANIMATION& anim, double dTime, std::vector<std::vector<float>>& aPalette);
-   bool Gltf_Render_Model_Pose (const GLTF_RENDER_MODEL& render, const DEP::GLTF_ANIMATION& anim, double dTime, std::vector<DEP::GLTF_NODE>& aNode, std::vector<std::vector<float>>& aPalette, std::vector<MAT4F>* pMeshWorld = nullptr);
+   bool Gltf_Render_Model_Pose (const GLTF_RENDER_MODEL& render, const DEP::GLTF_ANIMATION& anim, double dTime, std::vector<DEP::GLTF_NODE>& aNode, std::vector<std::vector<float>>& aPalette, std::vector<ECLIPS3::FMATRIX44>* pMeshWorld = nullptr);
 
    // Retarget clip 0 of a VRMA (VRMC_vrm_animation) onto modelDst's humanoid
    // nodes. Rotation uses the spec rest-pose sandwich; hips translation is
@@ -311,9 +311,9 @@ namespace SNEEZE
 
    struct CAMERA_DATA
    {
-      RMAP::MAP::MAP_OBJECT::VEC3                           vPosition;
-      RMAP::MAP::MAP_OBJECT::VEC3                           vDirection;
-      RMAP::MAP::MAP_OBJECT::VEC3                           vUp;
+      ECLIPS3::DPOINT3                                      dp3Position;
+      ECLIPS3::DVECTOR3                                     dv3Direction;
+      ECLIPS3::DVECTOR3                                     dv3Up;
       float                                                 fFovY;
       float                                                 fAspect;
       float                                                 fNear;
@@ -332,8 +332,8 @@ namespace SNEEZE
       };
 
       int                                                   eType           = kPOINT;
-      RMAP::MAP::MAP_OBJECT::VEC3                           vPosition       = { 0.0, 0.0,  0.0 };     // point / spot world position
-      RMAP::MAP::MAP_OBJECT::VEC3                           vDirection      = { 0.0, 0.0, -1.0 };     // directional travel / spot aim (world, unit)
+      ECLIPS3::DPOINT3                                      dp3Position     = { 0.0, 0.0,  0.0 };     // point / spot world position
+      ECLIPS3::DVECTOR3                                     dv3Direction    = { 0.0, 0.0, -1.0 };     // directional travel / spot aim (world, unit)
       RGB                                                   rgbColor        = { 1.0f, 1.0f, 0.95f };
       float                                                 fIntensity      = 4.0f;                   // point/spot intensity, ambient radiance, directional irradiance
       float                                                 fOpeningAngle   = 0.0f;                   // spot cone opening, radians (full half-angle)
@@ -415,12 +415,12 @@ namespace SNEEZE
          uint64_t                          nFrame                = 0;        // last frame the trail's node was traversed
          bool                              bBuilt                = false;
          std::vector<CURVE_POINT>          aPoints;                          // metres; fRadius in metres
-         RMAP::MAP::MAP_OBJECT::VEC3       vOrigin               = { 0.0, 0.0, 0.0 };   // parent frame origin, metres
-         RMAP::MAP::MAP_OBJECT::VEC3       vHead                 = { 0.0, 0.0, 0.0 };   // body position relative to vOrigin, metres
+         ECLIPS3::DPOINT3                  dp3Origin             = { 0.0, 0.0, 0.0 };   // parent frame origin, metres
+         ECLIPS3::DVECTOR3                 dv3Head               = { 0.0, 0.0, 0.0 };   // body position relative to dp3Origin, metres
          double                            adBasis[9]            = {};       // parent frame rotation (upper 3x3 over its scale)
-         double                            dReach                = 0.0;      // farthest trail point from vOrigin, metres
-         RMAP::MAP::MAP_OBJECT::VEC3       vEye                  = { 0.0, 0.0, 0.0 };   // camera position the build saw, metres
-         double                            dEyeNear              = 0.0;      // nearest trail point to vEye, metres
+         double                            dReach                = 0.0;      // farthest trail point from dp3Origin, metres
+         ECLIPS3::DPOINT3                  dp3Eye                = { 0.0, 0.0, 0.0 };   // camera position the build saw, metres
+         double                            dEyeNear              = 0.0;      // nearest trail point to dp3Eye, metres
          double                            dFactor               = 0.0;      // spread factor on the orbit points
          double                            dTrailLength          = 0.0;      // share of a full orbit it covers
       };
@@ -433,10 +433,10 @@ namespace SNEEZE
          bool                              bSphere               = false;    // sphere drawn (pixel-gate latch; a star always is)
          bool                              bGuide                = false;    // guides drawn (pixel-gate latch)
          std::vector<CURVE_DATA>           aGuide;                           // metres
-         RMAP::MAP::MAP_OBJECT::VEC3       vCenter               = { 0.0, 0.0, 0.0 };   // metres
+         ECLIPS3::DPOINT3                  dp3Center             = { 0.0, 0.0, 0.0 };   // metres
          double                            adAxis[12]            = {};       // X, Y, Z and barycenter directions
          double                            dReach                = 0.0;      // how far the guides reach from the centre, metres
-         RMAP::MAP::MAP_OBJECT::VEC3       vEye                  = { 0.0, 0.0, 0.0 };   // camera at build, metres
+         ECLIPS3::DPOINT3                  dp3Eye                = { 0.0, 0.0, 0.0 };   // camera at build, metres
          double                            dNear                 = 0.0;      // guides' nearest distance to the camera at build, metres
       };
 
@@ -471,7 +471,7 @@ namespace SNEEZE
 
       // Submitted positions are relative to this point (see Submit_Origin): the
       // eye as of its last snap, in the frame m_pOrigin_Frame names.
-      RMAP::MAP::MAP_OBJECT::VEC3          m_vOrigin_Submit      = { 0.0, 0.0, 0.0 };   // metres
+      ECLIPS3::DPOINT3                     m_dp3Origin_Submit    = { 0.0, 0.0, 0.0 };   // metres
       const NODE*                          m_pOrigin_Frame       = nullptr;  // compared, never dereferenced
       bool                                 m_bOrigin_Submit      = false;    // origin set
 

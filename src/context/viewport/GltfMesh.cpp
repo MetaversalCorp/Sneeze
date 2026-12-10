@@ -20,6 +20,7 @@
 #include <utility>
 
 using namespace SNEEZE;
+using namespace ECLIPS3;
 
 namespace
 {
@@ -89,24 +90,6 @@ namespace
        &&  UvMatrix_Equal (a.aUvMatrix, b.aUvMatrix))
          bOk = true;
       return bOk;
-   }
-
-   // Column-major multiply: matWorld = matParent * matLocal, matching the v' = M*v
-   // convention so children compose under their parent's transform.
-   MAT4 Mat4_Multiply (const MAT4& matA, const MAT4& matB)
-   {
-      MAT4 matR;
-      for (int nCol = 0; nCol < 4; nCol++)
-      {
-         for (int nRow = 0; nRow < 4; nRow++)
-         {
-            double dSum = 0.0;
-            for (int nK = 0; nK < 4; nK++)
-               dSum += matA.d[nK * 4 + nRow] * matB.d[nCol * 4 + nK];
-            matR.d[nCol * 4 + nRow] = dSum;
-         }
-      }
-      return matR;
    }
 
    // Same-material primitives on one mesh share local space, so they can be
@@ -363,16 +346,6 @@ namespace
       }
    }
 
-   MAT4 Mat4_Identity ()
-   {
-      MAT4 mat = {};
-      mat.d[0]  = 1.0;
-      mat.d[5]  = 1.0;
-      mat.d[10] = 1.0;
-      mat.d[15] = 1.0;
-      return mat;
-   }
-
    struct VEC3D
    {
       double dX;
@@ -536,18 +509,18 @@ namespace
       return q;
    }
 
-   QUATD Quat_FromMatrix (const MAT4& mat)
+   QUATD Quat_FromMatrix (const DMATRIX44& mat)
    {
       QUATD q = Quat_Identity ();
-      double dM00 = mat.d[0];
-      double dM10 = mat.d[1];
-      double dM20 = mat.d[2];
-      double dM01 = mat.d[4];
-      double dM11 = mat.d[5];
-      double dM21 = mat.d[6];
-      double dM02 = mat.d[8];
-      double dM12 = mat.d[9];
-      double dM22 = mat.d[10];
+      double dM00 = mat.adElement[0];
+      double dM10 = mat.adElement[1];
+      double dM20 = mat.adElement[2];
+      double dM01 = mat.adElement[4];
+      double dM11 = mat.adElement[5];
+      double dM21 = mat.adElement[6];
+      double dM02 = mat.adElement[8];
+      double dM12 = mat.adElement[9];
+      double dM22 = mat.adElement[10];
       double dTrace = dM00 + dM11 + dM22;
 
       if (dTrace > 0.0)
@@ -586,16 +559,16 @@ namespace
       return Quat_Normalize (q);
    }
 
-   VEC3D Mat4_MulPoint (const MAT4& mat, VEC3D v)
+   VEC3D Mat4_MulPoint (const DMATRIX44& mat, VEC3D v)
    {
       VEC3D vR;
-      vR.dX = mat.d[0] * v.dX + mat.d[4] * v.dY + mat.d[8]  * v.dZ + mat.d[12];
-      vR.dY = mat.d[1] * v.dX + mat.d[5] * v.dY + mat.d[9]  * v.dZ + mat.d[13];
-      vR.dZ = mat.d[2] * v.dX + mat.d[6] * v.dY + mat.d[10] * v.dZ + mat.d[14];
+      vR.dX = mat.adElement[0] * v.dX + mat.adElement[4] * v.dY + mat.adElement[8]  * v.dZ + mat.adElement[12];
+      vR.dY = mat.adElement[1] * v.dX + mat.adElement[5] * v.dY + mat.adElement[9]  * v.dZ + mat.adElement[13];
+      vR.dZ = mat.adElement[2] * v.dX + mat.adElement[6] * v.dY + mat.adElement[10] * v.dZ + mat.adElement[14];
       return vR;
    }
 
-   bool Mat4_Inverse (const MAT4& mat, MAT4& matOut)
+   bool Mat4_Inverse (const DMATRIX44& mat, DMATRIX44& matOut)
    {
       bool   bResult = true;
       double a[4][8];
@@ -604,7 +577,7 @@ namespace
       {
          for (int nC = 0; nC < 4; nC++)
          {
-            a[nR][nC]     = mat.d[nC * 4 + nR];
+            a[nR][nC]     = mat.adElement[nC * 4 + nR];
             a[nR][nC + 4] = (nR == nC) ? 1.0 : 0.0;
          }
       }
@@ -649,15 +622,15 @@ namespace
       {
          for (int nC = 0; nC < 4; nC++)
             for (int nR = 0; nR < 4; nR++)
-               matOut.d[nC * 4 + nR] = a[nR][nC + 4];
+               matOut.adElement[nC * 4 + nR] = a[nR][nC + 4];
       }
       else
-         matOut = Mat4_Identity ();
+         matOut = DMATRIX44::Identity ();
 
       return bResult;
    }
 
-   MAT4 Mat4_FromTRS (VEC3D vT, QUATD qR, VEC3D vS)
+   DMATRIX44 Mat4_FromTRS (VEC3D vT, QUATD qR, VEC3D vS)
    {
       qR = Quat_Normalize (qR);
       double dR00 = 1.0 - 2.0 * (qR.dY * qR.dY + qR.dZ * qR.dZ);
@@ -670,39 +643,39 @@ namespace
       double dR21 =       2.0 * (qR.dY * qR.dZ + qR.dW * qR.dX);
       double dR22 = 1.0 - 2.0 * (qR.dX * qR.dX + qR.dY * qR.dY);
 
-      MAT4 mat = {};
-      mat.d[0]  = dR00 * vS.dX;  mat.d[1]  = dR10 * vS.dX;  mat.d[2]  = dR20 * vS.dX;  mat.d[3]  = 0.0;
-      mat.d[4]  = dR01 * vS.dY;  mat.d[5]  = dR11 * vS.dY;  mat.d[6]  = dR21 * vS.dY;  mat.d[7]  = 0.0;
-      mat.d[8]  = dR02 * vS.dZ;  mat.d[9]  = dR12 * vS.dZ;  mat.d[10] = dR22 * vS.dZ;  mat.d[11] = 0.0;
-      mat.d[12] = vT.dX;         mat.d[13] = vT.dY;         mat.d[14] = vT.dZ;         mat.d[15] = 1.0;
+      DMATRIX44 mat = {};
+      mat.adElement[0]  = dR00 * vS.dX;  mat.adElement[1]  = dR10 * vS.dX;  mat.adElement[2]  = dR20 * vS.dX;  mat.adElement[3]  = 0.0;
+      mat.adElement[4]  = dR01 * vS.dY;  mat.adElement[5]  = dR11 * vS.dY;  mat.adElement[6]  = dR21 * vS.dY;  mat.adElement[7]  = 0.0;
+      mat.adElement[8]  = dR02 * vS.dZ;  mat.adElement[9]  = dR12 * vS.dZ;  mat.adElement[10] = dR22 * vS.dZ;  mat.adElement[11] = 0.0;
+      mat.adElement[12] = vT.dX;         mat.adElement[13] = vT.dY;         mat.adElement[14] = vT.dZ;         mat.adElement[15] = 1.0;
       return mat;
    }
 
-   void Mat4_Decompose (const MAT4& mat, VEC3D& vT, QUATD& qR, VEC3D& vS)
+   void Mat4_Decompose (const DMATRIX44& mat, VEC3D& vT, QUATD& qR, VEC3D& vS)
    {
-      vT = { mat.d[12], mat.d[13], mat.d[14] };
-      vS.dX = Vec_Length ({ mat.d[0], mat.d[1], mat.d[2] });
-      vS.dY = Vec_Length ({ mat.d[4], mat.d[5], mat.d[6] });
-      vS.dZ = Vec_Length ({ mat.d[8], mat.d[9], mat.d[10] });
+      vT = { mat.adElement[12], mat.adElement[13], mat.adElement[14] };
+      vS.dX = Vec_Length ({ mat.adElement[0], mat.adElement[1], mat.adElement[2] });
+      vS.dY = Vec_Length ({ mat.adElement[4], mat.adElement[5], mat.adElement[6] });
+      vS.dZ = Vec_Length ({ mat.adElement[8], mat.adElement[9], mat.adElement[10] });
 
-      MAT4 matR = Mat4_Identity ();
+      DMATRIX44 matR = DMATRIX44::Identity ();
       if (vS.dX > 1.0e-12)
       {
-         matR.d[0] = mat.d[0] / vS.dX;
-         matR.d[1] = mat.d[1] / vS.dX;
-         matR.d[2] = mat.d[2] / vS.dX;
+         matR.adElement[0] = mat.adElement[0] / vS.dX;
+         matR.adElement[1] = mat.adElement[1] / vS.dX;
+         matR.adElement[2] = mat.adElement[2] / vS.dX;
       }
       if (vS.dY > 1.0e-12)
       {
-         matR.d[4] = mat.d[4] / vS.dY;
-         matR.d[5] = mat.d[5] / vS.dY;
-         matR.d[6] = mat.d[6] / vS.dY;
+         matR.adElement[4] = mat.adElement[4] / vS.dY;
+         matR.adElement[5] = mat.adElement[5] / vS.dY;
+         matR.adElement[6] = mat.adElement[6] / vS.dY;
       }
       if (vS.dZ > 1.0e-12)
       {
-         matR.d[8]  = mat.d[8]  / vS.dZ;
-         matR.d[9]  = mat.d[9]  / vS.dZ;
-         matR.d[10] = mat.d[10] / vS.dZ;
+         matR.adElement[8]  = mat.adElement[8]  / vS.dZ;
+         matR.adElement[9]  = mat.adElement[9]  / vS.dZ;
+         matR.adElement[10] = mat.adElement[10] / vS.dZ;
       }
 
       qR = Quat_FromMatrix (matR);
@@ -750,13 +723,13 @@ namespace
       }
    }
 
-   void Node_Globals (const std::vector<DEP::GLTF_NODE>& aNode, std::vector<MAT4>& aGlobal)
+   void Node_Globals (const std::vector<DEP::GLTF_NODE>& aNode, std::vector<DMATRIX44>& aGlobal)
    {
       const int nNode = static_cast<int> (aNode.size ());
       std::vector<int> aParent;
       Node_Parents (aNode, aParent);
 
-      aGlobal.assign (static_cast<size_t> (nNode), Mat4_Identity ());
+      aGlobal.assign (static_cast<size_t> (nNode), DMATRIX44::Identity ());
       std::vector<uint8_t> aDone (static_cast<size_t> (nNode), 0);
 
       std::vector<int> aStack;
@@ -778,7 +751,7 @@ namespace
             aStack.pop_back ();
             const int nParent = aParent[static_cast<size_t> (nNodeIx)];
             if (nParent >= 0)
-               aGlobal[static_cast<size_t> (nNodeIx)] = Mat4_Multiply (aGlobal[static_cast<size_t> (nParent)], aNode[static_cast<size_t> (nNodeIx)].transform);
+               aGlobal[static_cast<size_t> (nNodeIx)] = aGlobal[static_cast<size_t> (nParent)] * aNode[static_cast<size_t> (nNodeIx)].transform;
             else
                aGlobal[static_cast<size_t> (nNodeIx)] = aNode[static_cast<size_t> (nNodeIx)].transform;
             aDone[static_cast<size_t> (nNodeIx)] = 1;
@@ -795,7 +768,7 @@ namespace
       node.transform = Mat4_FromTRS (vT, qR, vS);
    }
 
-   void Constraint_ApplyOne (std::vector<DEP::GLTF_NODE>& aNode, const DEP::GLTF_CONSTRAINT& constraint, const std::vector<MAT4>& aRest, const std::vector<MAT4>& aGlobal, const std::vector<int>& aParent)
+   void Constraint_ApplyOne (std::vector<DEP::GLTF_NODE>& aNode, const DEP::GLTF_CONSTRAINT& constraint, const std::vector<DMATRIX44>& aRest, const std::vector<DMATRIX44>& aGlobal, const std::vector<int>& aParent)
    {
       const int nDest   = constraint.nNode;
       const int nSource = constraint.nSource;
@@ -841,10 +814,10 @@ namespace
       }
       else if (constraint.eKind == DEP::GLTF_CONSTRAINT::kAIM)
       {
-         const MAT4& matDst = aGlobal[static_cast<size_t> (nDest)];
-         const MAT4& matSrc = aGlobal[static_cast<size_t> (nSource)];
-         VEC3D vDstPos = { matDst.d[12], matDst.d[13], matDst.d[14] };
-         VEC3D vSrcPos = { matSrc.d[12], matSrc.d[13], matSrc.d[14] };
+         const DMATRIX44& matDst = aGlobal[static_cast<size_t> (nDest)];
+         const DMATRIX44& matSrc = aGlobal[static_cast<size_t> (nSource)];
+         VEC3D vDstPos = { matDst.adElement[12], matDst.adElement[13], matDst.adElement[14] };
+         VEC3D vSrcPos = { matSrc.adElement[12], matSrc.adElement[13], matSrc.adElement[14] };
          VEC3D vTo     = Vec_Sub (vSrcPos, vDstPos);
          if (Vec_Length (vTo) > 1.0e-8)
          {
@@ -874,7 +847,7 @@ namespace
       }
    }
 
-   void Constraint_ApplyNodes (std::vector<DEP::GLTF_NODE>& aNode, const std::vector<DEP::GLTF_CONSTRAINT>& aConstraint, const std::vector<MAT4>& aRest)
+   void Constraint_ApplyNodes (std::vector<DEP::GLTF_NODE>& aNode, const std::vector<DEP::GLTF_CONSTRAINT>& aConstraint, const std::vector<DMATRIX44>& aRest)
    {
       if (!aConstraint.empty ()  &&  aRest.size () == aNode.size ())
       {
@@ -885,7 +858,7 @@ namespace
 
          for (int nI = 0; nI < nPass; nI++)
          {
-            std::vector<MAT4> aGlobal;
+            std::vector<DMATRIX44> aGlobal;
             Node_Globals (aNode, aGlobal);
             for (const DEP::GLTF_CONSTRAINT& constraint : aConstraint)
                Constraint_ApplyOne (aNode, constraint, aRest, aGlobal, aParent);
@@ -895,31 +868,31 @@ namespace
 
    void Constraint_Apply (DEP::GLTF_MODEL& model)
    {
-      std::vector<MAT4> aRest;
+      std::vector<DMATRIX44> aRest;
       aRest.reserve (model.aNode.size ());
       for (const DEP::GLTF_NODE& node : model.aNode)
          aRest.push_back (node.transform);
       Constraint_ApplyNodes (model.aNode, model.aConstraint, aRest);
    }
 
-   void Skin_Palette (const DEP::GLTF_SKIN& skin, const std::vector<MAT4>& aGlobal, std::vector<MAT4>& aPalette)
+   void Skin_Palette (const DEP::GLTF_SKIN& skin, const std::vector<DMATRIX44>& aGlobal, std::vector<DMATRIX44>& aPalette)
    {
-      aPalette.assign (skin.aJoint.size (), Mat4_Identity ());
+      aPalette.assign (skin.aJoint.size (), DMATRIX44::Identity ());
       for (size_t nI = 0; nI < skin.aJoint.size (); nI++)
       {
          const int nJoint = skin.aJoint[nI];
-         MAT4 matIbm = Mat4_Identity ();
+         DMATRIX44 matIbm = DMATRIX44::Identity ();
          if (nI < skin.aInverseBind.size ())
             matIbm = skin.aInverseBind[nI];
 
          if (nJoint >= 0  &&  nJoint < static_cast<int> (aGlobal.size ()))
-            aPalette[nI] = Mat4_Multiply (aGlobal[static_cast<size_t> (nJoint)], matIbm);
+            aPalette[nI] = aGlobal[static_cast<size_t> (nJoint)] * matIbm;
          else
             aPalette[nI] = matIbm;
       }
    }
 
-   void Palette_Pack (const std::vector<MAT4>& aPalette, std::vector<float>& aOut)
+   void Palette_Pack (const std::vector<DMATRIX44>& aPalette, std::vector<float>& aOut)
    {
       size_t nBone = aPalette.size ();
       if (nBone > 255)
@@ -929,11 +902,11 @@ namespace
       for (size_t nI = 0; nI < nBone; nI++)
       {
          for (int nK = 0; nK < 16; nK++)
-            aOut[nI * 16 + static_cast<size_t> (nK)] = static_cast<float> (aPalette[nI].d[nK]);
+            aOut[nI * 16 + static_cast<size_t> (nK)] = static_cast<float> (aPalette[nI].adElement[nK]);
       }
    }
 
-   void Mesh_Emit (GLTF_RENDER_MODEL& out, int nMesh, const MAT4& matWorld, const MAT4& matInstance, int nSkin, int nNode)
+   void Mesh_Emit (GLTF_RENDER_MODEL& out, int nMesh, const DMATRIX44& matWorld, const DMATRIX44& matInstance, int nSkin, int nNode)
    {
       const DEP::GLTF_MESH& mesh = out.model.aMesh[nMesh];
       std::vector<float>    aWeight;
@@ -1005,9 +978,9 @@ namespace
             &&  prim.aJoint.size () == static_cast<size_t> (data.uCount_Vertex) * 4
             &&  prim.aWeight.size () == prim.aJoint.size ();
 
-         const MAT4& matDraw = bSkinned ? matInstance : matWorld;
+         const DMATRIX44& matDraw = bSkinned ? matInstance : matWorld;
          for (int n = 0; n < 16; n++)
-            data.mWorld.f[n] = static_cast<float> (matDraw.d[n]);
+            data.mWorld.afElement[n] = static_cast<float> (matDraw.adElement[n]);
 
          if (bSkinned)
          {
@@ -1338,9 +1311,9 @@ namespace
             double py = (nCorner & 2) ? mesh.aBoundMax[1] : mesh.aBoundMin[1];
             double pz = (nCorner & 4) ? mesh.aBoundMax[2] : mesh.aBoundMin[2];
 
-            double wx = mesh.mWorld.f[0] * px + mesh.mWorld.f[4] * py + mesh.mWorld.f[8]  * pz + mesh.mWorld.f[12];
-            double wy = mesh.mWorld.f[1] * px + mesh.mWorld.f[5] * py + mesh.mWorld.f[9]  * pz + mesh.mWorld.f[13];
-            double wz = mesh.mWorld.f[2] * px + mesh.mWorld.f[6] * py + mesh.mWorld.f[10] * pz + mesh.mWorld.f[14];
+            double wx = mesh.mWorld.afElement[0] * px + mesh.mWorld.afElement[4] * py + mesh.mWorld.afElement[8]  * pz + mesh.mWorld.afElement[12];
+            double wy = mesh.mWorld.afElement[1] * px + mesh.mWorld.afElement[5] * py + mesh.mWorld.afElement[9]  * pz + mesh.mWorld.afElement[13];
+            double wz = mesh.mWorld.afElement[2] * px + mesh.mWorld.afElement[6] * py + mesh.mWorld.afElement[10] * pz + mesh.mWorld.afElement[14];
 
             if (wx < dMin[0]) dMin[0] = wx;
             if (wy < dMin[1]) dMin[1] = wy;
@@ -1354,7 +1327,7 @@ namespace
 
       if (bAny)
       {
-         out.vCenter = { 0.5 * (dMin[0] + dMax[0]), 0.5 * (dMin[1] + dMax[1]), 0.5 * (dMin[2] + dMax[2]) };
+         out.dp3Center = { 0.5 * (dMin[0] + dMax[0]), 0.5 * (dMin[1] + dMax[1]), 0.5 * (dMin[2] + dMax[2]) };
          double dx = dMax[0] - dMin[0];
          double dy = dMax[1] - dMin[1];
          double dz = dMax[2] - dMin[2];
@@ -1362,26 +1335,26 @@ namespace
       }
    }
 
-   void Mesh_World_Set (MESH_DATA& mesh, const MAT4& mWorld)
+   void Mesh_World_Set (MESH_DATA& mesh, const DMATRIX44& mWorld)
    {
-      MAT4 mLocal;
+      DMATRIX44 mLocal;
 
       for (int n = 0; n < 16; n++)
-         mLocal.d[n] = mesh.mWorld.f[n];
+         mLocal.adElement[n] = mesh.mWorld.afElement[n];
 
-      const MAT4 m = Mat4_Multiply (mWorld, mLocal);
+      const DMATRIX44 m = mWorld * mLocal;
 
       for (int n = 0; n < 16; n++)
-         mesh.mWorld.f[n] = static_cast<float> (m.d[n]);
+         mesh.mWorld.afElement[n] = static_cast<float> (m.adElement[n]);
    }
 
-   double Mat4_MaxColumn (const MAT4& m)
+   double Mat4_MaxColumn (const DMATRIX44& m)
    {
       double dMax = 0.0;
 
       for (int nCol = 0; nCol < 3; nCol++)
       {
-         const double d = std::sqrt (m.d[nCol * 4] * m.d[nCol * 4] + m.d[nCol * 4 + 1] * m.d[nCol * 4 + 1] + m.d[nCol * 4 + 2] * m.d[nCol * 4 + 2]);
+         const double d = std::sqrt (m.adElement[nCol * 4] * m.adElement[nCol * 4] + m.adElement[nCol * 4 + 1] * m.adElement[nCol * 4 + 1] + m.adElement[nCol * 4 + 2] * m.adElement[nCol * 4 + 2]);
 
          if (d > dMax)
             dMax = d;
@@ -1390,7 +1363,7 @@ namespace
       return dMax;
    }
 
-   void External_Copy (GLTF_RENDER_MODEL& out, const GLTF_RENDER_MODEL& child, const MAT4& mInstance)
+   void External_Copy (GLTF_RENDER_MODEL& out, const GLTF_RENDER_MODEL& child, const DMATRIX44& mInstance)
    {
       for (MESH_DATA mesh : child.aMesh)
       {
@@ -1403,24 +1376,24 @@ namespace
          GLTF_RENDER_MODEL::GLTF_EXTERNAL_DRAW next = draw;
          double                                dScale = Mat4_MaxColumn (mInstance);
 
-         next.mInstance = Mat4_Multiply (mInstance, draw.mInstance);
-         next.aCenter[0] = mInstance.d[0] * draw.aCenter[0] + mInstance.d[4] * draw.aCenter[1] + mInstance.d[8]  * draw.aCenter[2] + mInstance.d[12];
-         next.aCenter[1] = mInstance.d[1] * draw.aCenter[0] + mInstance.d[5] * draw.aCenter[1] + mInstance.d[9]  * draw.aCenter[2] + mInstance.d[13];
-         next.aCenter[2] = mInstance.d[2] * draw.aCenter[0] + mInstance.d[6] * draw.aCenter[1] + mInstance.d[10] * draw.aCenter[2] + mInstance.d[14];
+         next.mInstance = mInstance * draw.mInstance;
+         next.aCenter[0] = mInstance.adElement[0] * draw.aCenter[0] + mInstance.adElement[4] * draw.aCenter[1] + mInstance.adElement[8]  * draw.aCenter[2] + mInstance.adElement[12];
+         next.aCenter[1] = mInstance.adElement[1] * draw.aCenter[0] + mInstance.adElement[5] * draw.aCenter[1] + mInstance.adElement[9]  * draw.aCenter[2] + mInstance.adElement[13];
+         next.aCenter[2] = mInstance.adElement[2] * draw.aCenter[0] + mInstance.adElement[6] * draw.aCenter[1] + mInstance.adElement[10] * draw.aCenter[2] + mInstance.adElement[14];
          next.dRadius   *= dScale;
          out.aExternal.push_back (next);
       }
    }
 
    // Inverse of the glTF Y-up conversion Rx(+90) alone, without the placement.
-   MAT4 Convert_Inverse ()
+   DMATRIX44 Convert_Inverse ()
    {
-      MAT4 m = {};
+      DMATRIX44 m = {};
 
-      m.d[0]  = 1.0;
-      m.d[6]  = -1.0;
-      m.d[9]  = 1.0;
-      m.d[15] = 1.0;
+      m.adElement[0]  = 1.0;
+      m.adElement[6]  = -1.0;
+      m.adElement[9]  = 1.0;
+      m.adElement[15] = 1.0;
 
       return m;
    }
@@ -1450,12 +1423,12 @@ namespace
       }
    }
 
-   void Node_Walk (GLTF_RENDER_MODEL& out, int nNode, const MAT4& matParent, const MAT4& matInstance, std::unordered_map<int, int>& mapPack, bool& bFail, const DEP::GLTF_EXTERNAL_MAP* pExternal)
+   void Node_Walk (GLTF_RENDER_MODEL& out, int nNode, const DMATRIX44& matParent, const DMATRIX44& matInstance, std::unordered_map<int, int>& mapPack, bool& bFail, const DEP::GLTF_EXTERNAL_MAP* pExternal)
    {
       if (!bFail  &&  nNode >= 0  &&  nNode < static_cast<int> (out.model.aNode.size ())  &&  out.model.aNode[nNode].bVisible)
       {
          const DEP::GLTF_NODE& node = out.model.aNode[nNode];
-         MAT4 matWorld = Mat4_Multiply (matParent, node.transform);
+         DMATRIX44 matWorld = matParent * node.transform;
 
          if (node.nMesh >= 0  &&  node.nMesh < static_cast<int> (out.model.aMesh.size ()))
          {
@@ -1472,7 +1445,7 @@ namespace
             if (nFile >= 0  &&  nFile < static_cast<int> (out.model.aFile.size ()))
             {
                const DEP::GLTF_FILE& File = out.model.aFile[static_cast<size_t> (nFile)];
-               const MAT4            matPlace = Mat4_Multiply (matWorld, Convert_Inverse ());
+               const DMATRIX44       matPlace = matWorld * Convert_Inverse ();
 
                if (File.nBufferView >= 0)
                {
@@ -1493,8 +1466,8 @@ namespace
                      if (DEP::GLTF::Load (aBytes.data (), aBytes.size (), child, sError, mapChild.empty () ? nullptr : &mapChild))
                      {
                         std::unique_ptr<GLTF_RENDER_MODEL> pChild (new GLTF_RENDER_MODEL ());
-                        MAT4 matIdentity = {};
-                        matIdentity.d[0] = matIdentity.d[5] = matIdentity.d[10] = matIdentity.d[15] = 1.0;
+                        DMATRIX44 matIdentity = {};
+                        matIdentity.adElement[0] = matIdentity.adElement[5] = matIdentity.adElement[10] = matIdentity.adElement[15] = 1.0;
 
                         if (Gltf_Render_Model_Build (std::move (child), matIdentity, *pChild, &mapChild))
                         {
@@ -1522,9 +1495,9 @@ namespace
                   draw.sUrl      = File.sUri;
                   draw.mInstance = matPlace;
                   draw.bVolume   = node.bVolume;
-                  draw.aCenter[0] = matWorld.d[0] * node.aVolumeCenter[0] + matWorld.d[4] * node.aVolumeCenter[1] + matWorld.d[8]  * node.aVolumeCenter[2] + matWorld.d[12];
-                  draw.aCenter[1] = matWorld.d[1] * node.aVolumeCenter[0] + matWorld.d[5] * node.aVolumeCenter[1] + matWorld.d[9]  * node.aVolumeCenter[2] + matWorld.d[13];
-                  draw.aCenter[2] = matWorld.d[2] * node.aVolumeCenter[0] + matWorld.d[6] * node.aVolumeCenter[1] + matWorld.d[10] * node.aVolumeCenter[2] + matWorld.d[14];
+                  draw.aCenter[0] = matWorld.adElement[0] * node.aVolumeCenter[0] + matWorld.adElement[4] * node.aVolumeCenter[1] + matWorld.adElement[8]  * node.aVolumeCenter[2] + matWorld.adElement[12];
+                  draw.aCenter[1] = matWorld.adElement[1] * node.aVolumeCenter[0] + matWorld.adElement[5] * node.aVolumeCenter[1] + matWorld.adElement[9]  * node.aVolumeCenter[2] + matWorld.adElement[13];
+                  draw.aCenter[2] = matWorld.adElement[2] * node.aVolumeCenter[0] + matWorld.adElement[6] * node.aVolumeCenter[1] + matWorld.adElement[10] * node.aVolumeCenter[2] + matWorld.adElement[14];
                   draw.dRadius    = node.dVolumeRadius * dScale;
                   out.aExternal.push_back (draw);
                }
@@ -1742,7 +1715,7 @@ namespace
       node.transform = Mat4_FromTRS (vT, qR, vS);
    }
 
-   void Rest_FromTrs (const std::vector<DEP::GLTF_NODE>& aNode, std::vector<MAT4>& aRest)
+   void Rest_FromTrs (const std::vector<DEP::GLTF_NODE>& aNode, std::vector<DMATRIX44>& aRest)
    {
       aRest.resize (aNode.size ());
       for (size_t nI = 0; nI < aNode.size (); nI++)
@@ -1755,7 +1728,7 @@ namespace
       }
    }
 
-   void Pose_Reset (const DEP::GLTF_MODEL& model, const std::vector<MAT4>& aRest, std::vector<DEP::GLTF_NODE>& aNode)
+   void Pose_Reset (const DEP::GLTF_MODEL& model, const std::vector<DMATRIX44>& aRest, std::vector<DEP::GLTF_NODE>& aNode)
    {
       if (aNode.size () != model.aNode.size ())
          aNode = model.aNode;
@@ -1973,7 +1946,7 @@ namespace
       return Quat_Normalize (q);
    }
 
-   void Rest_World (const DEP::GLTF_MODEL& model, std::vector<DEP::GLTF_NODE>& aNode, std::vector<MAT4>& aGlobal, std::vector<int>& aParent)
+   void Rest_World (const DEP::GLTF_MODEL& model, std::vector<DEP::GLTF_NODE>& aNode, std::vector<DMATRIX44>& aGlobal, std::vector<int>& aParent)
    {
       aNode = model.aNode;
       for (DEP::GLTF_NODE& node : aNode)
@@ -1991,7 +1964,7 @@ namespace
       return Quat_Normalize (qB);
    }
 
-   VEC3D Retarget_HipsT (VEC3D vLocal, const MAT4& matParentSrc, const MAT4& matParentDstInv, double dScale)
+   VEC3D Retarget_HipsT (VEC3D vLocal, const DMATRIX44& matParentSrc, const DMATRIX44& matParentDstInv, double dScale)
    {
       VEC3D vWorld = Mat4_MulPoint (matParentSrc, vLocal);
       vWorld.dX *= dScale;
@@ -2023,7 +1996,7 @@ namespace
       }
    }
 
-   void Channel_RetargetHipsT (DEP::GLTF_CHANNEL& channel, const MAT4& matParentSrc, const MAT4& matParentDstInv, double dScale)
+   void Channel_RetargetHipsT (DEP::GLTF_CHANNEL& channel, const DMATRIX44& matParentSrc, const DMATRIX44& matParentDstInv, double dScale)
    {
       const int nComp   = 3;
       const int nStride = (channel.eInterp == DEP::GLTF_CHANNEL::kCUBIC) ? nComp * 3 : nComp;
@@ -2045,30 +2018,30 @@ namespace
       }
    }
 
-   void Mesh_PoseWorlds (const GLTF_RENDER_MODEL& render, const std::vector<MAT4>& aGlobal, std::vector<MAT4F>& aMeshWorld)
+   void Mesh_PoseWorlds (const GLTF_RENDER_MODEL& render, const std::vector<DMATRIX44>& aGlobal, std::vector<FMATRIX44>& aMeshWorld)
    {
       aMeshWorld.resize (render.aMesh.size ());
       for (size_t nI = 0; nI < render.aMesh.size (); nI++)
       {
          const MESH_DATA& draw = render.aMesh[nI];
-         MAT4 mWorld;
+         DMATRIX44 mWorld;
          if (draw.nSkin >= 0
           ||  draw.nNode < 0
           ||  draw.nNode >= static_cast<int> (aGlobal.size ()))
          {
             for (int n = 0; n < 16; n++)
-               mWorld.d[n] = draw.mWorld.f[n];
+               mWorld.adElement[n] = draw.mWorld.afElement[n];
          }
          else
-            mWorld = Mat4_Multiply (render.mConvert, aGlobal[static_cast<size_t> (draw.nNode)]);
+            mWorld = render.mConvert * aGlobal[static_cast<size_t> (draw.nNode)];
 
          for (int n = 0; n < 16; n++)
-            aMeshWorld[nI].f[n] = static_cast<float> (mWorld.d[n]);
+            aMeshWorld[nI].afElement[n] = static_cast<float> (mWorld.adElement[n]);
       }
    }
 }
 
-bool SNEEZE::Gltf_Render_Model_Build (DEP::GLTF_MODEL model, const MAT4& matPlacement, GLTF_RENDER_MODEL& out, const DEP::GLTF_EXTERNAL_MAP* pExternal)
+bool SNEEZE::Gltf_Render_Model_Build (DEP::GLTF_MODEL model, const DMATRIX44& matPlacement, GLTF_RENDER_MODEL& out, const DEP::GLTF_EXTERNAL_MAP* pExternal)
 {
    out = GLTF_RENDER_MODEL ();
    out.model = std::move (model);
@@ -2118,26 +2091,26 @@ bool SNEEZE::Gltf_Render_Model_Build (DEP::GLTF_MODEL model, const MAT4& matPlac
    // imported model here at the import edge (Rx +90 deg: glTF (x,y,z) -> (x,-z,y)) so
    // a model's own +Y-up becomes world +Z-up. The fabric author's node rotation then
    // aims the (artist-arbitrary) facing from that aligned starting point.
-   MAT4 matConvert =
+   DMATRIX44 matConvert =
    { {
       1.0,  0.0, 0.0, 0.0,
       0.0,  0.0, 1.0, 0.0,
       0.0, -1.0, 0.0, 0.0,
       0.0,  0.0, 0.0, 1.0,
    } };
-   MAT4 matRoot = Mat4_Multiply (matPlacement, matConvert);
+   DMATRIX44 matRoot = matPlacement * matConvert;
    out.mConvert = matRoot;
 
    Constraint_Apply (out.model);
    Rest_FromTrs (out.model.aNode, out.aRest);
 
-   std::vector<MAT4> aGlobal;
+   std::vector<DMATRIX44> aGlobal;
    Node_Globals (out.model.aNode, aGlobal);
 
    out.aBonePalette.resize (out.model.aSkin.size ());
    for (size_t nSkin = 0; nSkin < out.model.aSkin.size (); nSkin++)
    {
-      std::vector<MAT4> aPalette;
+      std::vector<DMATRIX44> aPalette;
       Skin_Palette (out.model.aSkin[nSkin], aGlobal, aPalette);
       Palette_Pack (aPalette, out.aBonePalette[nSkin]);
    }
@@ -2174,7 +2147,7 @@ bool SNEEZE::Gltf_Render_Model_Pose (const GLTF_RENDER_MODEL& render, const DEP:
    return Gltf_Render_Model_Pose (render, anim, dTime, aNode, aPalette);
 }
 
-bool SNEEZE::Gltf_Render_Model_Pose (const GLTF_RENDER_MODEL& render, const DEP::GLTF_ANIMATION& anim, double dTime, std::vector<DEP::GLTF_NODE>& aNode, std::vector<std::vector<float>>& aPalette, std::vector<MAT4F>* pMeshWorld)
+bool SNEEZE::Gltf_Render_Model_Pose (const GLTF_RENDER_MODEL& render, const DEP::GLTF_ANIMATION& anim, double dTime, std::vector<DEP::GLTF_NODE>& aNode, std::vector<std::vector<float>>& aPalette, std::vector<FMATRIX44>* pMeshWorld)
 {
    bool bResult = false;
 
@@ -2183,8 +2156,8 @@ bool SNEEZE::Gltf_Render_Model_Pose (const GLTF_RENDER_MODEL& render, const DEP:
    {
       Pose_Reset (model, render.aRest, aNode);
 
-      const std::vector<MAT4>* pRest = &render.aRest;
-      std::vector<MAT4> aRestLocal;
+      const std::vector<DMATRIX44>* pRest = &render.aRest;
+      std::vector<DMATRIX44> aRestLocal;
       if (pRest->size () != aNode.size ())
       {
          Rest_FromTrs (aNode, aRestLocal);
@@ -2194,7 +2167,7 @@ bool SNEEZE::Gltf_Render_Model_Pose (const GLTF_RENDER_MODEL& render, const DEP:
       Animation_Apply (anim, dTime, aNode);
       Constraint_ApplyNodes (aNode, model.aConstraint, *pRest);
 
-      std::vector<MAT4> aGlobal;
+      std::vector<DMATRIX44> aGlobal;
       Node_Globals (aNode, aGlobal);
 
       if (!model.aSkin.empty ())
@@ -2202,7 +2175,7 @@ bool SNEEZE::Gltf_Render_Model_Pose (const GLTF_RENDER_MODEL& render, const DEP:
          aPalette.resize (model.aSkin.size ());
          for (size_t nSkin = 0; nSkin < model.aSkin.size (); nSkin++)
          {
-            std::vector<MAT4> aPacked;
+            std::vector<DMATRIX44> aPacked;
             Skin_Palette (model.aSkin[nSkin], aGlobal, aPacked);
             Palette_Pack (aPacked, aPalette[nSkin]);
          }
@@ -2228,10 +2201,10 @@ bool SNEEZE::Gltf_Vrma_Retarget (const DEP::GLTF_MODEL& modelSrc, const DEP::GLT
       const DEP::GLTF_ANIMATION& animSrc = modelSrc.aAnimation[0];
       std::vector<DEP::GLTF_NODE> aNodeSrc;
       std::vector<DEP::GLTF_NODE> aNodeDst;
-      std::vector<MAT4> aGlobalSrc;
-      std::vector<MAT4> aGlobalDst;
-      std::vector<int>  aParentSrc;
-      std::vector<int>  aParentDst;
+      std::vector<DMATRIX44> aGlobalSrc;
+      std::vector<DMATRIX44> aGlobalDst;
+      std::vector<int>       aParentSrc;
+      std::vector<int>       aParentDst;
       Rest_World (modelSrc, aNodeSrc, aGlobalSrc, aParentSrc);
       Rest_World (modelDst, aNodeDst, aGlobalDst, aParentDst);
 
@@ -2241,14 +2214,14 @@ bool SNEEZE::Gltf_Vrma_Retarget (const DEP::GLTF_MODEL& modelSrc, const DEP::GLT
       if (nHipsSrc >= 0  &&  nHipsSrc < static_cast<int> (aGlobalSrc.size ())
        &&  nHipsDst >= 0  &&  nHipsDst < static_cast<int> (aGlobalDst.size ()))
       {
-         const double dYsrc = aGlobalSrc[static_cast<size_t> (nHipsSrc)].d[13];
-         const double dYdst = aGlobalDst[static_cast<size_t> (nHipsDst)].d[13];
+         const double dYsrc = aGlobalSrc[static_cast<size_t> (nHipsSrc)].adElement[13];
+         const double dYdst = aGlobalDst[static_cast<size_t> (nHipsDst)].adElement[13];
          if (std::fabs (dYsrc) > 1.0e-3)
             dScale = dYdst / dYsrc;
       }
 
-      MAT4 matHipsParentSrc    = Mat4_Identity ();
-      MAT4 matHipsParentDstInv = Mat4_Identity ();
+      DMATRIX44 matHipsParentSrc    = DMATRIX44::Identity ();
+      DMATRIX44 matHipsParentDstInv = DMATRIX44::Identity ();
       if (nHipsSrc >= 0  &&  nHipsSrc < static_cast<int> (aParentSrc.size ()))
       {
          const int nParent = aParentSrc[static_cast<size_t> (nHipsSrc)];

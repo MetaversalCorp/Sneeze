@@ -15,6 +15,8 @@
 #include "Viewport.h"
 #include <cmath>
 
+using namespace ECLIPS3;
+
 void GenerateUVSphere (UV_SPHERE& sphere, float dRadius,
                        int nStacks, int nSlices,
                        float dCenterX, float dCenterY, float dCenterZ)

@@ -28,6 +28,7 @@
 #include <vector>
 
 using namespace SNEEZE;
+using namespace ECLIPS3;
 
 static bool Magic_Is (const std::vector<uint8_t>& aData, char c0, char c1, char c2, char c3)
 {
@@ -47,12 +48,6 @@ static bool Json_Start (const std::vector<uint8_t>& aData, size_t& nStart)
       nStart++;
 
    return nStart < aData.size ()  &&  aData[nStart] == '{';
-}
-
-static MAT4 Mat4_Identity ()
-{
-   MAT4 m = { { 1.0, 0.0, 0.0, 0.0,  0.0, 1.0, 0.0, 0.0,  0.0, 0.0, 1.0, 0.0,  0.0, 0.0, 0.0, 1.0, } };
-   return m;
 }
 
 // The parsed source plus the render streams come to about twice the file;
@@ -93,7 +88,7 @@ static int Scene_Index (const std::string& sUrl)
 // been read. With no pExternal, such a glTF builds nothing and reports what it
 // needs in paNeed; the caller reads those files and builds again.
 
-static RESOURCE* Build_Gltf (SNEEZE::ENGINE* pEngine, const uint8_t* pData, size_t nLen, const MAT4& mPlacement, const std::string& sUrl, const DEP::GLTF_EXTERNAL_MAP* pExternal, std::vector<DEP::GLTF_EXTERNAL>* paNeed)
+static RESOURCE* Build_Gltf (SNEEZE::ENGINE* pEngine, const uint8_t* pData, size_t nLen, const DMATRIX44& mPlacement, const std::string& sUrl, const DEP::GLTF_EXTERNAL_MAP* pExternal, std::vector<DEP::GLTF_EXTERNAL>* paNeed)
 {
    RESOURCE*   pResource = nullptr;
    std::string sError;
@@ -1163,7 +1158,7 @@ private:
       {
          const uint8_t* pGlb = nullptr;
          size_t         nGlb = 0;
-         MAT4           mPlacement;
+         DMATRIX44      mPlacement;
 
          if (Tileset_B3dm (aData.data (), aData.size (), pGlb, nGlb, mPlacement)  &&  pGlb != nullptr  &&  nGlb > 0)
             pResource = Build_Gltf (m_pEngine, pGlb, nGlb, mPlacement, sUrl, nullptr, nullptr);
@@ -1211,7 +1206,7 @@ private:
          delete pTileset;
 
          if (eParse == kTILESET_PARSE_NOT)
-            pResource = Build_Gltf (m_pEngine, aData.data (), aData.size (), Mat4_Identity (), sUrl, pExternal, paNeed);
+            pResource = Build_Gltf (m_pEngine, aData.data (), aData.size (), DMATRIX44::Identity (), sUrl, pExternal, paNeed);
          else if (eParse == kTILESET_PARSE_ERROR)
             m_pEngine->Log (IENGINE::kLOGLEVEL_Error, "TILESET", "tileset parse failed (" + std::to_string (aData.size ()) + " bytes): " + sError + " " + sUrl);
       }
@@ -1236,7 +1231,7 @@ private:
          else if (eGlb == kTILESET_PARSE_ERROR)
             m_pEngine->Log (IENGINE::kLOGLEVEL_Error, "TILESET", "tileset parse failed (" + std::to_string (aData.size ()) + " bytes): " + sError + " " + sUrl);
          else
-            pResource = Build_Gltf (m_pEngine, aData.data (), aData.size (), Mat4_Identity (), sUrl, pExternal, paNeed);
+            pResource = Build_Gltf (m_pEngine, aData.data (), aData.size (), DMATRIX44::Identity (), sUrl, pExternal, paNeed);
 
          delete pTileset;
       }

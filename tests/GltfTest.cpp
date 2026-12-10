@@ -38,6 +38,8 @@
 #include <utility>
 #include <vector>
 
+using namespace ECLIPS3;
+
 #ifndef SNEEZE_TEST_DATA_DIR
 #define SNEEZE_TEST_DATA_DIR "tests/data"
 #endif
@@ -250,7 +252,7 @@ static void TestBuildRenderModel ()
 
    size_t nTextures = model.aTexture.size ();
 
-   MAT4 matIdentity =
+   DMATRIX44 matIdentity =
    { {
       1.0, 0.0, 0.0, 0.0,
       0.0, 1.0, 0.0, 0.0,
@@ -274,7 +276,7 @@ static void TestBuildRenderModel ()
       if (!mesh.pfPosition  ||  mesh.uCount_Vertex == 0)
          bPositionsPresent = false;
       for (int n = 0; n < 16; n++)
-         if (!std::isfinite (mesh.mWorld.f[n]))
+         if (!std::isfinite (mesh.mWorld.afElement[n]))
             bTransformsFinite = false;
       if (mesh.puIndex  &&  mesh.uCount_Index % 3 != 0)
          bIndicesAligned = false;
@@ -377,21 +379,6 @@ static void TestDracoGlb ()
    Check (nIndex / 3 >= 900000, "Decoded triangle count is about 1M");
 }
 
-// ---------------------------------------------------------------------------
-// Test 6: Same-material primitives on one mesh concatenate into one draw
-// ---------------------------------------------------------------------------
-static MAT4 Mat4_Identity ()
-{
-   MAT4 mat =
-   { {
-      1.0, 0.0, 0.0, 0.0,
-      0.0, 1.0, 0.0, 0.0,
-      0.0, 0.0, 1.0, 0.0,
-      0.0, 0.0, 0.0, 1.0,
-   } };
-   return mat;
-}
-
 static SNEEZE::DEP::GLTF_PRIMITIVE Prim_Triangle (int nMaterial, float fX)
 {
    SNEEZE::DEP::GLTF_PRIMITIVE prim;
@@ -413,7 +400,7 @@ static void TestMergeSameMaterial ()
 {
    std::printf ("\n[Test 6] Merge same-material primitives within a mesh\n");
 
-   MAT4 matIdentity = Mat4_Identity ();
+   DMATRIX44 matIdentity = DMATRIX44::Identity ();
 
    {
       SNEEZE::DEP::GLTF_MODEL model;
@@ -516,15 +503,15 @@ static void TestMergeSkinnedMeshes ()
    model.aMaterial.push_back (SNEEZE::DEP::GLTF_MATERIAL ());
 
    SNEEZE::DEP::GLTF_NODE nodeA;
-   nodeA.transform = Mat4_Identity ();
+   nodeA.transform = DMATRIX44::Identity ();
    nodeA.nMesh     = 0;
    nodeA.nSkin     = 0;
    SNEEZE::DEP::GLTF_NODE nodeB;
-   nodeB.transform = Mat4_Identity ();
+   nodeB.transform = DMATRIX44::Identity ();
    nodeB.nMesh     = 1;
    nodeB.nSkin     = 0;
    SNEEZE::DEP::GLTF_NODE nodeJoint;
-   nodeJoint.transform = Mat4_Identity ();
+   nodeJoint.transform = DMATRIX44::Identity ();
 
    model.aNode.push_back (nodeA);
    model.aNode.push_back (nodeB);
@@ -535,11 +522,11 @@ static void TestMergeSkinnedMeshes ()
 
    SNEEZE::DEP::GLTF_SKIN skin;
    skin.aJoint.push_back (2);
-   skin.aInverseBind.push_back (Mat4_Identity ());
+   skin.aInverseBind.push_back (DMATRIX44::Identity ());
    model.aSkin.push_back (std::move (skin));
 
    SNEEZE::GLTF_RENDER_MODEL render;
-   bool bBuilt = SNEEZE::Gltf_Render_Model_Build (std::move (model), Mat4_Identity (), render);
+   bool bBuilt = SNEEZE::Gltf_Render_Model_Build (std::move (model), DMATRIX44::Identity (), render);
    Check (bBuilt, "Skinned pair built");
    Check (render.aMesh.size () == 1, "Skinned same-material meshes become one draw");
    if (render.aMesh.size () == 1)
@@ -552,12 +539,12 @@ static void TestMergeSkinnedMeshes ()
    }
 }
 
-static MAT4 Mat4_Translate (double dX, double dY, double dZ)
+static DMATRIX44 Mat4_Translate (double dX, double dY, double dZ)
 {
-   MAT4 mat = Mat4_Identity ();
-   mat.d[12] = dX;
-   mat.d[13] = dY;
-   mat.d[14] = dZ;
+   DMATRIX44 mat = DMATRIX44::Identity ();
+   mat.adElement[12] = dX;
+   mat.adElement[13] = dY;
+   mat.adElement[14] = dZ;
    return mat;
 }
 
@@ -588,11 +575,11 @@ static void TestSkinBindPose ()
 
    SNEEZE::DEP::GLTF_SKIN skin;
    skin.aJoint.push_back (1);
-   skin.aInverseBind.push_back (Mat4_Identity ());
+   skin.aInverseBind.push_back (DMATRIX44::Identity ());
    model.aSkin.push_back (std::move (skin));
 
    SNEEZE::GLTF_RENDER_MODEL render;
-   bool bBuilt = SNEEZE::Gltf_Render_Model_Build (std::move (model), Mat4_Identity (), render);
+   bool bBuilt = SNEEZE::Gltf_Render_Model_Build (std::move (model), DMATRIX44::Identity (), render);
    Check (bBuilt, "Skinned triangle built");
    Check (render.aMesh.size () == 1, "Skinned model emits one draw");
    Check (render.aBonePalette.size () == 1  &&  render.aBonePalette[0].size () == 16, "One bind-pose bone matrix was packed");
@@ -616,7 +603,7 @@ static void TestSkinBindPose ()
          Check (std::fabs (pfP[6] - 1.0f) < 1.0e-5f
              && std::fabs (pfP[7] - 1.0f) < 1.0e-5f, "Vertex 2 stays at rest in glTF space");
       }
-      Check (std::fabs (Mesh_Data.mWorld.f[12]) < 1.0e-5f, "Mesh-node translation is not baked into mWorld");
+      Check (std::fabs (Mesh_Data.mWorld.afElement[12]) < 1.0e-5f, "Mesh-node translation is not baked into mWorld");
    }
 }
 
@@ -709,7 +696,7 @@ static void TestVrm10Required ()
    }
 
    SNEEZE::GLTF_RENDER_MODEL render;
-   bool bBuilt = SNEEZE::Gltf_Render_Model_Build (std::move (model), Mat4_Identity (), render);
+   bool bBuilt = SNEEZE::Gltf_Render_Model_Build (std::move (model), DMATRIX44::Identity (), render);
    Check (bBuilt  &&  render.aMesh.size () == 1, "VRM render model built");
    if (render.aMesh.size () == 1)
       Check (!render.aMesh[0].bUnlit, "MToon draws as lit physicallyBased");
@@ -763,22 +750,22 @@ static void TestVrmNodeConstraint ()
    }
 
    SNEEZE::GLTF_RENDER_MODEL render;
-   bool bBuilt = SNEEZE::Gltf_Render_Model_Build (std::move (model), Mat4_Identity (), render);
+   bool bBuilt = SNEEZE::Gltf_Render_Model_Build (std::move (model), DMATRIX44::Identity (), render);
    Check (bBuilt, "Constraint model built");
    Check (render.model.aNode.size () == 3, "Three nodes survive the build");
    if (render.model.aNode.size () >= 3)
    {
-      const MAT4& matAim = render.model.aNode[1].transform;
-      Check (std::fabs (matAim.d[13] - 1.0) < 1.0e-5, "Aim dest keeps its translation");
-      Check (std::fabs (matAim.d[4])        < 1.0e-4
-          && std::fabs (matAim.d[5]  + 1.0) < 1.0e-4
-          && std::fabs (matAim.d[6])        < 1.0e-4, "Aim +Y points at the source");
+      const DMATRIX44& matAim = render.model.aNode[1].transform;
+      Check (std::fabs (matAim.adElement[13] - 1.0) < 1.0e-5, "Aim dest keeps its translation");
+      Check (std::fabs (matAim.adElement[4])        < 1.0e-4
+          && std::fabs (matAim.adElement[5]  + 1.0) < 1.0e-4
+          && std::fabs (matAim.adElement[6])        < 1.0e-4, "Aim +Y points at the source");
 
-      const MAT4& matRot = render.model.aNode[2].transform;
-      Check (std::fabs (matRot.d[12] - 1.0) < 1.0e-5, "Rotation dest keeps its translation");
-      Check (std::fabs (matRot.d[0]  - 1.0) < 1.0e-4
-          && std::fabs (matRot.d[5]  - 1.0) < 1.0e-4
-          && std::fabs (matRot.d[10] - 1.0) < 1.0e-4, "Rotation constraint is a no-op at bind");
+      const DMATRIX44& matRot = render.model.aNode[2].transform;
+      Check (std::fabs (matRot.adElement[12] - 1.0) < 1.0e-5, "Rotation dest keeps its translation");
+      Check (std::fabs (matRot.adElement[0]  - 1.0) < 1.0e-4
+          && std::fabs (matRot.adElement[5]  - 1.0) < 1.0e-4
+          && std::fabs (matRot.adElement[10] - 1.0) < 1.0e-4, "Rotation constraint is a no-op at bind");
    }
 }
 
@@ -884,7 +871,7 @@ static void TestOpaqueTextureAlphaPromotes ()
    Check (!model.aTexture.empty ()  &&  !model.aTexture[0].aEncoded.empty (), "PNG bytes were mapped");
 
    SNEEZE::GLTF_RENDER_MODEL render;
-   bool bBuilt = SNEEZE::Gltf_Render_Model_Build (std::move (model), Mat4_Identity (), render);
+   bool bBuilt = SNEEZE::Gltf_Render_Model_Build (std::move (model), DMATRIX44::Identity (), render);
    Check (bBuilt  &&  !render.aMesh.empty (), "Cutout render model built");
    if (!render.model.aMaterial.empty ())
       Check (render.model.aMaterial[0].eAlpha == SNEEZE::DEP::GLTF_MATERIAL::kMASK, "Decoded cutout alpha promotes OPAQUE to MASK");
@@ -949,7 +936,7 @@ static void TestEmissiveTexture ()
        &&  std::fabs (model.aMaterial[0].emissive[2] - 1.0f) < 1.0e-5f, "Loader maps emissiveTexture and white factor");
 
    SNEEZE::GLTF_RENDER_MODEL render;
-   bool bBuilt = SNEEZE::Gltf_Render_Model_Build (std::move (model), Mat4_Identity (), render);
+   bool bBuilt = SNEEZE::Gltf_Render_Model_Build (std::move (model), DMATRIX44::Identity (), render);
    Check (bBuilt  &&  !render.aMesh.empty (), "Emissive render model built");
    if (!render.aMesh.empty ())
    {
@@ -982,13 +969,13 @@ static void TestEmissiveTexture ()
       missing.aMesh.push_back (std::move (mesh));
 
       SNEEZE::DEP::GLTF_NODE node;
-      node.transform = Mat4_Identity ();
+      node.transform = DMATRIX44::Identity ();
       node.nMesh     = 0;
       missing.aNode.push_back (node);
       missing.aRoot.push_back (0);
 
       SNEEZE::GLTF_RENDER_MODEL out;
-      SNEEZE::Gltf_Render_Model_Build (std::move (missing), Mat4_Identity (), out);
+      SNEEZE::Gltf_Render_Model_Build (std::move (missing), DMATRIX44::Identity (), out);
       Check (!out.aMesh.empty ()
           &&  out.aMesh[0].pbEmissivePixels == nullptr
           &&  out.aMesh[0].rgbEmissive.fR == 0.0f
@@ -1009,13 +996,13 @@ static void TestEmissiveTexture ()
       factor.aMesh.push_back (std::move (mesh));
 
       SNEEZE::DEP::GLTF_NODE node;
-      node.transform = Mat4_Identity ();
+      node.transform = DMATRIX44::Identity ();
       node.nMesh     = 0;
       factor.aNode.push_back (node);
       factor.aRoot.push_back (0);
 
       SNEEZE::GLTF_RENDER_MODEL out;
-      SNEEZE::Gltf_Render_Model_Build (std::move (factor), Mat4_Identity (), out);
+      SNEEZE::Gltf_Render_Model_Build (std::move (factor), DMATRIX44::Identity (), out);
       Check (!out.aMesh.empty ()
           &&  out.aMesh[0].pbEmissivePixels == nullptr
           &&  std::fabs (out.aMesh[0].rgbEmissive.fR - 1.0f) < 1.0e-5f
@@ -1091,7 +1078,7 @@ static void TestTextureWrap ()
    }
 
    SNEEZE::GLTF_RENDER_MODEL render;
-   bool bBuilt = SNEEZE::Gltf_Render_Model_Build (std::move (model), Mat4_Identity (), render);
+   bool bBuilt = SNEEZE::Gltf_Render_Model_Build (std::move (model), DMATRIX44::Identity (), render);
    Check (bBuilt  &&  render.aMesh.size () == 2, "Two draws were emitted");
    if (render.aMesh.size () == 2)
    {
@@ -1166,7 +1153,7 @@ static void TestPbrMaps ()
        &&  std::fabs (model.aMaterial[0].dOcclusionStrength - 0.5f) < 1.0e-5f, "ORM/normal/AO slots keep metallicFactor");
 
    SNEEZE::GLTF_RENDER_MODEL render;
-   bool bBuilt = SNEEZE::Gltf_Render_Model_Build (std::move (model), Mat4_Identity (), render);
+   bool bBuilt = SNEEZE::Gltf_Render_Model_Build (std::move (model), DMATRIX44::Identity (), render);
    Check (bBuilt  &&  !render.aMesh.empty (), "PBR-map render model built");
    if (!render.aMesh.empty ())
    {
@@ -1239,7 +1226,7 @@ static void TestTexCoord1 ()
    Check (!model.aMaterial.empty ()  &&  model.aMaterial[0].uvBaseColor.nTexCoord == 1, "baseColor texCoord is 1");
 
    SNEEZE::GLTF_RENDER_MODEL render;
-   bool bBuilt = SNEEZE::Gltf_Render_Model_Build (std::move (model), Mat4_Identity (), render);
+   bool bBuilt = SNEEZE::Gltf_Render_Model_Build (std::move (model), DMATRIX44::Identity (), render);
    Check (bBuilt  &&  !render.aMesh.empty (), "TEXCOORD_1 render model built");
    if (!render.aMesh.empty ())
    {
@@ -1307,7 +1294,7 @@ static void TestTextureTransform ()
        &&  std::fabs (model.aMaterial[0].uvBaseColor.dScale[1] - 0.5f) < 1.0e-5f, "KHR offset/scale reach the CPU model");
 
    SNEEZE::GLTF_RENDER_MODEL render;
-   bool bBuilt = SNEEZE::Gltf_Render_Model_Build (std::move (model), Mat4_Identity (), render);
+   bool bBuilt = SNEEZE::Gltf_Render_Model_Build (std::move (model), DMATRIX44::Identity (), render);
    Check (bBuilt  &&  !render.aMesh.empty (), "Transform render model built");
    if (!render.aMesh.empty ())
    {
@@ -1360,7 +1347,7 @@ static void TestDoubleSided ()
    }
 
    SNEEZE::GLTF_RENDER_MODEL render;
-   bool bBuilt = SNEEZE::Gltf_Render_Model_Build (std::move (model), Mat4_Identity (), render);
+   bool bBuilt = SNEEZE::Gltf_Render_Model_Build (std::move (model), DMATRIX44::Identity (), render);
    Check (bBuilt  &&  render.aMesh.size () == 2, "Two draws were emitted");
    if (render.aMesh.size () == 2)
    {
@@ -1417,7 +1404,7 @@ static void TestBlendTextureAlphaPromotes ()
    Check (!model.aMaterial.empty ()  &&  model.aMaterial[0].eAlpha == SNEEZE::DEP::GLTF_MATERIAL::kBLEND, "Loader keeps authored BLEND");
 
    SNEEZE::GLTF_RENDER_MODEL render;
-   bool bBuilt = SNEEZE::Gltf_Render_Model_Build (std::move (model), Mat4_Identity (), render);
+   bool bBuilt = SNEEZE::Gltf_Render_Model_Build (std::move (model), DMATRIX44::Identity (), render);
    Check (bBuilt  &&  !render.aMesh.empty (), "Cutout render model built");
    if (!render.model.aMaterial.empty ())
       Check (render.model.aMaterial[0].eAlpha == SNEEZE::DEP::GLTF_MATERIAL::kMASK, "Decoded cutout alpha promotes BLEND to MASK");
@@ -1485,7 +1472,7 @@ static void TestBlendFullyTransparentSkipped ()
        &&  modelOverlay.aMaterial[1].eAlpha == SNEEZE::DEP::GLTF_MATERIAL::kBLEND, "Loader keeps the BLEND overlay");
 
    SNEEZE::GLTF_RENDER_MODEL renderOverlay;
-   bool bBuilt = SNEEZE::Gltf_Render_Model_Build (std::move (modelOverlay), Mat4_Identity (), renderOverlay);
+   bool bBuilt = SNEEZE::Gltf_Render_Model_Build (std::move (modelOverlay), DMATRIX44::Identity (), renderOverlay);
    Check (bBuilt  &&  renderOverlay.aMesh.size () == 1, "Fully transparent overlay is not emitted");
    if (renderOverlay.aMesh.size () == 1)
    {
@@ -1515,7 +1502,7 @@ static void TestBlendFullyTransparentSkipped ()
    bool bFactor = SNEEZE::DEP::GLTF::Load (aFactor.data (), aFactor.size (), modelFactor, sError);
    Check (bFactor, "Factor-alpha-0 GLB parsed");
    SNEEZE::GLTF_RENDER_MODEL renderFactor;
-   bool bBuiltFactor = SNEEZE::Gltf_Render_Model_Build (std::move (modelFactor), Mat4_Identity (), renderFactor);
+   bool bBuiltFactor = SNEEZE::Gltf_Render_Model_Build (std::move (modelFactor), DMATRIX44::Identity (), renderFactor);
    Check (!bBuiltFactor  &&  renderFactor.aMesh.empty (), "BLEND with factor alpha 0 emits no draws");
 
    const char* szGlass =
@@ -1538,7 +1525,7 @@ static void TestBlendFullyTransparentSkipped ()
    bool bGlass = SNEEZE::DEP::GLTF::Load (aGlass.data (), aGlass.size (), modelGlass, sError);
    Check (bGlass, "Glass GLB parsed");
    SNEEZE::GLTF_RENDER_MODEL renderGlass;
-   bool bBuiltGlass = SNEEZE::Gltf_Render_Model_Build (std::move (modelGlass), Mat4_Identity (), renderGlass);
+   bool bBuiltGlass = SNEEZE::Gltf_Render_Model_Build (std::move (modelGlass), DMATRIX44::Identity (), renderGlass);
    Check (bBuiltGlass  &&  renderGlass.aMesh.size () == 1
        &&  renderGlass.aMesh[0].eAlpha == SNEEZE::DEP::GLTF_MATERIAL::kBLEND, "Soft-alpha BLEND glass is still emitted");
 }
@@ -1648,7 +1635,7 @@ static void TestAnimationPose ()
 
    SNEEZE::DEP::GLTF_SKIN skin;
    skin.aJoint.push_back (1);
-   skin.aInverseBind.push_back (Mat4_Identity ());
+   skin.aInverseBind.push_back (DMATRIX44::Identity ());
    model.aSkin.push_back (std::move (skin));
 
    SNEEZE::DEP::GLTF_CHANNEL channel;
@@ -1664,7 +1651,7 @@ static void TestAnimationPose ()
    model.aAnimation.push_back (std::move (anim));
 
    SNEEZE::GLTF_RENDER_MODEL render;
-   bool bBuilt = SNEEZE::Gltf_Render_Model_Build (std::move (model), Mat4_Identity (), render);
+   bool bBuilt = SNEEZE::Gltf_Render_Model_Build (std::move (model), DMATRIX44::Identity (), render);
    Check (bBuilt, "Skinned triangle with a clip built");
    Check (render.aBonePalette.size () == 1  &&  render.aBonePalette[0].size () == 16, "Bind palette was packed");
    if (!render.aBonePalette.empty ()  &&  render.aBonePalette[0].size () >= 14)
@@ -1875,7 +1862,7 @@ static void TestTransmissionSkip ()
    }
 
    SNEEZE::GLTF_RENDER_MODEL renderClear;
-   bool bBuilt = SNEEZE::Gltf_Render_Model_Build (std::move (modelClear), Mat4_Identity (), renderClear);
+   bool bBuilt = SNEEZE::Gltf_Render_Model_Build (std::move (modelClear), DMATRIX44::Identity (), renderClear);
    Check (bBuilt  &&  renderClear.aMesh.size () == 1, "Clear transmission primitive is not emitted");
    if (renderClear.aMesh.size () == 1)
    {
@@ -1909,7 +1896,7 @@ static void TestTransmissionSkip ()
       Check (std::fabs (modelPartial.aMaterial[0].dTransmission - 0.25f) < 1.0e-5f, "Loader keeps transmissionFactor 0.25");
 
    SNEEZE::GLTF_RENDER_MODEL renderPartial;
-   bool bBuiltPartial = SNEEZE::Gltf_Render_Model_Build (std::move (modelPartial), Mat4_Identity (), renderPartial);
+   bool bBuiltPartial = SNEEZE::Gltf_Render_Model_Build (std::move (modelPartial), DMATRIX44::Identity (), renderPartial);
    Check (bBuiltPartial  &&  renderPartial.aMesh.size () == 1
        &&  renderPartial.aMesh[0].eAlpha == SNEEZE::DEP::GLTF_MATERIAL::kBLEND
        &&  std::fabs (renderPartial.aMesh[0].rgbaBaseColor.fA - 0.75f) < 1.0e-5f, "Partial transmission emits as BLEND with scaled alpha");
@@ -1943,23 +1930,23 @@ static void TestRigidAnimationPose ()
    model.aAnimation.push_back (std::move (anim));
 
    SNEEZE::GLTF_RENDER_MODEL render;
-   bool bBuilt = SNEEZE::Gltf_Render_Model_Build (std::move (model), Mat4_Identity (), render);
+   bool bBuilt = SNEEZE::Gltf_Render_Model_Build (std::move (model), DMATRIX44::Identity (), render);
    Check (bBuilt  &&  render.aMesh.size () == 1, "Rigid triangle with a clip built");
    if (!render.aMesh.empty ())
       Check (render.aMesh[0].nSkin < 0  &&  render.aMesh[0].nNode == 0, "Draw records its glTF node and is rigid");
 
    std::vector<std::vector<float>> aPalette;
    std::vector<SNEEZE::DEP::GLTF_NODE> aPose;
-   std::vector<MAT4F> aMeshWorld;
+   std::vector<FMATRIX44> aMeshWorld;
    bool bT0 = false;
    if (!render.model.aAnimation.empty ())
       bT0 = SNEEZE::Gltf_Render_Model_Pose (render, render.model.aAnimation[0], 0.0, aPose, aPalette, &aMeshWorld);
    Check (bT0  &&  aMeshWorld.size () == 1, "Pose at t=0 packed one rigid world");
    if (!aMeshWorld.empty ())
    {
-      Check (std::fabs (aMeshWorld[0].f[12]) < 1.0e-5f
-          &&  std::fabs (aMeshWorld[0].f[13]) < 1.0e-5f
-          &&  std::fabs (aMeshWorld[0].f[14]) < 1.0e-5f, "t=0 keeps the rest translation");
+      Check (std::fabs (aMeshWorld[0].afElement[12]) < 1.0e-5f
+          &&  std::fabs (aMeshWorld[0].afElement[13]) < 1.0e-5f
+          &&  std::fabs (aMeshWorld[0].afElement[14]) < 1.0e-5f, "t=0 keeps the rest translation");
    }
 
    bool bT1 = false;
@@ -1968,13 +1955,13 @@ static void TestRigidAnimationPose ()
    Check (bT1  &&  aMeshWorld.size () == 1, "Pose at t=1 packed a rigid world");
    if (!aMeshWorld.empty ())
    {
-      Check (std::fabs (aMeshWorld[0].f[12]) < 1.0e-5f
-          &&  std::fabs (aMeshWorld[0].f[13]) < 1.0e-5f
-          &&  std::fabs (aMeshWorld[0].f[14] - 2.0f) < 1.0e-5f, "t=1 maps glTF +Y translation to world +Z");
+      Check (std::fabs (aMeshWorld[0].afElement[12]) < 1.0e-5f
+          &&  std::fabs (aMeshWorld[0].afElement[13]) < 1.0e-5f
+          &&  std::fabs (aMeshWorld[0].afElement[14] - 2.0f) < 1.0e-5f, "t=1 maps glTF +Y translation to world +Z");
    }
 
    if (!render.aMesh.empty ())
-      Check (std::fabs (render.aMesh[0].mWorld.f[14]) < 1.0e-5f, "Shared rest mWorld was not mutated");
+      Check (std::fabs (render.aMesh[0].mWorld.afElement[14]) < 1.0e-5f, "Shared rest mWorld was not mutated");
 }
 
 // ---------------------------------------------------------------------------
@@ -2133,8 +2120,8 @@ static void TestLinePrimitives ()
    }
 
    SNEEZE::GLTF_RENDER_MODEL render;
-   MAT4 matIdentity = Mat4_Identity ();
-   bool bBuilt = SNEEZE::Gltf_Render_Model_Build (std::move (model), matIdentity, render);
+   DMATRIX44 matIdentity = DMATRIX44::Identity ();
+   bool      bBuilt = SNEEZE::Gltf_Render_Model_Build (std::move (model), matIdentity, render);
    Check (bBuilt  &&  render.aMesh.size () == 3, "Build emits one draw per line primitive");
    if (bBuilt  &&  render.aMesh.size () == 3)
    {
@@ -2340,8 +2327,8 @@ static void TestSceneCameraMorph ()
    Check (bOk  &&  model.aNode.size () == 1  &&  model.aNode[0].aWeight.size () == 1  &&  model.aNode[0].aWeight[0] == 1.0f, "A node's morph weights are kept");
 
    SNEEZE::GLTF_RENDER_MODEL render;
-   MAT4 matIdentity = Mat4_Identity ();
-   bool bBuilt = bOk  &&  SNEEZE::Gltf_Render_Model_Build (std::move (model), matIdentity, render);
+   DMATRIX44 matIdentity = DMATRIX44::Identity ();
+   bool      bBuilt = bOk  &&  SNEEZE::Gltf_Render_Model_Build (std::move (model), matIdentity, render);
    Check (bBuilt  &&  render.aMesh.size () == 1  &&  render.aMesh[0].uCount_Vertex == 3, "The morphed node builds one draw");
    if (bBuilt  &&  render.aMesh.size () == 1  &&  render.aMesh[0].pfPosition  &&  render.aMesh[0].pfTexCoord  &&  render.aMesh[0].pfColor)
    {
@@ -2463,7 +2450,7 @@ static void TestGltf21NodeVisibility ()
    Check (bOk  &&  model.aNode.size () == 3  &&  model.aNode[0].bVisible  &&  !model.aNode[1].bVisible  &&  model.aNode[2].bVisible, "Only the node marked hidden is hidden");
 
    SNEEZE::GLTF_RENDER_MODEL render;
-   MAT4                      matIdentity = Mat4_Identity ();
+   DMATRIX44                 matIdentity = DMATRIX44::Identity ();
    bool                      bBuilt      = bOk  &&  SNEEZE::Gltf_Render_Model_Build (std::move (model), matIdentity, render);
 
    Check (bBuilt  &&  !render.aMesh.empty ()  &&  render.aMesh[0].uCount_Vertex == 3, "The hidden node and its child draw nothing");
@@ -2741,14 +2728,14 @@ static void TestGltf21External ()
    Check (bOk && model.aExternalAsset.size () == 1 && model.aNode.size () == 2 && model.aNode[0].nExternalAsset == 0 && model.aNode[1].nExternalAsset == 0, "Both nodes name the one external asset");
 
    SNEEZE::GLTF_RENDER_MODEL render;
-   MAT4                      matIdentity = Mat4_Identity ();
+   DMATRIX44                 matIdentity = DMATRIX44::Identity ();
    bool                      bBuilt = bOk && SNEEZE::Gltf_Render_Model_Build (std::move (model), matIdentity, render);
 
    Check (bBuilt && render.aPackaged.size () == 1 && render.aMesh.size () == 2, "Two instances share one built child");
    if (render.aMesh.size () == 2)
    {
       Check (render.aMesh[0].pfPosition == render.aMesh[1].pfPosition && render.aMesh[0].pfPosition != nullptr, "The two instances use one vertex buffer");
-      Check (render.aMesh[0].mWorld.f[12] == 0.0f && render.aMesh[1].mWorld.f[12] == 1.0f, "The second instance is translated on X");
+      Check (render.aMesh[0].mWorld.afElement[12] == 0.0f && render.aMesh[1].mWorld.afElement[12] == 1.0f, "The second instance is translated on X");
    }
 
    const char* szMiss =
@@ -2855,8 +2842,8 @@ static void TestGltf21Review ()
    std::string             sError;
    bool                    bOk = SNEEZE::DEP::GLTF::Load (aParent.data (), aParent.size (), model, sError);
 
-   MAT4 matPlace = Mat4_Identity ();
-   matPlace.d[12] = 10.0;
+   DMATRIX44 matPlace = DMATRIX44::Identity ();
+   matPlace.adElement[12] = 10.0;
 
    SNEEZE::GLTF_RENDER_MODEL render;
    bool                      bBuilt = bOk  &&  SNEEZE::Gltf_Render_Model_Build (std::move (model), matPlace, render);
@@ -2864,8 +2851,8 @@ static void TestGltf21Review ()
    Check (bBuilt  &&  render.aMesh.size () == 2, "A placed parent builds both packaged instances");
    if (render.aMesh.size () == 2)
    {
-      Check (std::fabs (render.aMesh[0].mWorld.f[12] - 10.0f) < 1e-4f, "The first instance sits at the placement");
-      Check (std::fabs (render.aMesh[1].mWorld.f[12] - 11.0f) < 1e-4f, "The second instance sits one metre past the placement");
+      Check (std::fabs (render.aMesh[0].mWorld.afElement[12] - 10.0f) < 1e-4f, "The first instance sits at the placement");
+      Check (std::fabs (render.aMesh[1].mWorld.afElement[12] - 11.0f) < 1e-4f, "The second instance sits one metre past the placement");
    }
 
    const char* szAliasChild =
@@ -2903,13 +2890,13 @@ static void TestGltf21Review ()
       std::printf ("    error: %s\n", sError.c_str ());
 
    SNEEZE::GLTF_RENDER_MODEL renderAlias;
-   bBuilt = bOk  &&  SNEEZE::Gltf_Render_Model_Build (std::move (modelAlias), Mat4_Identity (), renderAlias, &mapFile);
+   bBuilt = bOk  &&  SNEEZE::Gltf_Render_Model_Build (std::move (modelAlias), DMATRIX44::Identity (), renderAlias, &mapFile);
    Check (bBuilt  &&  renderAlias.aMesh.size () == 1, "The packaged child builds from the aliased file");
 
    SNEEZE::DEP::GLTF_MODEL modelNone;
    bOk = SNEEZE::DEP::GLTF::Load (aAliasParent.data (), aAliasParent.size (), modelNone, sError, &mapFile);
    SNEEZE::GLTF_RENDER_MODEL renderNone;
-   bBuilt = bOk  &&  SNEEZE::Gltf_Render_Model_Build (std::move (modelNone), Mat4_Identity (), renderNone, nullptr);
+   bBuilt = bOk  &&  SNEEZE::Gltf_Render_Model_Build (std::move (modelNone), DMATRIX44::Identity (), renderNone, nullptr);
    Check (!bBuilt, "Without the fetched file the packaged child does not build");
 
    std::vector<uint8_t> aLoose = Glb_Pack (szChild, aBin);
@@ -3063,7 +3050,7 @@ static void TestGltf21RemoteExternal ()
       std::printf ("    error: %s\n", sError.c_str ());
 
    SNEEZE::GLTF_RENDER_MODEL render;
-   MAT4                      matIdentity = Mat4_Identity ();
+   DMATRIX44                 matIdentity = DMATRIX44::Identity ();
    bool                      bBuilt = bParent  &&  SNEEZE::Gltf_Render_Model_Build (std::move (model), matIdentity, render);
 
    Check (bBuilt  &&  render.aExternal.size () == 2  &&  render.aExternal[0].sUrl == "child-v2.glb"  &&  render.aPackaged.empty (), "The build records two URI instances and fetches neither itself");

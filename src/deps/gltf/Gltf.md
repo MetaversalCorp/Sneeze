@@ -171,7 +171,7 @@ A `GLTF_MODEL` is a faithful CPU image of the loaded asset's default scene:
 | Type | Contents |
 |------|----------|
 | `GLTF_MODEL` | The whole asset: `aMesh`, `aMaterial`, `aTexture`, `aNode`, `aSkin`, `aAnimation`, `aRoot` (root node indices of the default scene), `aConstraint` (`VRMC_node_constraint` records), and `aHumanoid` (`VRMC_vrm` / `VRMC_vrm_animation` bone name to node). |
-| `GLTF_NODE` | One hierarchy node: authored rest TRS (`aTranslation`, `aRotation` xyzw, `aScale`), local column-major `transform` (translation in `d[12..14]`), `nMesh` index (-1 = none), `nSkin` index (-1 = none), and `aChild` indices. Children compose under the parent transform. |
+| `GLTF_NODE` | One hierarchy node: authored rest TRS (`aTranslation`, `aRotation` xyzw, `aScale`), local column-major `transform` (an Eclips3 `DMATRIX44`, translation in `adElement[12..14]`), `nMesh` index (-1 = none), `nSkin` index (-1 = none), and `aChild` indices. Children compose under the parent transform. |
 | `GLTF_SKIN` | Joint node indices (`aJoint`), matching inverse-bind matrices (`aInverseBind`, identity when the accessor is omitted), and optional `nSkeleton` root (-1 = none). |
 | `GLTF_ANIMATION` | One clip: `sName`, `dDuration` (last sampler input time), and `aChannel`. |
 | `GLTF_CHANNEL` | One node TRS track: `nNode`, `ePath` (`kTRANSLATION` / `kROTATION` / `kSCALE`), `eInterp` (`kLINEAR` / `kSTEP` / `kCUBIC`), `aTime`, and `aValue` (3 floats/key for T/S, 4 for R; cubic stores 3x that per key). |

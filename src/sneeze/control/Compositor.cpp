@@ -59,6 +59,7 @@
 #include <utility>
 
 using namespace SNEEZE;
+using namespace ECLIPS3;
 
 // ===========================================================================
 // JOB_COMPOSITOR
@@ -465,48 +466,29 @@ static void ColorFromKelvin (float fColor, RGB& rgb)
    }
 }
 
-// --- Double-precision 4x4 transforms (column-major, translation in d[12..14]) ---
-
-static MAT4 Mat4_Identity ()
+// Map's own vector, as a point (metres).
+static DPOINT3 Map_Point (const RMAP::MAP::MAP_OBJECT::VEC3& vPoint)
 {
-   MAT4 m = {};
-   m.d[0] = m.d[5] = m.d[10] = m.d[15] = 1.0;
-   return m;
+   return { vPoint.dX, vPoint.dY, vPoint.dZ };
 }
 
-static MAT4 Mat4_Multiply (const MAT4& a, const MAT4& b)
-{
-   MAT4 c = {};
-
-   for (int j = 0; j < 4; j++)
-   {
-      for (int i = 0; i < 4; i++)
-      {
-         double dSum = 0.0;
-         for (int k = 0; k < 4; k++)
-            dSum += a.d[k * 4 + i] * b.d[j * 4 + k];
-         c.d[j * 4 + i] = dSum;
-      }
-   }
-
-   return c;
-}
+// --- Double-precision 4x4 transforms (column-major, translation in adElement[12..14]) ---
 
 // Affine inverse of a column-major TRS matrix (last row 0,0,0,1). Singular
 // input yields identity so a degenerate parent scale cannot collapse the walk.
-static MAT4 Mat4_Inverse (const MAT4& m)
+static DMATRIX44 Mat4_Inverse (const DMATRIX44& m)
 {
-   MAT4 mInverse = Mat4_Identity ();
+   DMATRIX44 mInverse = DMATRIX44::Identity ();
 
-   double dA00 = m.d[0];
-   double dA01 = m.d[4];
-   double dA02 = m.d[8];
-   double dA10 = m.d[1];
-   double dA11 = m.d[5];
-   double dA12 = m.d[9];
-   double dA20 = m.d[2];
-   double dA21 = m.d[6];
-   double dA22 = m.d[10];
+   double dA00 = m.adElement[0];
+   double dA01 = m.adElement[4];
+   double dA02 = m.adElement[8];
+   double dA10 = m.adElement[1];
+   double dA11 = m.adElement[5];
+   double dA12 = m.adElement[9];
+   double dA20 = m.adElement[2];
+   double dA21 = m.adElement[6];
+   double dA22 = m.adElement[10];
 
    double dDet =
       dA00 * (dA11 * dA22 - dA12 * dA21) -
@@ -517,110 +499,39 @@ static MAT4 Mat4_Inverse (const MAT4& m)
    {
       double dInvDet = 1.0 / dDet;
 
-      mInverse.d[0]  = (dA11 * dA22 - dA12 * dA21) * dInvDet;
-      mInverse.d[1]  = (dA12 * dA20 - dA10 * dA22) * dInvDet;
-      mInverse.d[2]  = (dA10 * dA21 - dA11 * dA20) * dInvDet;
-      mInverse.d[4]  = (dA02 * dA21 - dA01 * dA22) * dInvDet;
-      mInverse.d[5]  = (dA00 * dA22 - dA02 * dA20) * dInvDet;
-      mInverse.d[6]  = (dA01 * dA20 - dA00 * dA21) * dInvDet;
-      mInverse.d[8]  = (dA01 * dA12 - dA02 * dA11) * dInvDet;
-      mInverse.d[9]  = (dA02 * dA10 - dA00 * dA12) * dInvDet;
-      mInverse.d[10] = (dA00 * dA11 - dA01 * dA10) * dInvDet;
+      mInverse.adElement[0]  = (dA11 * dA22 - dA12 * dA21) * dInvDet;
+      mInverse.adElement[1]  = (dA12 * dA20 - dA10 * dA22) * dInvDet;
+      mInverse.adElement[2]  = (dA10 * dA21 - dA11 * dA20) * dInvDet;
+      mInverse.adElement[4]  = (dA02 * dA21 - dA01 * dA22) * dInvDet;
+      mInverse.adElement[5]  = (dA00 * dA22 - dA02 * dA20) * dInvDet;
+      mInverse.adElement[6]  = (dA01 * dA20 - dA00 * dA21) * dInvDet;
+      mInverse.adElement[8]  = (dA01 * dA12 - dA02 * dA11) * dInvDet;
+      mInverse.adElement[9]  = (dA02 * dA10 - dA00 * dA12) * dInvDet;
+      mInverse.adElement[10] = (dA00 * dA11 - dA01 * dA10) * dInvDet;
 
-      double dTranslateX = m.d[12];
-      double dTranslateY = m.d[13];
-      double dTranslateZ = m.d[14];
+      double dTranslateX = m.adElement[12];
+      double dTranslateY = m.adElement[13];
+      double dTranslateZ = m.adElement[14];
 
-      mInverse.d[12] = -(mInverse.d[0] * dTranslateX + mInverse.d[4] * dTranslateY + mInverse.d[8]  * dTranslateZ);
-      mInverse.d[13] = -(mInverse.d[1] * dTranslateX + mInverse.d[5] * dTranslateY + mInverse.d[9]  * dTranslateZ);
-      mInverse.d[14] = -(mInverse.d[2] * dTranslateX + mInverse.d[6] * dTranslateY + mInverse.d[10] * dTranslateZ);
+      mInverse.adElement[12] = -(mInverse.adElement[0] * dTranslateX + mInverse.adElement[4] * dTranslateY + mInverse.adElement[8]  * dTranslateZ);
+      mInverse.adElement[13] = -(mInverse.adElement[1] * dTranslateX + mInverse.adElement[5] * dTranslateY + mInverse.adElement[9]  * dTranslateZ);
+      mInverse.adElement[14] = -(mInverse.adElement[2] * dTranslateX + mInverse.adElement[6] * dTranslateY + mInverse.adElement[10] * dTranslateZ);
    }
 
    return mInverse;
 }
 
-static MAT4 Mat4_FromTRS (const RMAP::MAP::MAP_OBJECT::VEC3& vTranslate, const RMAP::MAP::MAP_OBJECT::QUAT& qRotate, const RMAP::MAP::MAP_OBJECT::VEC3& vScale)
-{
-   double r00 = 1.0 - 2.0 * (qRotate.dY * qRotate.dY + qRotate.dZ * qRotate.dZ);
-   double r01 =       2.0 * (qRotate.dX * qRotate.dY - qRotate.dW * qRotate.dZ);
-   double r02 =       2.0 * (qRotate.dX * qRotate.dZ + qRotate.dW * qRotate.dY);
-   double r10 =       2.0 * (qRotate.dX * qRotate.dY + qRotate.dW * qRotate.dZ);
-   double r11 = 1.0 - 2.0 * (qRotate.dX * qRotate.dX + qRotate.dZ * qRotate.dZ);
-   double r12 =       2.0 * (qRotate.dY * qRotate.dZ - qRotate.dW * qRotate.dX);
-   double r20 =       2.0 * (qRotate.dX * qRotate.dZ - qRotate.dW * qRotate.dY);
-   double r21 =       2.0 * (qRotate.dY * qRotate.dZ + qRotate.dW * qRotate.dX);
-   double r22 = 1.0 - 2.0 * (qRotate.dX * qRotate.dX + qRotate.dY * qRotate.dY);
-
-   MAT4 m = {};
-   m.d[0]  = r00 * vScale.dX;  m.d[1]  = r10 * vScale.dX;  m.d[2]  = r20 * vScale.dX;  m.d[3]  = 0.0;
-   m.d[4]  = r01 * vScale.dY;  m.d[5]  = r11 * vScale.dY;  m.d[6]  = r21 * vScale.dY;  m.d[7]  = 0.0;
-   m.d[8]  = r02 * vScale.dZ;  m.d[9]  = r12 * vScale.dZ;  m.d[10] = r22 * vScale.dZ;  m.d[11] = 0.0;
-   m.d[12] = vTranslate.dX;    m.d[13] = vTranslate.dY;    m.d[14] = vTranslate.dZ;    m.d[15] = 1.0;
-   return m;
-}
-
-// Transform a point (w = 1) by a column-major MAT4.
-static RMAP::MAP::MAP_OBJECT::VEC3 Mat4_Point (const MAT4& m, const RMAP::MAP::MAP_OBJECT::VEC3& v)
-{
-   RMAP::MAP::MAP_OBJECT::VEC3 vOut;
-   vOut.dX = m.d[0] * v.dX + m.d[4] * v.dY + m.d[8]  * v.dZ + m.d[12];
-   vOut.dY = m.d[1] * v.dX + m.d[5] * v.dY + m.d[9]  * v.dZ + m.d[13];
-   vOut.dZ = m.d[2] * v.dX + m.d[6] * v.dY + m.d[10] * v.dZ + m.d[14];
-   return vOut;
-}
-
-// Transform a direction by a matrix's linear part (upper-3x3, no translation).
-static RMAP::MAP::MAP_OBJECT::VEC3 Mat4_Dir (const MAT4& m, const RMAP::MAP::MAP_OBJECT::VEC3& v)
-{
-   RMAP::MAP::MAP_OBJECT::VEC3 vOut;
-   vOut.dX = m.d[0] * v.dX + m.d[4] * v.dY + m.d[8]  * v.dZ;
-   vOut.dY = m.d[1] * v.dX + m.d[5] * v.dY + m.d[9]  * v.dZ;
-   vOut.dZ = m.d[2] * v.dX + m.d[6] * v.dY + m.d[10] * v.dZ;
-   return vOut;
-}
-
 // The frame's average axis scale: the mean length of its three basis columns.
-static double Mat4_Scale (const MAT4& m)
+static double Mat4_Scale (const DMATRIX44& m)
 {
-   double dCol0 = std::sqrt (m.d[0] * m.d[0] + m.d[1] * m.d[1] + m.d[2]  * m.d[2]);
-   double dCol1 = std::sqrt (m.d[4] * m.d[4] + m.d[5] * m.d[5] + m.d[6]  * m.d[6]);
-   double dCol2 = std::sqrt (m.d[8] * m.d[8] + m.d[9] * m.d[9] + m.d[10] * m.d[10]);
+   double dCol0 = std::sqrt (m.adElement[0] * m.adElement[0] + m.adElement[1] * m.adElement[1] + m.adElement[2]  * m.adElement[2]);
+   double dCol1 = std::sqrt (m.adElement[4] * m.adElement[4] + m.adElement[5] * m.adElement[5] + m.adElement[6]  * m.adElement[6]);
+   double dCol2 = std::sqrt (m.adElement[8] * m.adElement[8] + m.adElement[9] * m.adElement[9] + m.adElement[10] * m.adElement[10]);
    return (dCol0 + dCol1 + dCol2) / 3.0;
 }
 
-static RMAP::MAP::MAP_OBJECT::VEC3 Mat4_Column (const MAT4& m, int nCol)
-{
-   RMAP::MAP::MAP_OBJECT::VEC3 vColumn;
-   vColumn.dX = m.d[nCol * 4 + 0];
-   vColumn.dY = m.d[nCol * 4 + 1];
-   vColumn.dZ = m.d[nCol * 4 + 2];
-   return vColumn;
-}
-
-static double Vec3_Dot (const RMAP::MAP::MAP_OBJECT::VEC3& a, const RMAP::MAP::MAP_OBJECT::VEC3& b)
-{
-   return a.dX * b.dX + a.dY * b.dY + a.dZ * b.dZ;
-}
-
-static RMAP::MAP::MAP_OBJECT::VEC3 Vec3_Cross (const RMAP::MAP::MAP_OBJECT::VEC3& a, const RMAP::MAP::MAP_OBJECT::VEC3& b)
-{
-   RMAP::MAP::MAP_OBJECT::VEC3 vCross;
-   vCross.dX = a.dY * b.dZ - a.dZ * b.dY;
-   vCross.dY = a.dZ * b.dX - a.dX * b.dZ;
-   vCross.dZ = a.dX * b.dY - a.dY * b.dX;
-   return vCross;
-}
-
-static double Vec3_Distance (const RMAP::MAP::MAP_OBJECT::VEC3& a, const RMAP::MAP::MAP_OBJECT::VEC3& b)
-{
-   double dX = a.dX - b.dX;
-   double dY = a.dY - b.dY;
-   double dZ = a.dZ - b.dZ;
-   return std::sqrt (dX * dX + dY * dY + dZ * dZ);
-}
-
 // The frame's rotation: its upper 3x3 with the frame's scale divided out.
-static void Mat4_Basis (const MAT4& m, double adBasis[9])
+static void Mat4_Basis (const DMATRIX44& m, double adBasis[9])
 {
    double dScale = Mat4_Scale (m);
    double dInv   = (dScale > 1.0e-300) ? 1.0 / dScale : 0.0;
@@ -628,54 +539,54 @@ static void Mat4_Basis (const MAT4& m, double adBasis[9])
    for (int j = 0; j < 3; j++)
    {
       for (int i = 0; i < 3; i++)
-         adBasis[j * 3 + i] = m.d[j * 4 + i] * dInv;
+         adBasis[j * 3 + i] = m.adElement[j * 4 + i] * dInv;
    }
 }
 
-// The inverse of Mat4_Basis: a rotation as a MAT4 with no translation.
-static MAT4 Mat4_FromBasis (const double adBasis[9])
+// The inverse of Mat4_Basis: a rotation as a DMATRIX44 with no translation.
+static DMATRIX44 Mat4_FromBasis (const double adBasis[9])
 {
-   MAT4 m = Mat4_Identity ();
+   DMATRIX44 m = DMATRIX44::Identity ();
 
    for (int j = 0; j < 3; j++)
    {
       for (int i = 0; i < 3; i++)
-         m.d[j * 4 + i] = adBasis[j * 3 + i];
+         m.adElement[j * 4 + i] = adBasis[j * 3 + i];
    }
 
    return m;
 }
 
-// Ray against the panel quad. The quad is anchor + s * vAxisX + t * vAxisY
+// Ray against the panel quad. The quad is anchor + s * dv3AxisX + t * dv3AxisY
 // with s and t in [-0.5, 0.5] (the axes are the full width and height, and
 // the anchor is the centre). Accepts either face. dK is the ray distance.
-static bool Ray_Quad (const RMAP::MAP::MAP_OBJECT::VEC3& vOrigin, const RMAP::MAP::MAP_OBJECT::VEC3& vDir, const RMAP::MAP::MAP_OBJECT::VEC3& vAnchor, const RMAP::MAP::MAP_OBJECT::VEC3& vAxisX, const RMAP::MAP::MAP_OBJECT::VEC3& vAxisY, double& dK, double& dS, double& dT)
+static bool Ray_Quad (const DPOINT3& dp3Origin, const DVECTOR3& dv3Dir, const DPOINT3& dp3Anchor, const DVECTOR3& dv3AxisX, const DVECTOR3& dv3AxisY, double& dK, double& dS, double& dT)
 {
    bool bHit = false;
-   double dXX = Vec3_Dot (vAxisX, vAxisX);
-   double dYY = Vec3_Dot (vAxisY, vAxisY);
+   double dXX = dv3AxisX.Dot (dv3AxisX);
+   double dYY = dv3AxisY.Dot (dv3AxisY);
 
    if (dXX > 1.0e-18  &&  dYY > 1.0e-18)
    {
-      RMAP::MAP::MAP_OBJECT::VEC3 vNormal = Vec3_Cross (vAxisX, vAxisY);
-      double dDen = Vec3_Dot (vDir, vNormal);
+      DVECTOR3 dv3Normal = dv3AxisX.Cross (dv3AxisY);
+      double dDen = dv3Dir.Dot (dv3Normal);
 
       if (std::fabs (dDen) > 1.0e-12)
       {
-         RMAP::MAP::MAP_OBJECT::VEC3 vOff;
-         vOff.dX = vAnchor.dX - vOrigin.dX;
-         vOff.dY = vAnchor.dY - vOrigin.dY;
-         vOff.dZ = vAnchor.dZ - vOrigin.dZ;
-         dK = Vec3_Dot (vOff, vNormal) / dDen;
+         DVECTOR3 dv3Off;
+         dv3Off.dX = dp3Anchor.dX - dp3Origin.dX;
+         dv3Off.dY = dp3Anchor.dY - dp3Origin.dY;
+         dv3Off.dZ = dp3Anchor.dZ - dp3Origin.dZ;
+         dK = dv3Off.Dot (dv3Normal) / dDen;
 
          if (dK > 1.0e-6)
          {
-            RMAP::MAP::MAP_OBJECT::VEC3 vRel;
-            vRel.dX = vOrigin.dX + vDir.dX * dK - vAnchor.dX;
-            vRel.dY = vOrigin.dY + vDir.dY * dK - vAnchor.dY;
-            vRel.dZ = vOrigin.dZ + vDir.dZ * dK - vAnchor.dZ;
-            dS = Vec3_Dot (vRel, vAxisX) / dXX;
-            dT = Vec3_Dot (vRel, vAxisY) / dYY;
+            DVECTOR3 dv3Rel;
+            dv3Rel.dX = dp3Origin.dX + dv3Dir.dX * dK - dp3Anchor.dX;
+            dv3Rel.dY = dp3Origin.dY + dv3Dir.dY * dK - dp3Anchor.dY;
+            dv3Rel.dZ = dp3Origin.dZ + dv3Dir.dZ * dK - dp3Anchor.dZ;
+            dS = dv3Rel.Dot (dv3AxisX) / dXX;
+            dT = dv3Rel.Dot (dv3AxisY) / dYY;
             bHit = (dS >= -0.5  &&  dS <= 0.5  &&  dT >= -0.5  &&  dT <= 0.5);
          }
       }
@@ -684,37 +595,30 @@ static bool Ray_Quad (const RMAP::MAP::MAP_OBJECT::VEC3& vOrigin, const RMAP::MA
    return bHit;
 }
 
-static RMAP::MAP::MAP_OBJECT::VEC3 Vec3_Unit (const RMAP::MAP::MAP_OBJECT::VEC3& v, const RMAP::MAP::MAP_OBJECT::VEC3& vFallback)
+// dv3Fallback stands in for a vector too short to have a direction.
+static DVECTOR3 Vec3_Unit (const DVECTOR3& dv3Vector, const DVECTOR3& dv3Fallback)
 {
-   RMAP::MAP::MAP_OBJECT::VEC3 vUnit = vFallback;
-   double dLen = v.Length ();
-   if (dLen > 1.0e-9)
-   {
-      vUnit.dX = v.dX / dLen;
-      vUnit.dY = v.dY / dLen;
-      vUnit.dZ = v.dZ / dLen;
-   }
-   return vUnit;
+   return (dv3Vector.Length () > 1.0e-9) ? dv3Vector.Unit () : dv3Fallback;
 }
 
 // Orthonormal screen up for the camera, matching Filament's lookTo: right is
 // forward x up-hint, screen up is right x forward. When the hint is parallel
 // to the view, the hint is cycled so the basis still exists.
-static RMAP::MAP::MAP_OBJECT::VEC3 Camera_ScreenUp (const RMAP::MAP::MAP_OBJECT::VEC3& vDirection, const RMAP::MAP::MAP_OBJECT::VEC3& vUpHint)
+static DVECTOR3 Camera_ScreenUp (const DVECTOR3& dv3Direction, const DVECTOR3& dv3UpHint)
 {
-   RMAP::MAP::MAP_OBJECT::VEC3 vForward = Vec3_Unit (vDirection, { 1.0, 0.0, 0.0 });
-   RMAP::MAP::MAP_OBJECT::VEC3 vHint    = vUpHint;
-   RMAP::MAP::MAP_OBJECT::VEC3 vHintUnit = Vec3_Unit (vHint, { 0.0, 0.0, 1.0 });
+   DVECTOR3 dv3Forward = Vec3_Unit (dv3Direction, { 1.0, 0.0, 0.0 });
+   DVECTOR3 dv3Hint    = dv3UpHint;
+   DVECTOR3 dv3HintUnit = Vec3_Unit (dv3Hint, { 0.0, 0.0, 1.0 });
 
-   if (std::fabs (Vec3_Dot (vForward, vHintUnit)) > 0.999)
+   if (std::fabs (dv3Forward.Dot (dv3HintUnit)) > 0.999)
    {
-      vHint.dX = vUpHint.dZ;
-      vHint.dY = vUpHint.dX;
-      vHint.dZ = vUpHint.dY;
+      dv3Hint.dX = dv3UpHint.dZ;
+      dv3Hint.dY = dv3UpHint.dX;
+      dv3Hint.dZ = dv3UpHint.dY;
    }
 
-   RMAP::MAP::MAP_OBJECT::VEC3 vRight = Vec3_Unit (Vec3_Cross (vForward, vHint), { 0.0, 1.0, 0.0 });
-   return Vec3_Cross (vRight, vForward);
+   DVECTOR3 dv3Right = Vec3_Unit (dv3Forward.Cross (dv3Hint), { 0.0, 1.0, 0.0 });
+   return dv3Right.Cross (dv3Forward);
 }
 
 // FOV-mode panel height is this fraction of the scene reach, in metres.
@@ -777,10 +681,10 @@ static void Panel_ResolveRaster (int nWidth, int nHeight, int nDensity, double d
 // times the world-matrix column lengths (accumulated scale). dFovHeight is the
 // FOV-mode height in metres; FOV size ignores the node's scale. Billboard modes
 // replace the node's rotation; kOFF keeps it.
-static void Panel_Axes (uint8_t bScale, uint8_t bBillboard, const MAT4& mWorld, double dBoundW, double dBoundH, double dFovHeight, const RMAP::MAP::MAP_OBJECT::VEC3& vAnchor, const RMAP::MAP::MAP_OBJECT::VEC3& vEye, const RMAP::MAP::MAP_OBJECT::VEC3& vScreenUp, RMAP::MAP::MAP_OBJECT::VEC3& vAxisX, RMAP::MAP::MAP_OBJECT::VEC3& vAxisY, RMAP::MAP::MAP_OBJECT::VEC3& vAxisZ)
+static void Panel_Axes (uint8_t bScale, uint8_t bBillboard, const DMATRIX44& mWorld, double dBoundW, double dBoundH, double dFovHeight, const DPOINT3& dp3Anchor, const DPOINT3& dp3Eye, const DVECTOR3& dv3ScreenUp, DVECTOR3& dv3AxisX, DVECTOR3& dv3AxisY, DVECTOR3& dv3AxisZ)
 {
-   RMAP::MAP::MAP_OBJECT::VEC3 vCol0 = Mat4_Column (mWorld, 0);
-   RMAP::MAP::MAP_OBJECT::VEC3 vCol1 = Mat4_Column (mWorld, 1);
+   DVECTOR3 dv3Col0 = mWorld.Column (0).Cartesian ();
+   DVECTOR3 dv3Col1 = mWorld.Column (1).Cartesian ();
 
    bool bNode = (bScale == PANEL_PROPERTIES::kNODE);
    double dWidth  = 0.0;
@@ -788,8 +692,8 @@ static void Panel_Axes (uint8_t bScale, uint8_t bBillboard, const MAT4& mWorld, 
 
    if (bNode)
    {
-      dWidth  = dBoundW * vCol0.Length ();
-      dHeight = dBoundH * vCol1.Length ();
+      dWidth  = dBoundW * dv3Col0.Length ();
+      dHeight = dBoundH * dv3Col1.Length ();
    }
    else
    {
@@ -802,60 +706,60 @@ static void Panel_Axes (uint8_t bScale, uint8_t bBillboard, const MAT4& mWorld, 
    {
       if (bNode)
       {
-         vAxisX = vCol0 * dBoundW;
-         vAxisY = vCol1 * dBoundH;
+         dv3AxisX = dv3Col0 * dBoundW;
+         dv3AxisY = dv3Col1 * dBoundH;
       }
       else
       {
-         vAxisX = Vec3_Unit (vCol0, { 1.0, 0.0, 0.0 }) * dWidth;
-         vAxisY = Vec3_Unit (vCol1, { 0.0, 1.0, 0.0 }) * dHeight;
+         dv3AxisX = Vec3_Unit (dv3Col0, { 1.0, 0.0, 0.0 }) * dWidth;
+         dv3AxisY = Vec3_Unit (dv3Col1, { 0.0, 1.0, 0.0 }) * dHeight;
       }
 
-      RMAP::MAP::MAP_OBJECT::VEC3 vCol2 = Mat4_Column (mWorld, 2);
-      RMAP::MAP::MAP_OBJECT::VEC3 vFallback = Vec3_Cross (Vec3_Unit (vAxisX, { 1.0, 0.0, 0.0 }), Vec3_Unit (vAxisY, { 0.0, 1.0, 0.0 }));
-      vAxisZ = Vec3_Unit (vCol2, Vec3_Unit (vFallback, { 0.0, 0.0, 1.0 }));
+      DVECTOR3 dv3Col2 = mWorld.Column (2).Cartesian ();
+      DVECTOR3 dv3Fallback = Vec3_Unit (dv3AxisX, { 1.0, 0.0, 0.0 }).Cross (Vec3_Unit (dv3AxisY, { 0.0, 1.0, 0.0 }));
+      dv3AxisZ = Vec3_Unit (dv3Col2, Vec3_Unit (dv3Fallback, { 0.0, 0.0, 1.0 }));
    }
    else
    {
-      RMAP::MAP::MAP_OBJECT::VEC3 vToEye;
-      vToEye.dX = vEye.dX - vAnchor.dX;
-      vToEye.dY = vEye.dY - vAnchor.dY;
-      vToEye.dZ = vEye.dZ - vAnchor.dZ;
+      DVECTOR3 dv3ToEye;
+      dv3ToEye.dX = dp3Eye.dX - dp3Anchor.dX;
+      dv3ToEye.dY = dp3Eye.dY - dp3Anchor.dY;
+      dv3ToEye.dZ = dp3Eye.dZ - dp3Anchor.dZ;
 
-      RMAP::MAP::MAP_OBJECT::VEC3 vNormal = Vec3_Unit (vToEye, { 1.0, 0.0, 0.0 });
+      DVECTOR3 dv3Normal = Vec3_Unit (dv3ToEye, { 1.0, 0.0, 0.0 });
       bool bPlaced = false;
 
       if (bBillboard == PANEL_PROPERTIES::kCAMERA)
       {
-         double dAlong = Vec3_Dot (vScreenUp, vNormal);
-         RMAP::MAP::MAP_OBJECT::VEC3 vPlane;
-         vPlane.dX = vScreenUp.dX - vNormal.dX * dAlong;
-         vPlane.dY = vScreenUp.dY - vNormal.dY * dAlong;
-         vPlane.dZ = vScreenUp.dZ - vNormal.dZ * dAlong;
+         double dAlong = dv3ScreenUp.Dot (dv3Normal);
+         DVECTOR3 dv3Plane;
+         dv3Plane.dX = dv3ScreenUp.dX - dv3Normal.dX * dAlong;
+         dv3Plane.dY = dv3ScreenUp.dY - dv3Normal.dY * dAlong;
+         dv3Plane.dZ = dv3ScreenUp.dZ - dv3Normal.dZ * dAlong;
 
-         if (vPlane.Length () > 1.0e-6)
+         if (dv3Plane.Length () > 1.0e-6)
          {
-            RMAP::MAP::MAP_OBJECT::VEC3 vUp    = Vec3_Unit (vPlane, { 0.0, 0.0, 1.0 });
-            RMAP::MAP::MAP_OBJECT::VEC3 vRight = Vec3_Unit (Vec3_Cross (vUp, vNormal), { 1.0, 0.0, 0.0 });
-            vUp = Vec3_Cross (vNormal, vRight);
-            vAxisX = vRight * dWidth;
-            vAxisY = vUp * dHeight;
-            vAxisZ = vNormal;
+            DVECTOR3 dv3Up    = Vec3_Unit (dv3Plane, { 0.0, 0.0, 1.0 });
+            DVECTOR3 dv3Right = Vec3_Unit (dv3Up.Cross (dv3Normal), { 1.0, 0.0, 0.0 });
+            dv3Up = dv3Normal.Cross (dv3Right);
+            dv3AxisX = dv3Right * dWidth;
+            dv3AxisY = dv3Up * dHeight;
+            dv3AxisZ = dv3Normal;
             bPlaced = true;
          }
       }
 
       if (!bPlaced)
       {
-         RMAP::MAP::MAP_OBJECT::VEC3 vRightRaw;
-         vRightRaw.dX = -vNormal.dY;
-         vRightRaw.dY =  vNormal.dX;
-         vRightRaw.dZ =  0.0;
-         RMAP::MAP::MAP_OBJECT::VEC3 vRight = Vec3_Unit (vRightRaw, { 1.0, 0.0, 0.0 });
-         RMAP::MAP::MAP_OBJECT::VEC3 vUp    = Vec3_Cross (vNormal, vRight);
-         vAxisX = vRight * dWidth;
-         vAxisY = vUp * dHeight;
-         vAxisZ = vNormal;
+         DVECTOR3 dv3RightRaw;
+         dv3RightRaw.dX = -dv3Normal.dY;
+         dv3RightRaw.dY =  dv3Normal.dX;
+         dv3RightRaw.dZ =  0.0;
+         DVECTOR3 dv3Right = Vec3_Unit (dv3RightRaw, { 1.0, 0.0, 0.0 });
+         DVECTOR3 dv3Up    = dv3Normal.Cross (dv3Right);
+         dv3AxisX = dv3Right * dWidth;
+         dv3AxisY = dv3Up * dHeight;
+         dv3AxisZ = dv3Normal;
       }
    }
 }
@@ -901,30 +805,30 @@ static std::string CommaGroup (double dValue, int nDecimals)
 // has drifted SUBMIT_ORIGIN_SNAP times its altitude above the nearest surface.
 // float32 keeps about 6e-8 of a value, so the error at the eye is then about
 // 6e-6 of that altitude, far below a pixel on the nearest surface. pFrame names
-// the frame vEye is in (null for the world frame); a new frame always snaps.
+// the frame dp3Eye is in (null for the world frame); a new frame always snaps.
 static constexpr double SUBMIT_ORIGIN_SNAP  = 100.0;
 static constexpr double SUBMIT_ORIGIN_MIN_M = 1.0;   // altitude floor, metres
 
-static RMAP::MAP::MAP_OBJECT::VEC3 Submit_Origin (VIEWPORT::COMPOSITOR_STATE& rState, const RMAP::MAP::MAP_OBJECT::VEC3& vEye, double dAltitude, const NODE* pFrame)
+static DPOINT3 Submit_Origin (VIEWPORT::COMPOSITOR_STATE& rState, const DPOINT3& dp3Eye, double dAltitude, const NODE* pFrame)
 {
    double dSnap = SUBMIT_ORIGIN_SNAP * std::max (dAltitude, SUBMIT_ORIGIN_MIN_M);
 
-   if (!rState.m_bOrigin_Submit  ||  rState.m_pOrigin_Frame != pFrame  ||  !(Vec3_Distance (vEye, rState.m_vOrigin_Submit) <= dSnap))
+   if (!rState.m_bOrigin_Submit  ||  rState.m_pOrigin_Frame != pFrame  ||  !(dp3Eye.Distance (rState.m_dp3Origin_Submit) <= dSnap))
    {
-      rState.m_vOrigin_Submit = vEye;
-      rState.m_pOrigin_Frame  = pFrame;
-      rState.m_bOrigin_Submit = true;
+      rState.m_dp3Origin_Submit = dp3Eye;
+      rState.m_pOrigin_Frame    = pFrame;
+      rState.m_bOrigin_Submit   = true;
    }
 
-   return rState.m_vOrigin_Submit;
+   return rState.m_dp3Origin_Submit;
 }
 
 // Re-express a point relative to the submit origin, in double.
-static RMAP::MAP::MAP_OBJECT::VEC3 Submit_Relative (const RMAP::MAP::MAP_OBJECT::VEC3& vSubmit, const RMAP::MAP::MAP_OBJECT::VEC3& vPoint)
+static DPOINT3 Submit_Relative (const DPOINT3& dp3Submit, const DPOINT3& dp3Point)
 {
-   RMAP::MAP::MAP_OBJECT::VEC3 vRel = { vPoint.dX - vSubmit.dX, vPoint.dY - vSubmit.dY, vPoint.dZ - vSubmit.dZ };
+   DPOINT3 dp3Rel = { dp3Point.dX - dp3Submit.dX, dp3Point.dY - dp3Submit.dY, dp3Point.dZ - dp3Submit.dZ };
 
-   return vRel;
+   return dp3Rel;
 }
 
 // A scene with real, non-zero content: the reach (largest node distance from the
@@ -1093,7 +997,7 @@ void AGENT::COMPOSITOR::Execute_Destroy (JOB_COMPOSITOR* pJob_Compositor)
 // the celestial spread, for trail visibility, and for a surface's body.
 struct WORLD_FRAME
 {
-   MAT4                          mWorld  = { { 1.0, 0.0, 0.0, 0.0,  0.0, 1.0, 0.0, 0.0,  0.0, 0.0, 1.0, 0.0,  0.0, 0.0, 0.0, 1.0 } };
+   DMATRIX44                     mWorld  = { { 1.0, 0.0, 0.0, 0.0,  0.0, 1.0, 0.0, 0.0,  0.0, 0.0, 1.0, 0.0,  0.0, 0.0, 0.0, 1.0 } };
    int                           nType   = -1;                  // celestial type of the frame's node, or -1
    double                        dExtent = 0.0;                 // the frame's node's learned extent, metres
    double                        dSize   = 0.0;                 // the frame's node's bound (largest semi-axis), metres
@@ -1109,8 +1013,8 @@ struct WORLD_FRAME
 // for debugging terrestrial objects.
 struct BOX_BUILD
 {
-   MAT4  mWorld;                 // metres
-   RGB   rgbColor;
+   DMATRIX44 mWorld;                 // metres
+   RGB       rgbColor;
 };
 
 // A drawable's identity across frames, for the renderer's keyed sync: the
@@ -1125,7 +1029,7 @@ static uint64_t Node_Key (const NODE* pNode, uint64_t qwSlot)
 struct SPHERE_BUILD
 {
    uint64_t                      qwKey;                // Node_Key of the surface node
-   RMAP::MAP::MAP_OBJECT::VEC3   vPosition;             // metres
+   DPOINT3                       dp3Position;             // metres
    double                        dRadiusM;             // the surface's own radius, metres
    bool                          bEmissive;
    bool                          bRoot;                // body may carry the camera (see View_Root)
@@ -1133,14 +1037,14 @@ struct SPHERE_BUILD
    NODE*                         pAnchor = nullptr;    // the body node the camera anchors to (see View_Root)
    NODE*                         pNode   = nullptr;    // the surface node, whose resource is its texture
    RGB                           rgbColor;
-   MAT4                          mOrient = Mat4_Identity ();   // body orientation (rotation only); ties the texture to the body
+   DMATRIX44                     mOrient = DMATRIX44::Identity ();   // body orientation (rotation only); ties the texture to the body
 };
 
 // The bounding sphere of a celestial node whose contents are not resident this
 // frame (see TraverseNode). Metres.
 struct BOUND_BUILD
 {
-   RMAP::MAP::MAP_OBJECT::VEC3   vPosition;
+   DPOINT3                       dp3Position;
    double                        dBoundM;
 };
 
@@ -1151,7 +1055,7 @@ struct BOUND_BUILD
 struct FRAME_BUILD
 {
    NODE*                         pNode;
-   MAT4                          mWorld;               // the node's frame, metres
+   DMATRIX44                     mWorld;               // the node's frame, metres
    int                           nType;                // celestial type; -1 = terrestrial
    double                        ad3Bound[3];          // its bound's semi-axes in its own frame, metres
 };
@@ -1163,9 +1067,9 @@ struct TRAIL_BUILD
 {
    uint64_t                           qwKey;          // Node_Key of the system node
    RMAP::MAP::MAP_OBJECT_CELESTIAL*   pCelestial;     // the orbiting system; valid while the live lock is held
-   MAT4                               mParent;        // parent frame the orbit lives in, counterweight included, metres
+   DMATRIX44                          mParent;        // parent frame the orbit lives in, counterweight included, metres
    RMAP::MAP::MAP_OBJECT::QUAT        qOrbit;         // the orbit plane's orientation at ttNow, in the parent frame
-   RMAP::MAP::MAP_OBJECT::VEC3        vHead;          // the system's world position, metres
+   DPOINT3                            dp3Head;        // the system's world position, metres
    double                             dFactor;        // spread factor on the orbit points
    double                             dScreenFrac;    // tube radius as a fraction of camera distance
    double                             dRatio;         // the system's bound over its parent system's bound (both as authored)
@@ -1183,37 +1087,37 @@ struct LABEL_BUILD
    NODE*                         pNode;          // the orbiting system, star or region; valid while the live lock is held
    std::string                   sName;          // UTF-8
    const NODE*                   pBody;          // the body, once streamed in; its drawn sphere places the label
-   RMAP::MAP::MAP_OBJECT::VEC3   vPosition;      // pNode's world position, metres, while the body has no sphere
+   DPOINT3                       dp3Position;    // pNode's world position, metres, while the body has no sphere
    bool                          bFade;          // fades with its orbit trail
-   RMAP::MAP::MAP_OBJECT::VEC3   vOrigin;        // fade only: as Orbit_Fade
+   DPOINT3                       dp3Origin;      // fade only: as Orbit_Fade
    double                        dRatio;         // fade only: as TRAIL_BUILD
    double                        dSize_Parent;   // fade only: as TRAIL_BUILD
 };
 
 struct GUIDE_BUILD
 {
-   uint64_t                      qwKey;                // Node_Key of the surface or orbiting system node, slot 0, or of a system's +Z line, slot 7; each guide adds its own slot
-   RMAP::MAP::MAP_OBJECT::VEC3   vCenter;              // a body's centre, an orbit's occupied focus, or a system's barycenter, metres
-   RMAP::MAP::MAP_OBJECT::VEC3   vAxisX;               // body or system axes, or the orbit plane's (+X toward periapsis), world, unit
-   RMAP::MAP::MAP_OBJECT::VEC3   vAxisY;
-   RMAP::MAP::MAP_OBJECT::VEC3   vAxisZ;
-   double                        dRadiusM;             // true body radius, the orbit's semi-major axis as drawn, or the system's bound, metres
-   double                        dMinorM;              // the orbit's semi-minor axis as drawn, metres (orbit only)
-   RMAP::MAP::MAP_OBJECT::VEC3   vBaryDir;             // toward the barycenter, world, unit
+   uint64_t                      qwKey;                 // Node_Key of the surface or orbiting system node, slot 0, or of a system's +Z line, slot 7; each guide adds its own slot
+   DPOINT3                       dp3Center;             // a body's centre, an orbit's occupied focus, or a system's barycenter, metres
+   DVECTOR3                      dv3AxisX;              // body or system axes, or the orbit plane's (+X toward periapsis), world, unit
+   DVECTOR3                      dv3AxisY;
+   DVECTOR3                      dv3AxisZ;
+   double                        dRadiusM;              // true body radius, the orbit's semi-major axis as drawn, or the system's bound, metres
+   double                        dMinorM;               // the orbit's semi-minor axis as drawn, metres (orbit only)
+   DVECTOR3                      dv3BaryDir;            // toward the barycenter, world, unit
    bool                          bBary;
-   bool                          bOrbit;               // an orbit's guides, not a body's
-   bool                          bSystem;              // a system's +Z line through its barycenter, not a body's guides
-   double                        dRatio;               // orbit only: as TRAIL_BUILD, for the orbit's fade
-   double                        dSize_Parent;         // orbit only: as TRAIL_BUILD, for the orbit's fade
-   RMAP::MAP::MAP_OBJECT::VEC3   vHead;                // orbit only: the orbiting system's world position, metres
-   RMAP::MAP::MAP_OBJECT::VEC3   vEquinoxDir;          // orbit only: along the equinox line, in the orbit plane, world, unit
-   bool                          bEquinox;             // orbit only: the orbiting body's spin axis is tilted to the orbit, so it has seasons
+   bool                          bOrbit;                // an orbit's guides, not a body's
+   bool                          bSystem;               // a system's +Z line through its barycenter, not a body's guides
+   double                        dRatio;                // orbit only: as TRAIL_BUILD, for the orbit's fade
+   double                        dSize_Parent;          // orbit only: as TRAIL_BUILD, for the orbit's fade
+   DPOINT3                       dp3Head;               // orbit only: the orbiting system's world position, metres
+   DVECTOR3                      dv3EquinoxDir;         // orbit only: along the equinox line, in the orbit plane, world, unit
+   bool                          bEquinox;              // orbit only: the orbiting body's spin axis is tilted to the orbit, so it has seasons
 };
 
 struct LIGHT_BUILD
 {
-   RMAP::MAP::MAP_OBJECT::VEC3   vPosition     = { 0.0, 0.0, 0.0 };      // metres (point / spot world position)
-   RMAP::MAP::MAP_OBJECT::VEC3   vDirection    = { 1.0, 0.0, 0.0 };      // spot aim (world, unit); identity forward = +X
+   DPOINT3                       dp3Position   = { 0.0, 0.0, 0.0 };      // metres (point / spot world position)
+   DVECTOR3                      dv3Direction  = { 1.0, 0.0, 0.0 };      // spot aim (world, unit); identity forward = +X
    RGB                           rgbColor      = { 1.0f, 1.0f, 0.95f };  // defaults match a warm star key light
    float                         fIntensity    = 4.0f;
    double                        dWorldScale   = 1.0;                    // accumulated linear scale at the light's node frame
@@ -1231,7 +1135,7 @@ struct PANEL_BUILD
    uint32_t                      nSerial;       // UI_PANEL raster generation
    uint64_t                      qwObjectIx;    // composed OBJECTIX of the emitting node
    NODE*                         pNode;         // emitting node; valid while the live lock is held
-   MAT4                          mWorld;        // node world transform, metres
+   DMATRIX44                     mWorld;        // node world transform, metres
    double                        dBoundW;       // Bound.Max.x, metres
    double                        dBoundH;       // Bound.Max.y, metres
    uint8_t                       bScale;        // PANEL_PROPERTIES::eSCALE
@@ -1252,7 +1156,7 @@ struct PANEL_CLICK
 // unchanged at the flatten seam (only m16 is rescaled).
 struct MESH_BUILD
 {
-   MAT4             mWorld;           // metres
+   DMATRIX44        mWorld;           // metres
    const MESH_DATA* pSrc;
    const void*      pInstanceOwner;   // NODE* that placed this draw
    uint32_t         nDrawIx;
@@ -1267,7 +1171,7 @@ struct MODEL_BUILD
 {
    uint64_t         qwKey;            // Node_Key of the node
    NODE*            pNode;
-   MAT4             mWorld;           // metres
+   DMATRIX44        mWorld;           // metres
    double           dRadiusM;
 };
 
@@ -1278,7 +1182,7 @@ struct MODEL_BUILD
 struct RING_BUILD
 {
    uint64_t         qwKey;
-   MAT4             mWorld;           // metres
+   DMATRIX44        mWorld;           // metres
    double           dInner;           // metres
    double           dOuter;           // metres
    NODE*            pNode;            // the ring node
@@ -1364,7 +1268,7 @@ static bool Node_IsRegion (NODE* pNode)
 // the same factor to keep the drawn origin their balance point. The factor is
 // that of the first massive child system: in every system so far all of them
 // share one. Zero under anything that is not such a system.
-static RMAP::MAP::MAP_OBJECT::VEC3 Node_Counterweight (NODE* pNode, int64_t ttNow, double dSpread)
+static DVECTOR3 Node_Counterweight (NODE* pNode, int64_t ttNow, double dSpread)
 {
    RMAP::MAP::MAP_OBJECT::VEC3 vShift = { 0.0, 0.0, 0.0 };
    RMAP::MAP::MAP_OBJECT*      pObj   = pNode ? pNode->Map_Object () : nullptr;
@@ -1403,14 +1307,14 @@ static RMAP::MAP::MAP_OBJECT::VEC3 Node_Counterweight (NODE* pNode, int64_t ttNo
       vShift = vShift * dFactor;
    }
 
-   return vShift;
+   return { vShift.dX, vShift.dY, vShift.dZ };
 }
 
 // nType is pNode's own celestial type (its children's parent type), or -1.
-static double Node_ExtentMeasured (NODE* pNode, int nType, const MAT4& mWorld, const RMAP::MAP::MAP_OBJECT::VEC3& vWorld, double dExtentOwn, int64_t ttNow, double dSpread)
+static double Node_ExtentMeasured (NODE* pNode, int nType, const DMATRIX44& mWorld, const DPOINT3& dp3World, double dExtentOwn, int64_t ttNow, double dSpread)
 {
-   double                      dExtent = dExtentOwn;
-   RMAP::MAP::MAP_OBJECT::VEC3 vShift  = Node_Counterweight (pNode, ttNow, dSpread);
+   double   dExtent  = dExtentOwn;
+   DVECTOR3 dv3Shift = Node_Counterweight (pNode, ttNow, dSpread);
 
    for (int i = 0; i < pNode->Node_Count (); i++)
    {
@@ -1422,21 +1326,21 @@ static double Node_ExtentMeasured (NODE* pNode, int nType, const MAT4& mWorld, c
          RMAP::MAP::MAP_OBJECT_POD ChildPod;
          pChildObj->GetPOD (ChildPod);
 
-         RMAP::MAP::MAP_OBJECT::VEC3 vPosition;
-         RMAP::MAP::MAP_OBJECT::QUAT qRotation;
-         RMAP::MAP::MAP_OBJECT::VEC3 vScale;
+         DVECTOR3   dv3Position;
+         DQUAT4     dq4Rotation;
+         DDIAGONAL3 dd3Scale;
 
-         pChildObj->Position (ttNow, vPosition);
-         pChildObj->Rotation (ttNow, qRotation);
-         pChildObj->Scale (vScale);
+         pChildObj->Position (ttNow, dv3Position.dX, dv3Position.dY, dv3Position.dZ);
+         pChildObj->Rotation (ttNow, dq4Rotation.dX, dq4Rotation.dY, dq4Rotation.dZ, dq4Rotation.dW);
+         pChildObj->Scale (dd3Scale.dX, dd3Scale.dY, dd3Scale.dZ);
 
-         vPosition = vPosition * Spread_Factor (pChildObj, ChildPod.Type.bType, nType, dSpread) + vShift;
+         dv3Position = dv3Position * Spread_Factor (pChildObj, ChildPod.Type.bType, nType, dSpread) + dv3Shift;
 
-         MAT4 mChild = Mat4_Multiply (mWorld, Mat4_FromTRS (vPosition, qRotation, vScale));
+         DMATRIX44 mChild = mWorld * DMATRIX44::Compose (dv3Position.Point (), dq4Rotation, dd3Scale);
 
-         double dOffsetX = mChild.d[12] - vWorld.dX;
-         double dOffsetY = mChild.d[13] - vWorld.dY;
-         double dOffsetZ = mChild.d[14] - vWorld.dZ;
+         double dOffsetX = mChild.adElement[12] - dp3World.dX;
+         double dOffsetY = mChild.adElement[13] - dp3World.dY;
+         double dOffsetZ = mChild.adElement[14] - dp3World.dZ;
          double dOffset  = std::sqrt (dOffsetX * dOffsetX + dOffsetY * dOffsetY + dOffsetZ * dOffsetZ);
 
          double dChildX     = ChildPod.Bound.d3Max[0];
@@ -1467,9 +1371,9 @@ static double Node_ExtentMeasured (NODE* pNode, int nType, const MAT4& mWorld, c
 // counterweight is added (see Node_Counterweight); everything else stays 1:1
 // (metres). The parent's type is read from the node's own parent, not from the
 // walk.
-static MAT4 Node_LocalTRS (NODE* pNode, int64_t ttNow, double dSpread)
+static DMATRIX44 Node_LocalTRS (NODE* pNode, int64_t ttNow, double dSpread)
 {
-   MAT4 mLocal = Mat4_Identity ();
+   DMATRIX44 mLocal = DMATRIX44::Identity ();
 
    RMAP::MAP::MAP_OBJECT* pObj = pNode ? pNode->Map_Object () : nullptr;
 
@@ -1478,17 +1382,17 @@ static MAT4 Node_LocalTRS (NODE* pNode, int64_t ttNow, double dSpread)
       RMAP::MAP::MAP_OBJECT_POD Pod;
       pObj->GetPOD (Pod);
 
-      RMAP::MAP::MAP_OBJECT::VEC3 vPosition = { 0.0, 0.0, 0.0 };
-      RMAP::MAP::MAP_OBJECT::QUAT qRotation = { 0.0, 0.0, 0.0, 1.0 };
-      RMAP::MAP::MAP_OBJECT::VEC3 vScale    = { 1.0, 1.0, 1.0 };
+      DVECTOR3   dv3Position = { 0.0, 0.0, 0.0 };
+      DQUAT4     dq4Rotation = { 0.0, 0.0, 0.0, 1.0 };
+      DDIAGONAL3 dd3Scale    = { 1.0, 1.0, 1.0 };
 
-      pObj->Position (ttNow, vPosition);
-      pObj->Rotation (ttNow, qRotation);
-      pObj->Scale (vScale);
+      pObj->Position (ttNow, dv3Position.dX, dv3Position.dY, dv3Position.dZ);
+      pObj->Rotation (ttNow, dq4Rotation.dX, dq4Rotation.dY, dq4Rotation.dZ, dq4Rotation.dW);
+      pObj->Scale (dd3Scale.dX, dd3Scale.dY, dd3Scale.dZ);
 
-      vPosition = vPosition * Spread_Factor (pObj, Pod.Type.bType, Node_CelestialType (pNode->Parent ()), dSpread) + Node_Counterweight (pNode->Parent (), ttNow, dSpread);
+      dv3Position = dv3Position * Spread_Factor (pObj, Pod.Type.bType, Node_CelestialType (pNode->Parent ()), dSpread) + Node_Counterweight (pNode->Parent (), ttNow, dSpread);
 
-      mLocal = Mat4_FromTRS (vPosition, qRotation, vScale);
+      mLocal = DMATRIX44::Compose (dv3Position.Point (), dq4Rotation, dd3Scale);
    }
 
    return mLocal;
@@ -1496,20 +1400,20 @@ static MAT4 Node_LocalTRS (NODE* pNode, int64_t ttNow, double dSpread)
 
 // Walks the tree carrying each node's world transform twice -- at true distances
 // and at the viewport's spread -- and keeps the pair for the smallest celestial
-// node whose bounding sphere, at true distances, contains vPoint. Nodes without a
+// node whose bounding sphere, at true distances, contains dp3Point. Nodes without a
 // map object pass their parent's frames through.
-static void Spread_Point_Container (NODE* pNode, const MAT4& mTrue, const MAT4& mSpread, int64_t ttNow, double dSpread, const RMAP::MAP::MAP_OBJECT::VEC3& vPoint, MAT4& mTrue_Container, MAT4& mSpread_Container, double& dContainer)
+static void Spread_Point_Container (NODE* pNode, const DMATRIX44& mTrue, const DMATRIX44& mSpread, int64_t ttNow, double dSpread, const DPOINT3& dp3Point, DMATRIX44& mTrue_Container, DMATRIX44& mSpread_Container, double& dContainer)
 {
    if (pNode)
    {
-      MAT4                   mTrue_Node   = mTrue;
-      MAT4                   mSpread_Node = mSpread;
+      DMATRIX44              mTrue_Node   = mTrue;
+      DMATRIX44              mSpread_Node = mSpread;
       RMAP::MAP::MAP_OBJECT* pObj         = pNode->Map_Object ();
 
       if (pObj)
       {
-         mTrue_Node   = Mat4_Multiply (mTrue,   Node_LocalTRS (pNode, ttNow, 1.0));
-         mSpread_Node = Mat4_Multiply (mSpread, Node_LocalTRS (pNode, ttNow, dSpread));
+         mTrue_Node   = mTrue * Node_LocalTRS (pNode, ttNow, 1.0);
+         mSpread_Node = mSpread * Node_LocalTRS (pNode, ttNow, dSpread);
 
          if (pObj->m_wClass == RMAP::MAP::MAP_OBJECT_CLASS_CELESTIAL)
          {
@@ -1517,9 +1421,9 @@ static void Spread_Point_Container (NODE* pNode, const MAT4& mTrue, const MAT4& 
             pObj->GetPOD (Pod);
 
             double dRadius = std::max (std::max (std::max (Pod.Bound.d3Max[0], Pod.Bound.d3Max[1]), Pod.Bound.d3Max[2]), static_cast<RMAP::MAP::MAP_OBJECT_CELESTIAL*> (pObj)->Radius ());
-            double dDx     = mTrue_Node.d[12] - vPoint.dX;
-            double dDy     = mTrue_Node.d[13] - vPoint.dY;
-            double dDz     = mTrue_Node.d[14] - vPoint.dZ;
+            double dDx     = mTrue_Node.adElement[12] - dp3Point.dX;
+            double dDy     = mTrue_Node.adElement[13] - dp3Point.dY;
+            double dDz     = mTrue_Node.adElement[14] - dp3Point.dZ;
             double dDist   = std::sqrt (dDx * dDx + dDy * dDy + dDz * dDz);
 
             if (dRadius > 0.0  &&  dDist <= dRadius  &&  (dContainer < 0.0  ||  dRadius < dContainer))
@@ -1532,11 +1436,11 @@ static void Spread_Point_Container (NODE* pNode, const MAT4& mTrue, const MAT4& 
       }
 
       for (int i = 0; i < pNode->Node_Count (); i++)
-         Spread_Point_Container (pNode->Child (i), mTrue_Node, mSpread_Node, ttNow, dSpread, vPoint, mTrue_Container, mSpread_Container, dContainer);
+         Spread_Point_Container (pNode->Child (i), mTrue_Node, mSpread_Node, ttNow, dSpread, dp3Point, mTrue_Container, mSpread_Container, dContainer);
 
       FABRIC* pAttached = pNode->Fabric_Attachment ();
       if (pAttached  &&  pAttached->Node_Root ())
-         Spread_Point_Container (pAttached->Node_Root (), mTrue_Node, mSpread_Node, ttNow, dSpread, vPoint, mTrue_Container, mSpread_Container, dContainer);
+         Spread_Point_Container (pAttached->Node_Root (), mTrue_Node, mSpread_Node, ttNow, dSpread, dp3Point, mTrue_Container, mSpread_Container, dContainer);
    }
 }
 
@@ -1546,56 +1450,56 @@ static void Spread_Point_Container (NODE* pNode, const MAT4& mTrue, const MAT4& 
 // it: a universe pose 1.5 AU from the Sun stays 1.5 AU from the Solar System
 // however far spread has pulled that system in. A point no node contains is
 // used as is. The identity at spread 1.
-static RMAP::MAP::MAP_OBJECT::VEC3 Spread_Point (NODE* pSomRoot, int64_t ttNow, double dSpread, const RMAP::MAP::MAP_OBJECT::VEC3& vPoint)
+static DPOINT3 Spread_Point (NODE* pSomRoot, int64_t ttNow, double dSpread, const DPOINT3& dp3Point)
 {
-   MAT4   mTrue_Container   = Mat4_Identity ();
-   MAT4   mSpread_Container = Mat4_Identity ();
-   double dContainer        = -1.0;
+   DMATRIX44 mTrue_Container   = DMATRIX44::Identity ();
+   DMATRIX44 mSpread_Container = DMATRIX44::Identity ();
+   double    dContainer        = -1.0;
 
-   Spread_Point_Container (pSomRoot, Mat4_Identity (), Mat4_Identity (), ttNow, dSpread, vPoint, mTrue_Container, mSpread_Container, dContainer);
+   Spread_Point_Container (pSomRoot, DMATRIX44::Identity (), DMATRIX44::Identity (), ttNow, dSpread, dp3Point, mTrue_Container, mSpread_Container, dContainer);
 
-   return Mat4_Point (mSpread_Container, Mat4_Point (Mat4_Inverse (mTrue_Container), vPoint));
+   return mSpread_Container * (Mat4_Inverse (mTrue_Container) * dp3Point);
 }
 
 // Strips scale and translation from a world transform, leaving the pure
 // rotation (unit basis columns). A textured body's surface texture is mapped to
 // the unit sphere's local axes; feeding the renderer this rotation orients that
 // texture by the body's own frame instead of the render-space axes.
-static MAT4 Mat4_OrientOnly (const MAT4& m)
+static DMATRIX44 Mat4_OrientOnly (const DMATRIX44& m)
 {
-   MAT4 mOrient = Mat4_Identity ();
+   DMATRIX44 mOrient = DMATRIX44::Identity ();
 
-   double dLenX = std::sqrt (m.d[0] * m.d[0]  +  m.d[1] * m.d[1]  +  m.d[2]  * m.d[2]);
-   double dLenY = std::sqrt (m.d[4] * m.d[4]  +  m.d[5] * m.d[5]  +  m.d[6]  * m.d[6]);
-   double dLenZ = std::sqrt (m.d[8] * m.d[8]  +  m.d[9] * m.d[9]  +  m.d[10] * m.d[10]);
+   double dLenX = std::sqrt (m.adElement[0] * m.adElement[0]  +  m.adElement[1] * m.adElement[1]  +  m.adElement[2]  * m.adElement[2]);
+   double dLenY = std::sqrt (m.adElement[4] * m.adElement[4]  +  m.adElement[5] * m.adElement[5]  +  m.adElement[6]  * m.adElement[6]);
+   double dLenZ = std::sqrt (m.adElement[8] * m.adElement[8]  +  m.adElement[9] * m.adElement[9]  +  m.adElement[10] * m.adElement[10]);
 
    if (dLenX > 1.0e-12  &&  dLenY > 1.0e-12  &&  dLenZ > 1.0e-12)
    {
-      mOrient.d[0] = m.d[0] / dLenX;   mOrient.d[1] = m.d[1] / dLenX;   mOrient.d[2]  = m.d[2]  / dLenX;
-      mOrient.d[4] = m.d[4] / dLenY;   mOrient.d[5] = m.d[5] / dLenY;   mOrient.d[6]  = m.d[6]  / dLenY;
-      mOrient.d[8] = m.d[8] / dLenZ;   mOrient.d[9] = m.d[9] / dLenZ;   mOrient.d[10] = m.d[10] / dLenZ;
+      mOrient.adElement[0] = m.adElement[0] / dLenX;   mOrient.adElement[1] = m.adElement[1] / dLenX;   mOrient.adElement[2]  = m.adElement[2]  / dLenX;
+      mOrient.adElement[4] = m.adElement[4] / dLenY;   mOrient.adElement[5] = m.adElement[5] / dLenY;   mOrient.adElement[6]  = m.adElement[6]  / dLenY;
+      mOrient.adElement[8] = m.adElement[8] / dLenZ;   mOrient.adElement[9] = m.adElement[9] / dLenZ;   mOrient.adElement[10] = m.adElement[10] / dLenZ;
    }
 
    return mOrient;
 }
 
-// One straight guide, from vOrigin + vDir * dFrom to vOrigin + vDir * dTo.
+// One straight guide, from dp3Origin + dv3Dir * dFrom to dp3Origin + dv3Dir * dTo.
 struct GUIDE_LINE
 {
-   RMAP::MAP::MAP_OBJECT::VEC3   vOrigin;
-   RMAP::MAP::MAP_OBJECT::VEC3   vDir;
+   DPOINT3                       dp3Origin;
+   DVECTOR3                      dv3Dir;
    double                        dFrom;
    double                        dTo;
    RGB                           rgbColor;
 };
 
-// One guide ring, vCenter + dRadius (cos t vA + sin t vB) for t from dStart to
+// One guide ring, dp3Center + dRadius (cos t dv3A + sin t dv3B) for t from dStart to
 // dEnd, drawn with at least nSeg even steps, at key slot qwSlot.
 struct GUIDE_ARC
 {
-   RMAP::MAP::MAP_OBJECT::VEC3   vCenter;
-   RMAP::MAP::MAP_OBJECT::VEC3   vA;
-   RMAP::MAP::MAP_OBJECT::VEC3   vB;
+   DPOINT3                       dp3Center;
+   DVECTOR3                      dv3A;
+   DVECTOR3                      dv3B;
    double                        dRadius;
    double                        dStart;
    double                        dEnd;
@@ -1624,71 +1528,71 @@ struct GUIDE_ARC
 // body, 1 for a system, 4 or 6 for an orbit.
 static int Guide_Lines (const GUIDE_BUILD& Guide_Build, GUIDE_LINE aLine[6])
 {
-   const RMAP::MAP::MAP_OBJECT::VEC3& vFocus = Guide_Build.vCenter;
-   const RMAP::MAP::MAP_OBJECT::VEC3& vX     = Guide_Build.vAxisX;
-   double                             dA     = Guide_Build.dRadiusM;
-   double                             dB     = Guide_Build.dMinorM;
-   double                             dC     = std::sqrt (std::max (0.0, dA * dA - dB * dB));
-   double                             dP     = dB * dB / dA;
-   double                             dE     = dC / dA;
-   int                                nLine  = 4;
+   const DPOINT3&  dp3Focus = Guide_Build.dp3Center;
+   const DVECTOR3& dv3X     = Guide_Build.dv3AxisX;
+   double          dA       = Guide_Build.dRadiusM;
+   double          dB       = Guide_Build.dMinorM;
+   double          dC       = std::sqrt (std::max (0.0, dA * dA - dB * dB));
+   double          dP       = dB * dB / dA;
+   double          dE       = dC / dA;
+   int             nLine    = 4;
 
-   RMAP::MAP::MAP_OBJECT::VEC3 vEllipse = { vFocus.dX - vX.dX * dC, vFocus.dY - vX.dY * dC, vFocus.dZ - vX.dZ * dC };
+   DPOINT3 dp3Ellipse = { dp3Focus.dX - dv3X.dX * dC, dp3Focus.dY - dv3X.dY * dC, dp3Focus.dZ - dv3X.dZ * dC };
 
    if (Guide_Build.bSystem)
    {
-      aLine[0] = { vFocus, Guide_Build.vAxisZ, -dA, dA, GUIDE_RGB_SYSTEM_Z };
+      aLine[0] = { dp3Focus, Guide_Build.dv3AxisZ, -dA, dA, GUIDE_RGB_SYSTEM_Z };
       nLine = 1;
    }
    else if (!Guide_Build.bOrbit)
    {
       double dAxisEnd = dA * GUIDE_SURFACE_LIFT * GUIDE_AXIS_EXTEND;
 
-      aLine[0] = { vFocus, vX,                 0.0, dAxisEnd, GUIDE_RGB_X };
-      aLine[1] = { vFocus, Guide_Build.vAxisY, 0.0, dAxisEnd, GUIDE_RGB_Y };
-      aLine[2] = { vFocus, Guide_Build.vAxisZ, 0.0, dAxisEnd, GUIDE_RGB_Z };
+      aLine[0] = { dp3Focus, dv3X,                 0.0, dAxisEnd, GUIDE_RGB_X };
+      aLine[1] = { dp3Focus, Guide_Build.dv3AxisY, 0.0, dAxisEnd, GUIDE_RGB_Y };
+      aLine[2] = { dp3Focus, Guide_Build.dv3AxisZ, 0.0, dAxisEnd, GUIDE_RGB_Z };
       nLine = 3;
 
       if (Guide_Build.bBary)
       {
-         aLine[3] = { vFocus, Guide_Build.vBaryDir, 0.0, dAxisEnd, GUIDE_RGB_BARYCENTER };
+         aLine[3] = { dp3Focus, Guide_Build.dv3BaryDir, 0.0, dAxisEnd, GUIDE_RGB_BARYCENTER };
          nLine = 4;
       }
    }
    else
    {
-      aLine[0] = { vFocus,   vX,                 -(dA + dC), dA - dC, GUIDE_RGB_ORBIT_X };
-      aLine[1] = { vFocus,   Guide_Build.vAxisY, -dP,        dP,      GUIDE_RGB_ORBIT_Y };
-      aLine[2] = { vEllipse, Guide_Build.vAxisY, -dB,        dB,      GUIDE_RGB_ORBIT_MINOR };
-      aLine[3] = { vFocus,   Guide_Build.vAxisZ, -dA,        dA,      GUIDE_RGB_ORBIT_Z };
+      aLine[0] = { dp3Focus,   dv3X,                 -(dA + dC), dA - dC, GUIDE_RGB_ORBIT_X };
+      aLine[1] = { dp3Focus,   Guide_Build.dv3AxisY, -dP,        dP,      GUIDE_RGB_ORBIT_Y };
+      aLine[2] = { dp3Ellipse, Guide_Build.dv3AxisY, -dB,        dB,      GUIDE_RGB_ORBIT_MINOR };
+      aLine[3] = { dp3Focus,   Guide_Build.dv3AxisZ, -dA,        dA,      GUIDE_RGB_ORBIT_Z };
    }
 
    if (Guide_Build.bOrbit  &&  Guide_Build.bEquinox)
    {
-      RMAP::MAP::MAP_OBJECT::VEC3 vEquinox  = Guide_Build.vEquinoxDir;
-      RMAP::MAP::MAP_OBJECT::VEC3 vSolstice = Vec3_Cross (Guide_Build.vAxisZ, vEquinox);
-      double                      dCosEq    = Vec3_Dot (vEquinox, vX);
-      double                      dCosSol   = Vec3_Dot (vSolstice, vX);
+      DVECTOR3 dv3Equinox  = Guide_Build.dv3EquinoxDir;
+      DVECTOR3 dv3Solstice = Guide_Build.dv3AxisZ.Cross (dv3Equinox);
+      double   dCosEq      = dv3Equinox.Dot (dv3X);
+      double   dCosSol     = dv3Solstice.Dot (dv3X);
 
-      aLine[4] = { vFocus, vEquinox,  -dP / (1.0 - dE * dCosEq),  dP / (1.0 + dE * dCosEq),  GUIDE_RGB_EQUINOX };
-      aLine[5] = { vFocus, vSolstice, -dP / (1.0 - dE * dCosSol), dP / (1.0 + dE * dCosSol), GUIDE_RGB_SOLSTICE };
+      aLine[4] = { dp3Focus, dv3Equinox,  -dP / (1.0 - dE * dCosEq),  dP / (1.0 + dE * dCosEq),  GUIDE_RGB_EQUINOX };
+      aLine[5] = { dp3Focus, dv3Solstice, -dP / (1.0 - dE * dCosSol), dP / (1.0 + dE * dCosSol), GUIDE_RGB_SOLSTICE };
       nLine = 6;
    }
 
    return nLine;
 }
 
-// Where along a guide line the point nearest vEye lies.
-static double Guide_Line_Foot (const GUIDE_LINE& Line, const RMAP::MAP::MAP_OBJECT::VEC3& vEye)
+// Where along a guide line the point nearest dp3Eye lies.
+static double Guide_Line_Foot (const GUIDE_LINE& Line, const DPOINT3& dp3Eye)
 {
-   double dFoot = (vEye.dX - Line.vOrigin.dX) * Line.vDir.dX + (vEye.dY - Line.vOrigin.dY) * Line.vDir.dY + (vEye.dZ - Line.vOrigin.dZ) * Line.vDir.dZ;
+   double dFoot = (dp3Eye.dX - Line.dp3Origin.dX) * Line.dv3Dir.dX + (dp3Eye.dY - Line.dp3Origin.dY) * Line.dv3Dir.dY + (dp3Eye.dZ - Line.dp3Origin.dZ) * Line.dv3Dir.dZ;
 
    return std::max (Line.dFrom, std::min (Line.dTo, dFoot));
 }
 
-static RMAP::MAP::MAP_OBJECT::VEC3 Guide_Line_Point (const GUIDE_LINE& Line, double dS)
+static DPOINT3 Guide_Line_Point (const GUIDE_LINE& Line, double dS)
 {
-   return { Line.vOrigin.dX + Line.vDir.dX * dS, Line.vOrigin.dY + Line.vDir.dY * dS, Line.vOrigin.dZ + Line.vDir.dZ * dS };
+   return { Line.dp3Origin.dX + Line.dv3Dir.dX * dS, Line.dp3Origin.dY + Line.dv3Dir.dY * dS, Line.dp3Origin.dZ + Line.dv3Dir.dZ * dS };
 }
 
 // Each point's tube radius follows its own distance from the eye and the tube
@@ -1696,10 +1600,10 @@ static RMAP::MAP::MAP_OBJECT::VEC3 Guide_Line_Point (const GUIDE_LINE& Line, dou
 // a wedge. A line's points are its ends, its origin and its point nearest the
 // eye, with the spacing halved toward the origin and toward that point
 // GUIDE_HALVINGS times, which keeps every span short next to its distance.
-static std::vector<RMAP::MAP::MAP_OBJECT::VEC3> Guide_Line_Points (const GUIDE_LINE& Line, const RMAP::MAP::MAP_OBJECT::VEC3& vEye)
+static std::vector<DPOINT3> Guide_Line_Points (const GUIDE_LINE& Line, const DPOINT3& dp3Eye)
 {
    double dLength = std::max (std::fabs (Line.dFrom), std::fabs (Line.dTo));
-   double dFoot   = Guide_Line_Foot (Line, vEye);
+   double dFoot   = Guide_Line_Foot (Line, dp3Eye);
 
    std::vector<double> adS = { Line.dFrom, 0.0, dFoot, Line.dTo };
    for (int k = 0; k <= GUIDE_HALVINGS; k++)
@@ -1716,7 +1620,7 @@ static std::vector<RMAP::MAP::MAP_OBJECT::VEC3> Guide_Line_Points (const GUIDE_L
    std::sort (adS.begin (), adS.end ());
    adS.erase (std::unique (adS.begin (), adS.end ()), adS.end ());
 
-   std::vector<RMAP::MAP::MAP_OBJECT::VEC3> aPt;
+   std::vector<DPOINT3> aPt;
    aPt.reserve (adS.size ());
    for (double dS : adS)
       aPt.push_back (Guide_Line_Point (Line, dS));
@@ -1734,29 +1638,29 @@ static int Guide_Arcs (const GUIDE_BUILD& Guide_Build, GUIDE_ARC aArc[3])
 
    if (!Guide_Build.bOrbit  &&  !Guide_Build.bSystem)
    {
-      const RMAP::MAP::MAP_OBJECT::VEC3& vCenter = Guide_Build.vCenter;
-      const RMAP::MAP::MAP_OBJECT::VEC3& vX      = Guide_Build.vAxisX;
-      const RMAP::MAP::MAP_OBJECT::VEC3& vY      = Guide_Build.vAxisY;
-      const RMAP::MAP::MAP_OBJECT::VEC3& vZ      = Guide_Build.vAxisZ;
-      double                             dRadius = Guide_Build.dRadiusM * GUIDE_SURFACE_LIFT;
-      double                             dHalfPi = TWO_PI * 0.25;
+      const DPOINT3&  dp3Center = Guide_Build.dp3Center;
+      const DVECTOR3& dv3X      = Guide_Build.dv3AxisX;
+      const DVECTOR3& dv3Y      = Guide_Build.dv3AxisY;
+      const DVECTOR3& dv3Z      = Guide_Build.dv3AxisZ;
+      double          dRadius   = Guide_Build.dRadiusM * GUIDE_SURFACE_LIFT;
+      double          dHalfPi   = TWO_PI * 0.25;
 
-      aArc[0] = { vCenter, vX, vY, dRadius, 0.0,      TWO_PI,                 GUIDE_SEGMENTS,     GUIDE_RGB_EQUATOR,      5 };
-      aArc[1] = { vCenter, vX, vZ, dRadius, -dHalfPi, dHalfPi,                GUIDE_SEGMENTS / 2, GUIDE_RGB_MERIDIAN_0,   6 };
-      aArc[2] = { vCenter, vX, vZ, dRadius, dHalfPi,  dHalfPi + TWO_PI * 0.5, GUIDE_SEGMENTS / 2, GUIDE_RGB_MERIDIAN_180, 7 };
+      aArc[0] = { dp3Center, dv3X, dv3Y, dRadius, 0.0,      TWO_PI,                 GUIDE_SEGMENTS,     GUIDE_RGB_EQUATOR,      5 };
+      aArc[1] = { dp3Center, dv3X, dv3Z, dRadius, -dHalfPi, dHalfPi,                GUIDE_SEGMENTS / 2, GUIDE_RGB_MERIDIAN_0,   6 };
+      aArc[2] = { dp3Center, dv3X, dv3Z, dRadius, dHalfPi,  dHalfPi + TWO_PI * 0.5, GUIDE_SEGMENTS / 2, GUIDE_RGB_MERIDIAN_180, 7 };
       nArc = 3;
    }
 
    return nArc;
 }
 
-// Where along a guide ring the point nearest vEye lies: the eye's own angle
+// Where along a guide ring the point nearest dp3Eye lies: the eye's own angle
 // about the ring's centre, or, past either end, the nearer end.
-static double Guide_Arc_Foot (const GUIDE_ARC& Arc, const RMAP::MAP::MAP_OBJECT::VEC3& vEye)
+static double Guide_Arc_Foot (const GUIDE_ARC& Arc, const DPOINT3& dp3Eye)
 {
-   RMAP::MAP::MAP_OBJECT::VEC3 vToEye = { vEye.dX - Arc.vCenter.dX, vEye.dY - Arc.vCenter.dY, vEye.dZ - Arc.vCenter.dZ };
+   DVECTOR3 dv3ToEye = { dp3Eye.dX - Arc.dp3Center.dX, dp3Eye.dY - Arc.dp3Center.dY, dp3Eye.dZ - Arc.dp3Center.dZ };
 
-   double dT = std::fmod (std::atan2 (Vec3_Dot (vToEye, Arc.vB), Vec3_Dot (vToEye, Arc.vA)) - Arc.dStart, TWO_PI);
+   double dT = std::fmod (std::atan2 (dv3ToEye.Dot (Arc.dv3B), dv3ToEye.Dot (Arc.dv3A)) - Arc.dStart, TWO_PI);
    if (dT < 0.0)
       dT += TWO_PI;
    dT += Arc.dStart;
@@ -1767,21 +1671,21 @@ static double Guide_Arc_Foot (const GUIDE_ARC& Arc, const RMAP::MAP::MAP_OBJECT:
    return dT;
 }
 
-static RMAP::MAP::MAP_OBJECT::VEC3 Guide_Arc_Point (const GUIDE_ARC& Arc, double dT)
+static DPOINT3 Guide_Arc_Point (const GUIDE_ARC& Arc, double dT)
 {
    double dCos = std::cos (dT) * Arc.dRadius;
    double dSin = std::sin (dT) * Arc.dRadius;
 
-   return { Arc.vCenter.dX + Arc.vA.dX * dCos + Arc.vB.dX * dSin, Arc.vCenter.dY + Arc.vA.dY * dCos + Arc.vB.dY * dSin, Arc.vCenter.dZ + Arc.vA.dZ * dCos + Arc.vB.dZ * dSin };
+   return { Arc.dp3Center.dX + Arc.dv3A.dX * dCos + Arc.dv3B.dX * dSin, Arc.dp3Center.dY + Arc.dv3A.dY * dCos + Arc.dv3B.dY * dSin, Arc.dp3Center.dZ + Arc.dv3A.dZ * dCos + Arc.dv3B.dZ * dSin };
 }
 
 // A ring's points: nSeg even steps, plus its point nearest the eye with the
 // spacing halved toward it GUIDE_HALVINGS times, for the same reason as a
 // line's (Guide_Line_Points).
-static std::vector<RMAP::MAP::MAP_OBJECT::VEC3> Guide_Arc_Points (const GUIDE_ARC& Arc, const RMAP::MAP::MAP_OBJECT::VEC3& vEye)
+static std::vector<DPOINT3> Guide_Arc_Points (const GUIDE_ARC& Arc, const DPOINT3& dp3Eye)
 {
    double dSpan = (Arc.dEnd - Arc.dStart) / static_cast<double> (Arc.nSeg);
-   double dFoot = Guide_Arc_Foot (Arc, vEye);
+   double dFoot = Guide_Arc_Foot (Arc, dp3Eye);
 
    std::vector<double> adT = { dFoot };
    for (int i = 0; i <= Arc.nSeg; i++)
@@ -1800,7 +1704,7 @@ static std::vector<RMAP::MAP::MAP_OBJECT::VEC3> Guide_Arc_Points (const GUIDE_AR
    std::sort (adT.begin (), adT.end ());
    adT.erase (std::unique (adT.begin (), adT.end ()), adT.end ());
 
-   std::vector<RMAP::MAP::MAP_OBJECT::VEC3> aPt;
+   std::vector<DPOINT3> aPt;
    aPt.reserve (adT.size ());
    for (double dT : adT)
       aPt.push_back (Guide_Arc_Point (Arc, dT));
@@ -1814,24 +1718,24 @@ static std::vector<RMAP::MAP::MAP_OBJECT::VEC3> Guide_Arc_Points (const GUIDE_AR
 // the normal blue, and with bEquinox the equinox line cyan and the solstice
 // line magenta; a system's light-orange +Z line through its barycenter. Each
 // point's tube radius is dScreenFrac of its distance from the eye. Runs at the
-// flatten seam: vEye and the emitted curves are world metres (the cache keeps
+// flatten seam: dp3Eye and the emitted curves are world metres (the cache keeps
 // them there; the emit makes them submit-relative), and the rings hug the same
 // radius the sphere emit draws. A body's axes run from the centre out past the
 // surface; their inner half is occluded by the body, like each ring's far arc.
-static void Guides_Build (const GUIDE_BUILD& Guide_Build, const RMAP::MAP::MAP_OBJECT::VEC3& vEye, double dScreenFrac, std::vector<CURVE_DATA>& aCurve_Data)
+static void Guides_Build (const GUIDE_BUILD& Guide_Build, const DPOINT3& dp3Eye, double dScreenFrac, std::vector<CURVE_DATA>& aCurve_Data)
 {
-   auto fnPush = [&] (const std::vector<RMAP::MAP::MAP_OBJECT::VEC3>& aPt, const RGB& rgb, uint64_t qwSlot)
+   auto fnPush = [&] (const std::vector<DPOINT3>& aPt, const RGB& rgb, uint64_t qwSlot)
    {
       CURVE_DATA Curve_Data;
       Curve_Data.qwKey    = Guide_Build.qwKey + qwSlot;
       Curve_Data.rgbColor = rgb;
       Curve_Data.aPoints.reserve (aPt.size ());
-      for (const RMAP::MAP::MAP_OBJECT::VEC3& vPt : aPt)
+      for (const DPOINT3& dp3Pt : aPt)
       {
-         RMAP::MAP::MAP_OBJECT::VEC3 vToEye = { vPt.dX - vEye.dX, vPt.dY - vEye.dY, vPt.dZ - vEye.dZ };
+         DVECTOR3 dv3ToEye = { dp3Pt.dX - dp3Eye.dX, dp3Pt.dY - dp3Eye.dY, dp3Pt.dZ - dp3Eye.dZ };
          CURVE_POINT Curve_Point;
-         Curve_Point.vPosition = vPt;
-         Curve_Point.fRadius   = static_cast<float> (dScreenFrac * vToEye.Length ());
+         Curve_Point.dp3Position = dp3Pt;
+         Curve_Point.fRadius     = static_cast<float> (dScreenFrac * dv3ToEye.Length ());
          Curve_Data.aPoints.push_back (Curve_Point);
       }
       aCurve_Data.push_back (std::move (Curve_Data));
@@ -1845,13 +1749,13 @@ static void Guides_Build (const GUIDE_BUILD& Guide_Build, const RMAP::MAP::MAP_O
    int        nLine = Guide_Lines (Guide_Build, aLine);
 
    for (int n = 0; n < nLine; n++)
-      fnPush (Guide_Line_Points (aLine[n], vEye), aLine[n].rgbColor, Guide_Build.bSystem ? 0 : static_cast<uint64_t> (n + 1));
+      fnPush (Guide_Line_Points (aLine[n], dp3Eye), aLine[n].rgbColor, Guide_Build.bSystem ? 0 : static_cast<uint64_t> (n + 1));
 
    GUIDE_ARC aArc[3];
    int       nArc = Guide_Arcs (Guide_Build, aArc);
 
    for (int n = 0; n < nArc; n++)
-      fnPush (Guide_Arc_Points (aArc[n], vEye), aArc[n].rgbColor, aArc[n].qwSlot);
+      fnPush (Guide_Arc_Points (aArc[n], dp3Eye), aArc[n].rgbColor, aArc[n].qwSlot);
 }
 
 // A body's drawn diameter in pixels; from inside, the body spans a half turn.
@@ -1900,15 +1804,15 @@ static const uint8_t* Resource_Texture (VIEWPORT::COMPOSITOR_STATE& rState, RESO
 // orbit, the equinox direction in place of the barycenter's.
 static void Guide_Axes (const GUIDE_BUILD& Guide_Build, double adAxis[12])
 {
-   const RMAP::MAP::MAP_OBJECT::VEC3* avAxis[4] = { &Guide_Build.vAxisX, &Guide_Build.vAxisY, &Guide_Build.vAxisZ, Guide_Build.bOrbit ? &Guide_Build.vEquinoxDir : &Guide_Build.vBaryDir };
-   bool                               bFourth   = Guide_Build.bOrbit ? Guide_Build.bEquinox : Guide_Build.bBary;
+   const DVECTOR3* apdv3Axis[4] = { &Guide_Build.dv3AxisX, &Guide_Build.dv3AxisY, &Guide_Build.dv3AxisZ, Guide_Build.bOrbit ? &Guide_Build.dv3EquinoxDir : &Guide_Build.dv3BaryDir };
+   bool            bFourth      = Guide_Build.bOrbit ? Guide_Build.bEquinox : Guide_Build.bBary;
 
    for (int i = 0; i < 4; i++)
    {
       bool bAxis = (i < 3  ||  bFourth);
-      adAxis[i * 3 + 0] = bAxis ? avAxis[i]->dX : 0.0;
-      adAxis[i * 3 + 1] = bAxis ? avAxis[i]->dY : 0.0;
-      adAxis[i * 3 + 2] = bAxis ? avAxis[i]->dZ : 0.0;
+      adAxis[i * 3 + 0] = bAxis ? apdv3Axis[i]->dX : 0.0;
+      adAxis[i * 3 + 1] = bAxis ? apdv3Axis[i]->dY : 0.0;
+      adAxis[i * 3 + 2] = bAxis ? apdv3Axis[i]->dZ : 0.0;
    }
 }
 
@@ -1930,18 +1834,18 @@ static double Guide_Reach (const GUIDE_BUILD& Guide_Build)
 
 // How near the guides come to the eye: each line and ring measured directly at
 // its point nearest the eye, floored at the finest point spacing. Metres.
-static double Guide_Near (const GUIDE_BUILD& Guide_Build, const RMAP::MAP::MAP_OBJECT::VEC3& vEye, double dReach)
+static double Guide_Near (const GUIDE_BUILD& Guide_Build, const DPOINT3& dp3Eye, double dReach)
 {
    GUIDE_LINE aLine[6];
    int        nLine = Guide_Lines (Guide_Build, aLine);
    GUIDE_ARC  aArc[3];
    int        nArc  = Guide_Arcs (Guide_Build, aArc);
-   double     dNear = Vec3_Distance (vEye, Guide_Build.vCenter) + dReach;
+   double     dNear = dp3Eye.Distance (Guide_Build.dp3Center) + dReach;
 
    for (int n = 0; n < nLine; n++)
-      dNear = std::min (dNear, Vec3_Distance (vEye, Guide_Line_Point (aLine[n], Guide_Line_Foot (aLine[n], vEye))));
+      dNear = std::min (dNear, dp3Eye.Distance (Guide_Line_Point (aLine[n], Guide_Line_Foot (aLine[n], dp3Eye))));
    for (int n = 0; n < nArc; n++)
-      dNear = std::min (dNear, Vec3_Distance (vEye, Guide_Arc_Point (aArc[n], Guide_Arc_Foot (aArc[n], vEye))));
+      dNear = std::min (dNear, dp3Eye.Distance (Guide_Arc_Point (aArc[n], Guide_Arc_Foot (aArc[n], dp3Eye))));
 
    return std::max (dNear, dReach * std::ldexp (1.0, -GUIDE_HALVINGS));
 }
@@ -1950,7 +1854,7 @@ static double Guide_Near (const GUIDE_BUILD& Guide_Build, const RMAP::MAP::MAP_O
 // drops every other orbit's; a body's guides are all kept. Every orbit shares
 // its star as a focus, so all of them at once is a starburst; this stands in
 // for selecting an orbit. Metres.
-static void Guides_Orbit_Nearest (std::vector<GUIDE_BUILD>& aGuide_Build, const RMAP::MAP::MAP_OBJECT::VEC3& vEye)
+static void Guides_Orbit_Nearest (std::vector<GUIDE_BUILD>& aGuide_Build, const DPOINT3& dp3Eye)
 {
    const GUIDE_BUILD* pNearest = nullptr;
    double             dNearest = 0.0;
@@ -1959,7 +1863,7 @@ static void Guides_Orbit_Nearest (std::vector<GUIDE_BUILD>& aGuide_Build, const 
    {
       if (Guide_Build.bOrbit)
       {
-         double dEye = Vec3_Distance (Guide_Build.vHead, vEye);
+         double dEye = Guide_Build.dp3Head.Distance (dp3Eye);
 
          if (!pNearest  ||  dEye < dNearest)
          {
@@ -1980,7 +1884,7 @@ static void Guides_Orbit_Nearest (std::vector<GUIDE_BUILD>& aGuide_Build, const 
 // its length times the thickness fraction, which shows most at the nearest
 // point; it also moves where the guides pack their points. dNear is the
 // guides' nearest distance to the eye (Guide_Near). Metres.
-static double Guide_Error (const VIEWPORT::COMPOSITOR_STATE::SURFACE_CACHE& Surface_Cache, const RMAP::MAP::MAP_OBJECT::VEC3& vCenter, const double adAxis[12], double dReach, const RMAP::MAP::MAP_OBJECT::VEC3& vEye, double dNear, double dScreenFrac, double dPixelPerRad)
+static double Guide_Error (const VIEWPORT::COMPOSITOR_STATE::SURFACE_CACHE& Surface_Cache, const DPOINT3& dp3Center, const double adAxis[12], double dReach, const DPOINT3& dp3Eye, double dNear, double dScreenFrac, double dPixelPerRad)
 {
    double dError = CURVE_UNBUILT_PX;
 
@@ -1990,9 +1894,9 @@ static double Guide_Error (const VIEWPORT::COMPOSITOR_STATE::SURFACE_CACHE& Surf
       for (int i = 0; i < 12; i++)
          dTurn = std::max (dTurn, std::fabs (adAxis[i] - Surface_Cache.adAxis[i]));
 
-      double dMove    = Vec3_Distance (vCenter, Surface_Cache.vCenter) + dTurn * dReach + std::fabs (dReach - Surface_Cache.dReach);
+      double dMove    = dp3Center.Distance (Surface_Cache.dp3Center) + dTurn * dReach + std::fabs (dReach - Surface_Cache.dReach);
       double dShapePx = dMove / dNear * dPixelPerRad;
-      double dThickPx = 2.0 * dScreenFrac * dPixelPerRad * Vec3_Distance (vEye, Surface_Cache.vEye) / dNear;
+      double dThickPx = 2.0 * dScreenFrac * dPixelPerRad * dp3Eye.Distance (Surface_Cache.dp3Eye) / dNear;
 
       dError = std::max (dShapePx, dThickPx);
    }
@@ -2003,11 +1907,11 @@ static double Guide_Error (const VIEWPORT::COMPOSITOR_STATE::SURFACE_CACHE& Surf
 // An orbit's strength, 0 (not drawn) to 1, from the camera's distance to the
 // parent system's centre vOrigin (see TRAIL_FADE_*); dRatio and dSize_Parent
 // as TRAIL_BUILD. Its trail and its guides share it. Metres.
-static double Orbit_Fade (const RMAP::MAP::MAP_OBJECT::VEC3& vOrigin, double dRatio, double dSize_Parent, const RMAP::MAP::MAP_OBJECT::VEC3& vEye)
+static double Orbit_Fade (const DPOINT3& dp3Origin, double dRatio, double dSize_Parent, const DPOINT3& dp3Eye)
 {
    double dLead  = TRAIL_LEAD_MIN;
    double dFade  = 0.0;
-   double dEye   = Vec3_Distance (vEye, vOrigin);
+   double dEye   = dp3Eye.Distance (dp3Origin);
    double dFull  = dSize_Parent;
 
    if (dRatio > 0.0)
@@ -2023,11 +1927,11 @@ static double Orbit_Fade (const RMAP::MAP::MAP_OBJECT::VEC3& vOrigin, double dRa
    return std::round (dFade * TRAIL_FADE_STEPS) / TRAIL_FADE_STEPS;
 }
 
-static double Trail_Fade (const TRAIL_BUILD& Trail_Build, const RMAP::MAP::MAP_OBJECT::VEC3& vEye)
+static double Trail_Fade (const TRAIL_BUILD& Trail_Build, const DPOINT3& dp3Eye)
 {
-   RMAP::MAP::MAP_OBJECT::VEC3 vOrigin = { Trail_Build.mParent.d[12], Trail_Build.mParent.d[13], Trail_Build.mParent.d[14] };
+   DPOINT3 dp3Origin = { Trail_Build.mParent.adElement[12], Trail_Build.mParent.adElement[13], Trail_Build.mParent.adElement[14] };
 
-   return Orbit_Fade (vOrigin, Trail_Build.dRatio, Trail_Build.dSize_Parent, vEye);
+   return Orbit_Fade (dp3Origin, Trail_Build.dRatio, Trail_Build.dSize_Parent, dp3Eye);
 }
 
 // How far, in pixels, a drawn trail is from the trail a rebuild would draw now.
@@ -2038,14 +1942,14 @@ static double Trail_Fade (const TRAIL_BUILD& Trail_Build, const RMAP::MAP::MAP_O
 // moved since, so the worst point is the one that was nearest: the eye's move
 // over that nearest distance bounds the thickness change. A trail never built,
 // or built at another spread or length, has CURVE_UNBUILT_PX of drift. Metres.
-static double Trail_Error (const TRAIL_BUILD& Trail_Build, const VIEWPORT::COMPOSITOR_STATE::TRAIL_CACHE& Trail_Cache, const RMAP::MAP::MAP_OBJECT::VEC3& vEye, double dPixelPerRad, double dTrailLength)
+static double Trail_Error (const TRAIL_BUILD& Trail_Build, const VIEWPORT::COMPOSITOR_STATE::TRAIL_CACHE& Trail_Cache, const DPOINT3& dp3Eye, double dPixelPerRad, double dTrailLength)
 {
    double dError = CURVE_UNBUILT_PX;
 
    if (Trail_Cache.bBuilt  &&  Trail_Cache.dFactor == Trail_Build.dFactor  &&  Trail_Cache.dTrailLength == dTrailLength)
    {
-      RMAP::MAP::MAP_OBJECT::VEC3 vOrigin = { Trail_Build.mParent.d[12], Trail_Build.mParent.d[13], Trail_Build.mParent.d[14] };
-      RMAP::MAP::MAP_OBJECT::VEC3 vHead   = { Trail_Build.vHead.dX - vOrigin.dX, Trail_Build.vHead.dY - vOrigin.dY, Trail_Build.vHead.dZ - vOrigin.dZ };
+      DPOINT3  dp3Origin = { Trail_Build.mParent.adElement[12], Trail_Build.mParent.adElement[13], Trail_Build.mParent.adElement[14] };
+      DVECTOR3 dv3Head   = { Trail_Build.dp3Head.dX - dp3Origin.dX, Trail_Build.dp3Head.dY - dp3Origin.dY, Trail_Build.dp3Head.dZ - dp3Origin.dZ };
 
       double adBasis[9];
       Mat4_Basis (Trail_Build.mParent, adBasis);
@@ -2054,11 +1958,11 @@ static double Trail_Error (const TRAIL_BUILD& Trail_Build, const VIEWPORT::COMPO
       for (int i = 0; i < 9; i++)
          dTurn = std::max (dTurn, std::fabs (adBasis[i] - Trail_Cache.adBasis[i]));
 
-      double dShift   = Vec3_Distance (vEye, Trail_Cache.vEye);
+      double dShift   = dp3Eye.Distance (Trail_Cache.dp3Eye);
       double dNearWas = std::max (Trail_Cache.dEyeNear, 1.0e-6);
       double dNear    = std::max (dNearWas - dShift, 1.0e-6);
 
-      double dMove    = Vec3_Distance (vOrigin, Trail_Cache.vOrigin) + Vec3_Distance (vHead, Trail_Cache.vHead) + dTurn * Trail_Cache.dReach;
+      double dMove    = dp3Origin.Distance (Trail_Cache.dp3Origin) + (dv3Head - Trail_Cache.dv3Head).Length () + dTurn * Trail_Cache.dReach;
       double dRatio   = std::max ((dNearWas + dShift) / dNearWas, dNearWas / dNear);
       double dShapePx = dMove / std::max (dNear, Trail_Cache.dReach * CURVE_NEAR_FLOOR) * dPixelPerRad;
       double dThickPx = 2.0 * Trail_Build.dScreenFrac * dPixelPerRad * (dRatio - 1.0);
@@ -2069,17 +1973,17 @@ static double Trail_Error (const TRAIL_BUILD& Trail_Build, const VIEWPORT::COMPO
    return dError;
 }
 
-// The distance from vPoint to the segment vA-vB. Metres.
-static double Segment_Distance (const RMAP::MAP::MAP_OBJECT::VEC3& vPoint, const RMAP::MAP::MAP_OBJECT::VEC3& vA, const RMAP::MAP::MAP_OBJECT::VEC3& vB)
+// The distance from dp3Point to the segment dv3A-dv3B. Metres.
+static double Segment_Distance (const DPOINT3& dp3Point, const DPOINT3& dp3A, const DPOINT3& dp3B)
 {
-   double dABx = vB.dX - vA.dX, dABy = vB.dY - vA.dY, dABz = vB.dZ - vA.dZ;
-   double dAPx = vPoint.dX - vA.dX, dAPy = vPoint.dY - vA.dY, dAPz = vPoint.dZ - vA.dZ;
+   double dABx = dp3B.dX - dp3A.dX, dABy = dp3B.dY - dp3A.dY, dABz = dp3B.dZ - dp3A.dZ;
+   double dAPx = dp3Point.dX - dp3A.dX, dAPy = dp3Point.dY - dp3A.dY, dAPz = dp3Point.dZ - dp3A.dZ;
    double dLen2 = dABx * dABx + dABy * dABy + dABz * dABz;
    double dT    = (dLen2 > 0.0) ? std::min (std::max ((dAPx * dABx + dAPy * dABy + dAPz * dABz) / dLen2, 0.0), 1.0) : 0.0;
 
-   RMAP::MAP::MAP_OBJECT::VEC3 vNear = { vA.dX + dABx * dT, vA.dY + dABy * dT, vA.dZ + dABz * dT };
+   DPOINT3 dp3Near = { dp3A.dX + dABx * dT, dp3A.dY + dABy * dT, dp3A.dZ + dABz * dT };
 
-   return Vec3_Distance (vPoint, vNear);
+   return dp3Point.Distance (dp3Near);
 }
 
 // One point on a trail being built: where the orbit is at eccentric anomaly dE,
@@ -2089,15 +1993,15 @@ struct TRAIL_POINT
 {
    double                        dE;
    double                        dT;
-   RMAP::MAP::MAP_OBJECT::VEC3   vPosition;
+   DPOINT3                       dp3Position;
 };
 
 static TRAIL_POINT Trail_Point (const TRAIL_BUILD& Trail_Build, int64_t ttNow, double dE, double dT)
 {
    TRAIL_POINT Point;
-   Point.dE        = dE;
-   Point.dT        = dT;
-   Point.vPosition = Mat4_Point (Trail_Build.mParent, Trail_Build.pCelestial->OrbitTrailPoint (dE, Trail_Build.qOrbit) * Trail_Build.dFactor);
+   Point.dE          = dE;
+   Point.dT          = dT;
+   Point.dp3Position = Trail_Build.mParent * Map_Point (Trail_Build.pCelestial->OrbitTrailPoint (dE, Trail_Build.qOrbit) * Trail_Build.dFactor);
 
    return Point;
 }
@@ -2106,25 +2010,25 @@ static TRAIL_POINT Trail_Point (const TRAIL_BUILD& Trail_Build, int64_t ttNow, d
 // it is long against its camera distance (see TRAIL_SPLIT_RATIO). Each emitted
 // point's tube radius is dScreenFrac of its own camera distance, tapered toward
 // the tail.
-static void Trail_Segment (const TRAIL_BUILD& Trail_Build, int64_t ttNow, const RMAP::MAP::MAP_OBJECT::VEC3& vEye, const TRAIL_POINT& Point_A, const TRAIL_POINT& Point_B, int nDepth, VIEWPORT::COMPOSITOR_STATE::TRAIL_CACHE& Trail_Cache, double& dEyeNear)
+static void Trail_Segment (const TRAIL_BUILD& Trail_Build, int64_t ttNow, const DPOINT3& dp3Eye, const TRAIL_POINT& Point_A, const TRAIL_POINT& Point_B, int nDepth, VIEWPORT::COMPOSITOR_STATE::TRAIL_CACHE& Trail_Cache, double& dEyeNear)
 {
-   double dLength = Vec3_Distance (Point_A.vPosition, Point_B.vPosition);
-   double dEye    = Segment_Distance (vEye, Point_A.vPosition, Point_B.vPosition);
+   double dLength = Point_A.dp3Position.Distance (Point_B.dp3Position);
+   double dEye    = Segment_Distance (dp3Eye, Point_A.dp3Position, Point_B.dp3Position);
 
    if (nDepth < TRAIL_SPLIT_DEPTH  &&  Trail_Cache.aPoints.size () < TRAIL_POINT_MAX  &&  dLength > TRAIL_SPLIT_RATIO * dEye)
    {
       TRAIL_POINT Point_Mid = Trail_Point (Trail_Build, ttNow, 0.5 * (Point_A.dE + Point_B.dE), 0.5 * (Point_A.dT + Point_B.dT));
 
-      Trail_Segment (Trail_Build, ttNow, vEye, Point_A,   Point_Mid, nDepth + 1, Trail_Cache, dEyeNear);
-      Trail_Segment (Trail_Build, ttNow, vEye, Point_Mid, Point_B,   nDepth + 1, Trail_Cache, dEyeNear);
+      Trail_Segment (Trail_Build, ttNow, dp3Eye, Point_A,   Point_Mid, nDepth + 1, Trail_Cache, dEyeNear);
+      Trail_Segment (Trail_Build, ttNow, dp3Eye, Point_Mid, Point_B,   nDepth + 1, Trail_Cache, dEyeNear);
    }
    else
    {
-      double dEyePoint = Vec3_Distance (Point_B.vPosition, vEye);
+      double dEyePoint = Point_B.dp3Position.Distance (dp3Eye);
 
       CURVE_POINT Curve_Point;
-      Curve_Point.vPosition = Point_B.vPosition;
-      Curve_Point.fRadius   = static_cast<float> (Trail_Build.dScreenFrac * dEyePoint * (1.0 - Point_B.dT));
+      Curve_Point.dp3Position = Point_B.dp3Position;
+      Curve_Point.fRadius     = static_cast<float> (Trail_Build.dScreenFrac * dEyePoint * (1.0 - Point_B.dT));
       Trail_Cache.aPoints.push_back (Curve_Point);
 
       dEyeNear = std::min (dEyeNear, dEyePoint);
@@ -2136,44 +2040,44 @@ static void Trail_Segment (const TRAIL_BUILD& Trail_Build, int64_t ttNow, const 
 // tube radius is dScreenFrac of its own camera distance -- a constant on-screen
 // thickness the whole length of the trail -- tapering toward the tail. Segments
 // near the camera are split (see TRAIL_SPLIT_RATIO). Metres.
-static void Trail_Compute (const TRAIL_BUILD& Trail_Build, int64_t ttNow, double dTrailLength, const RMAP::MAP::MAP_OBJECT::VEC3& vEye, VIEWPORT::COMPOSITOR_STATE::TRAIL_CACHE& Trail_Cache)
+static void Trail_Compute (const TRAIL_BUILD& Trail_Build, int64_t ttNow, double dTrailLength, const DPOINT3& dp3Eye, VIEWPORT::COMPOSITOR_STATE::TRAIL_CACHE& Trail_Cache)
 {
-   RMAP::MAP::MAP_OBJECT::VEC3 vOrigin = { Trail_Build.mParent.d[12], Trail_Build.mParent.d[13], Trail_Build.mParent.d[14] };
+   DPOINT3 dp3Origin = { Trail_Build.mParent.adElement[12], Trail_Build.mParent.adElement[13], Trail_Build.mParent.adElement[14] };
 
    int    nTrailPoints = std::max (1, static_cast<int> (std::lround (TRAIL_SEGMENTS * dTrailLength)));
-   double dReach       = Vec3_Distance (Trail_Build.vHead, vOrigin);
+   double dReach       = Trail_Build.dp3Head.Distance (dp3Origin);
 
    Trail_Cache.aPoints.clear ();
    Trail_Cache.aPoints.reserve (nTrailPoints + 1);
 
-   double dEyeNear = Vec3_Distance (Trail_Build.vHead, vEye);
+   double dEyeNear = Trail_Build.dp3Head.Distance (dp3Eye);
 
    CURVE_POINT Curve_Point_Head;
-   Curve_Point_Head.vPosition = Trail_Build.vHead;
-   Curve_Point_Head.fRadius   = static_cast<float> (Trail_Build.dScreenFrac * dEyeNear);
+   Curve_Point_Head.dp3Position = Trail_Build.dp3Head;
+   Curve_Point_Head.fRadius     = static_cast<float> (Trail_Build.dScreenFrac * dEyeNear);
    Trail_Cache.aPoints.push_back (Curve_Point_Head);
 
    RMAP::MAP::MAP_OBJECT_CELESTIAL::ORBIT_POSITION pos;
 
    if (Trail_Build.pCelestial->PositionAtTick (ttNow, pos))
    {
-      TRAIL_POINT Point_Prev = { pos.dE, 0.0, Trail_Build.vHead };
+      TRAIL_POINT Point_Prev = { pos.dE, 0.0, Trail_Build.dp3Head };
 
       for (int i = 1; i <= nTrailPoints; i++)
       {
          TRAIL_POINT Point_Next = Trail_Point (Trail_Build, ttNow, pos.dE - dTrailLength * TWO_PI * static_cast<double> (i) / static_cast<double> (nTrailPoints), static_cast<double> (i) / static_cast<double> (nTrailPoints));
 
-         Trail_Segment (Trail_Build, ttNow, vEye, Point_Prev, Point_Next, 0, Trail_Cache, dEyeNear);
+         Trail_Segment (Trail_Build, ttNow, dp3Eye, Point_Prev, Point_Next, 0, Trail_Cache, dEyeNear);
 
-         dReach     = std::max (dReach, Vec3_Distance (Point_Next.vPosition, vOrigin));
+         dReach     = std::max (dReach, Point_Next.dp3Position.Distance (dp3Origin));
          Point_Prev = Point_Next;
       }
    }
 
-   Trail_Cache.vOrigin      = vOrigin;
-   Trail_Cache.vHead        = { Trail_Build.vHead.dX - vOrigin.dX, Trail_Build.vHead.dY - vOrigin.dY, Trail_Build.vHead.dZ - vOrigin.dZ };
+   Trail_Cache.dp3Origin    = dp3Origin;
+   Trail_Cache.dv3Head      = { Trail_Build.dp3Head.dX - dp3Origin.dX, Trail_Build.dp3Head.dY - dp3Origin.dY, Trail_Build.dp3Head.dZ - dp3Origin.dZ };
    Trail_Cache.dReach       = dReach;
-   Trail_Cache.vEye         = vEye;
+   Trail_Cache.dp3Eye       = dp3Eye;
    Trail_Cache.dEyeNear     = dEyeNear;
    Trail_Cache.dFactor      = Trail_Build.dFactor;
    Trail_Cache.dTrailLength = dTrailLength;
@@ -2187,7 +2091,7 @@ static void Trail_Compute (const TRAIL_BUILD& Trail_Build, int64_t ttNow, double
 // strength. A trail not rebuilt is re-emitted from its cache unchanged. Inside a
 // body's atmosphere, or at a trail length of 0, no trail is drawn. vEye and the
 // cache are world metres.
-static void Trails_Build (const std::vector<TRAIL_BUILD>& aTrail_Build, VIEWPORT::COMPOSITOR_STATE& rState, int64_t ttNow, const RMAP::MAP::MAP_OBJECT::VEC3& vEye, const RMAP::MAP::MAP_OBJECT::VEC3& vSubmit, double dPixelPerRad, double dTrailLength, bool bAtmosphere, std::vector<CURVE_DATA>& aCurve_Data)
+static void Trails_Build (const std::vector<TRAIL_BUILD>& aTrail_Build, VIEWPORT::COMPOSITOR_STATE& rState, int64_t ttNow, const DPOINT3& dp3Eye, const DPOINT3& dp3Submit, double dPixelPerRad, double dTrailLength, bool bAtmosphere, std::vector<CURVE_DATA>& aCurve_Data)
 {
    struct TRAIL_STALE
    {
@@ -2206,11 +2110,11 @@ static void Trails_Build (const std::vector<TRAIL_BUILD>& aTrail_Build, VIEWPORT
       apTrail_Cache[i]   = &Trail_Cache;
 
       if (!bAtmosphere  &&  dTrailLength > 0.0)
-         adFade[i] = Trail_Fade (aTrail_Build[i], vEye);
+         adFade[i] = Trail_Fade (aTrail_Build[i], dp3Eye);
 
       if (adFade[i] > 0.0)
       {
-         double dError = Trail_Error (aTrail_Build[i], Trail_Cache, vEye, dPixelPerRad, dTrailLength);
+         double dError = Trail_Error (aTrail_Build[i], Trail_Cache, dp3Eye, dPixelPerRad, dTrailLength);
          if (dError >= TRAIL_PREBUILD_PX)
             aStale.push_back ({ i, dError });
       }
@@ -2220,7 +2124,7 @@ static void Trails_Build (const std::vector<TRAIL_BUILD>& aTrail_Build, VIEWPORT
    std::partial_sort (aStale.begin (), aStale.begin () + nBuild, aStale.end (), [] (const TRAIL_STALE& a, const TRAIL_STALE& b) { return a.dError > b.dError; });
 
    for (size_t i = 0; i < nBuild; i++)
-      Trail_Compute (aTrail_Build[aStale[i].nIx], ttNow, dTrailLength, vEye, *apTrail_Cache[aStale[i].nIx]);
+      Trail_Compute (aTrail_Build[aStale[i].nIx], ttNow, dTrailLength, dp3Eye, *apTrail_Cache[aStale[i].nIx]);
 
    for (size_t i = 0; i < aTrail_Build.size (); i++)
    {
@@ -2235,8 +2139,8 @@ static void Trails_Build (const std::vector<TRAIL_BUILD>& aTrail_Build, VIEWPORT
          for (const CURVE_POINT& Point : Trail_Cache.aPoints)
          {
             CURVE_POINT Curve_Point;
-            Curve_Point.vPosition = Submit_Relative (vSubmit, Point.vPosition);
-            Curve_Point.fRadius   = Point.fRadius;
+            Curve_Point.dp3Position = Submit_Relative (dp3Submit, Point.dp3Position);
+            Curve_Point.fRadius     = Point.fRadius;
             Curve_Data.aPoints.push_back (Curve_Point);
          }
          aCurve_Data.push_back (std::move (Curve_Data));
@@ -2361,14 +2265,14 @@ static double Model_Radius (NODE* pNode)
 
 // glTF Y-up to Z-up is Rx(+90), (x, y, z) -> (x, -z, y). Its inverse cancels
 // that conversion when a tileset says its content is already Z-up.
-static MAT4 Mat4_Gltf_ZUp_Inverse ()
+static DMATRIX44 Mat4_Gltf_ZUp_Inverse ()
 {
-   MAT4 m = {};
+   DMATRIX44 m = {};
 
-   m.d[0]  = 1.0;
-   m.d[6]  = -1.0;
-   m.d[9]  = 1.0;
-   m.d[15] = 1.0;
+   m.adElement[0]  = 1.0;
+   m.adElement[6]  = -1.0;
+   m.adElement[9]  = 1.0;
+   m.adElement[15] = 1.0;
 
    return m;
 }
@@ -2439,31 +2343,31 @@ static bool Tile_Held (const std::string& sUrl, void* pUser)
 
 // The view frustum in world metres: four side planes through the eye and a
 // near plane through it, normals pointing in.
-static void Tile_Frustum (const RMAP::MAP::MAP_OBJECT::VEC3& vEye, const CAMERA_DATA& Camera, TILESET_FRUSTUM& Frustum)
+static void Tile_Frustum (const DPOINT3& dp3Eye, const CAMERA_DATA& Camera, TILESET_FRUSTUM& Frustum)
 {
-   RMAP::MAP::MAP_OBJECT::VEC3 vForward = Vec3_Unit (Camera.vDirection, { 1.0, 0.0, 0.0 });
-   RMAP::MAP::MAP_OBJECT::VEC3 vUp      = Camera_ScreenUp (Camera.vDirection, Camera.vUp);
-   RMAP::MAP::MAP_OBJECT::VEC3 vRight   = Vec3_Unit (Vec3_Cross (vForward, vUp), { 0.0, 1.0, 0.0 });
-   double                      dTanY    = std::tan (static_cast<double> (Camera.fFovY) * 0.5);
-   double                      dTanX    = dTanY * static_cast<double> (Camera.fAspect);
-   RMAP::MAP::MAP_OBJECT::VEC3 avNormal[5] =
+   DVECTOR3 dv3Forward = Vec3_Unit (Camera.dv3Direction, { 1.0, 0.0, 0.0 });
+   DVECTOR3 dv3Up      = Camera_ScreenUp (Camera.dv3Direction, Camera.dv3Up);
+   DVECTOR3 dv3Right   = Vec3_Unit (dv3Forward.Cross (dv3Up), { 0.0, 1.0, 0.0 });
+   double   dTanY    = std::tan (static_cast<double> (Camera.fFovY) * 0.5);
+   double   dTanX    = dTanY * static_cast<double> (Camera.fAspect);
+   DVECTOR3 adv3Normal[5] =
    {
-      vForward * dTanX + vRight * -1.0,
-      vForward * dTanX + vRight,
-      vForward * dTanY + vUp * -1.0,
-      vForward * dTanY + vUp,
-      vForward,
+      dv3Forward * dTanX + dv3Right * -1.0,
+      dv3Forward * dTanX + dv3Right,
+      dv3Forward * dTanY + dv3Up * -1.0,
+      dv3Forward * dTanY + dv3Up,
+      dv3Forward,
    };
 
    Frustum.nPlane = 5;
    for (int i = 0; i < Frustum.nPlane; i++)
    {
-      RMAP::MAP::MAP_OBJECT::VEC3 vNormal = Vec3_Unit (avNormal[i], vForward);
+      DVECTOR3 dv3Normal = Vec3_Unit (adv3Normal[i], dv3Forward);
 
-      Frustum.adPlane[i][0] = vNormal.dX;
-      Frustum.adPlane[i][1] = vNormal.dY;
-      Frustum.adPlane[i][2] = vNormal.dZ;
-      Frustum.adPlane[i][3] = -Vec3_Dot (vNormal, vEye);
+      Frustum.adPlane[i][0] = dv3Normal.dX;
+      Frustum.adPlane[i][1] = dv3Normal.dY;
+      Frustum.adPlane[i][2] = dv3Normal.dZ;
+      Frustum.adPlane[i][3] = -dv3Normal.Dot (dp3Eye.Vector ());
    }
 }
 
@@ -2471,7 +2375,7 @@ static void Tile_Frustum (const RMAP::MAP::MAP_OBJECT::VEC3& vEye, const CAMERA_
 // distance selects. Each content URL is its own hold, asked again every frame
 // it is still wanted. New loads start nearest first, while fewer than
 // TILESET_LOAD_MAX of this node's are loading.
-static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset, VIEWPORT::COMPOSITOR_STATE& rState, RESOURCE_MANAGER* pResource_Manager, const RMAP::MAP::MAP_OBJECT::VEC3& vEye, double dPixelPerRad, const TILESET_FRUSTUM* pFrustum, std::vector<MESH_BUILD>& aMesh, double& dMaxReach)
+static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset, VIEWPORT::COMPOSITOR_STATE& rState, RESOURCE_MANAGER* pResource_Manager, const DPOINT3& dp3Eye, double dPixelPerRad, const TILESET_FRUSTUM* pFrustum, std::vector<MESH_BUILD>& aMesh, double& dMaxReach)
 {
    NODE*          pNode      = Model_Build.pNode;
    FABRIC*        pFabric    = pNode->Fabric ();
@@ -2479,7 +2383,7 @@ static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset
    TILE_HOLD_MAP& mapHold    = rState.m_mapHold_Tile[pNode];
    TILE_QUERY     Query;
    std::vector<TILESET_DRAW> aDraw;
-   double         adEye[3]   = { vEye.dX, vEye.dY, vEye.dZ, };
+   double         adEye[3]   = { dp3Eye.dX, dp3Eye.dY, dp3Eye.dZ, };
    double         dReach     = 0.0;
    int            nLoading   = 0;
 
@@ -2523,7 +2427,7 @@ static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset
       {
          VIEWPORT::COMPOSITOR_STATE::TILE_HOLD& Tile   = it->second;
          const GLTF_RENDER_MODEL*               pModel = Tile.Hold.pResource->pModel;
-         MAT4                                   mTile  = Draw.bContentZUp ? Mat4_Multiply (Draw.mWorld, Mat4_Gltf_ZUp_Inverse ()) : Draw.mWorld;
+         DMATRIX44                              mTile  = Draw.bContentZUp ? (Draw.mWorld * Mat4_Gltf_ZUp_Inverse ()) : Draw.mWorld;
          size_t                                 nMesh  = 0;
 
          while (Tile.aDrawIx.size () < pModel->aMesh.size ())
@@ -2535,13 +2439,13 @@ static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset
 
          for (const MESH_DATA& draw : pModel->aMesh)
          {
-            MAT4 mLocal;
+            DMATRIX44 mLocal;
 
             for (int j = 0; j < 16; j++)
-               mLocal.d[j] = draw.mWorld.f[j];
+               mLocal.adElement[j] = draw.mWorld.afElement[j];
 
             MESH_BUILD mb;
-            mb.mWorld         = Mat4_Multiply (mTile, mLocal);
+            mb.mWorld         = mTile * mLocal;
             mb.pSrc           = &draw;
             mb.pInstanceOwner = (draw.nSkin >= 0) ? nullptr : pNode;
             mb.nDrawIx        = Tile.aDrawIx[nMesh];
@@ -2549,8 +2453,8 @@ static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset
             nMesh++;
          }
 
-         RMAP::MAP::MAP_OBJECT::VEC3 vCenter    = Mat4_Point (mTile, pModel->vCenter);
-         double                      dMeshReach = vCenter.Length () + pModel->dRadius * Mat4_Scale (mTile);
+         DPOINT3 dp3Center  = mTile * pModel->dp3Center;
+         double  dMeshReach = dp3Center.Vector ().Length () + pModel->dRadius * Mat4_Scale (mTile);
          if (dMeshReach > dMaxReach)
             dMaxReach = dMeshReach;
       }
@@ -2578,7 +2482,7 @@ static uint32_t External_Slot (uint32_t nBase, size_t nSlot)
    return nHash | 0x80000000u;
 }
 
-static void External_Emit (NODE* pNode, const GLTF_RENDER_MODEL* pModel, const MAT4& mParent, const std::string& sBase, std::vector<std::string>& aChain, int nDepth, uint32_t nBase, int& nBudget, VIEWPORT::COMPOSITOR_STATE& rState, RESOURCE_MANAGER* pResource_Manager, const RMAP::MAP::MAP_OBJECT::VEC3& vEye, double dPixelPerRad, std::vector<MESH_BUILD>& aMesh, double& dMaxReach)
+static void External_Emit (NODE* pNode, const GLTF_RENDER_MODEL* pModel, const DMATRIX44& mParent, const std::string& sBase, std::vector<std::string>& aChain, int nDepth, uint32_t nBase, int& nBudget, VIEWPORT::COMPOSITOR_STATE& rState, RESOURCE_MANAGER* pResource_Manager, const DPOINT3& dp3Eye, double dPixelPerRad, std::vector<MESH_BUILD>& aMesh, double& dMaxReach)
 {
    if (pModel != nullptr  &&  pNode != nullptr  &&  nDepth < 8)
    {
@@ -2608,11 +2512,11 @@ static void External_Emit (NODE* pNode, const GLTF_RENDER_MODEL* pModel, const M
 
                if (!bAsk)
                {
-                  RMAP::MAP::MAP_OBJECT::VEC3 vCenter = { draw.aCenter[0], draw.aCenter[1], draw.aCenter[2] };
+                  DPOINT3 dp3Center = { draw.aCenter[0], draw.aCenter[1], draw.aCenter[2] };
                   const double dMinPx = MODEL_MIN_PX * (bHeld ? PIXEL_GATE_HYSTERESIS : 1.0);
 
-                  vCenter = Mat4_Point (mParent, vCenter);
-                  bAsk = Sphere_Pixels (draw.dRadius * Mat4_Scale (mParent), Vec3_Distance (vCenter, vEye), dPixelPerRad) >= dMinPx;
+                  dp3Center = mParent * dp3Center;
+                  bAsk = Sphere_Pixels (draw.dRadius * Mat4_Scale (mParent), dp3Center.Distance (dp3Eye), dPixelPerRad) >= dMinPx;
                }
 
                if (bAsk  &&  nBudget > 0)
@@ -2627,34 +2531,34 @@ static void External_Emit (NODE* pNode, const GLTF_RENDER_MODEL* pModel, const M
                   if (pResource  &&  pResource->eKind == kRESOURCE_KIND_MODEL  &&  pResource->pModel != nullptr)
                   {
                      const GLTF_RENDER_MODEL* pChild = pResource->pModel;
-                     MAT4                     mPlace = Mat4_Multiply (mParent, draw.mInstance);
+                     DMATRIX44                mPlace = mParent * draw.mInstance;
                      const uint32_t           nSlotBase = External_Slot (nBase, nSlot);
                      uint32_t                 nDraw     = nSlotBase;
 
                      for (const MESH_DATA& src : pChild->aMesh)
                      {
-                        MAT4 mLocal;
+                        DMATRIX44 mLocal;
 
                         for (int n = 0; n < 16; n++)
-                           mLocal.d[n] = src.mWorld.f[n];
+                           mLocal.adElement[n] = src.mWorld.afElement[n];
 
                         MESH_BUILD mb;
 
-                        mb.mWorld         = Mat4_Multiply (mPlace, mLocal);
+                        mb.mWorld         = mPlace * mLocal;
                         mb.pSrc           = &src;
                         mb.pInstanceOwner = pNode;
                         mb.nDrawIx        = nDraw++;
                         aMesh.push_back (mb);
                      }
 
-                     RMAP::MAP::MAP_OBJECT::VEC3 vCenter = Mat4_Point (mPlace, pChild->vCenter);
-                     const double dReach = vCenter.Length () + pChild->dRadius * Mat4_Scale (mPlace);
+                     DPOINT3 dp3Center = mPlace * pChild->dp3Center;
+                     const double dReach = dp3Center.Vector ().Length () + pChild->dRadius * Mat4_Scale (mPlace);
 
                      if (dReach > dMaxReach)
                         dMaxReach = dReach;
 
                      aChain.push_back (sUrl);
-                     External_Emit (pNode, pChild, mPlace, sUrl, aChain, nDepth + 1, nSlotBase, nBudget, rState, pResource_Manager, vEye, dPixelPerRad, aMesh, dMaxReach);
+                     External_Emit (pNode, pChild, mPlace, sUrl, aChain, nDepth + 1, nSlotBase, nBudget, rState, pResource_Manager, dp3Eye, dPixelPerRad, aMesh, dMaxReach);
                      aChain.pop_back ();
                   }
                }
@@ -2668,22 +2572,22 @@ static void External_Emit (NODE* pNode, const GLTF_RENDER_MODEL* pModel, const M
 // resource from the resource manager once that has been built as a model,
 // with any VRMA animation retargeted onto it. A node too small to draw is not
 // asked for; its holds are released at the end of the frame.
-static void Model_Emit (const MODEL_BUILD& Model_Build, VIEWPORT::COMPOSITOR_STATE& rState, RESOURCE_MANAGER* pResource_Manager, VIEWPORT* pViewport, const RMAP::MAP::MAP_OBJECT::VEC3& vEye, double dPixelPerRad, const TILESET_FRUSTUM* pFrustum, bool bPoseReady, std::vector<MESH_BUILD>& aMesh, double& dMaxReach)
+static void Model_Emit (const MODEL_BUILD& Model_Build, VIEWPORT::COMPOSITOR_STATE& rState, RESOURCE_MANAGER* pResource_Manager, VIEWPORT* pViewport, const DPOINT3& dp3Eye, double dPixelPerRad, const TILESET_FRUSTUM* pFrustum, bool bPoseReady, std::vector<MESH_BUILD>& aMesh, double& dMaxReach)
 {
    NODE*           pNode     = Model_Build.pNode;
    const RESOURCE* pResource = pNode->Model_Own ();
 
    if (pResource == nullptr)
    {
-      RMAP::MAP::MAP_OBJECT::VEC3 vCenter = { Model_Build.mWorld.d[12], Model_Build.mWorld.d[13], Model_Build.mWorld.d[14] };
-      double                      dMinPx  = MODEL_MIN_PX * (rState.m_mapHold.count (Model_Build.qwKey) ? PIXEL_GATE_HYSTERESIS : 1.0);
+      DPOINT3 dp3Center = { Model_Build.mWorld.adElement[12], Model_Build.mWorld.adElement[13], Model_Build.mWorld.adElement[14] };
+      double  dMinPx    = MODEL_MIN_PX * (rState.m_mapHold.count (Model_Build.qwKey) ? PIXEL_GATE_HYSTERESIS : 1.0);
 
-      if (Model_Build.dRadiusM < 0.0  ||  Sphere_Pixels (Model_Build.dRadiusM, Vec3_Distance (vCenter, vEye), dPixelPerRad) >= dMinPx)
+      if (Model_Build.dRadiusM < 0.0  ||  Sphere_Pixels (Model_Build.dRadiusM, dp3Center.Distance (dp3Eye), dPixelPerRad) >= dMinPx)
          pResource = Resource_Want (rState, pResource_Manager, Model_Build.qwKey, pNode, pNode->Resource_Url (), kRESOURCE_READ_CONTENT);
    }
 
    if (pResource  &&  pResource->eKind == kRESOURCE_KIND_TILESET  &&  pResource->pTileset != nullptr)
-      Tileset_Emit (Model_Build, *pResource->pTileset, rState, pResource_Manager, vEye, dPixelPerRad, pFrustum, aMesh, dMaxReach);
+      Tileset_Emit (Model_Build, *pResource->pTileset, rState, pResource_Manager, dp3Eye, dPixelPerRad, pFrustum, aMesh, dMaxReach);
    else if (pResource  &&  pResource->eKind == kRESOURCE_KIND_MODEL)
    {
       const RESOURCE*    pRetarget = nullptr;
@@ -2717,15 +2621,15 @@ static void Model_Emit (const MODEL_BUILD& Model_Build, VIEWPORT::COMPOSITOR_STA
 
       for (const MESH_DATA& draw : pModel->aMesh)
       {
-         MAT4 mLocal;
+         DMATRIX44 mLocal;
          if (draw.nSkin >= 0  ||  !pNode->MeshWorld (nDrawIx, mLocal))
          {
             for (int j = 0; j < 16; j++)
-               mLocal.d[j] = draw.mWorld.f[j];
+               mLocal.adElement[j] = draw.mWorld.afElement[j];
          }
 
          MESH_BUILD mb;
-         mb.mWorld          = Mat4_Multiply (Model_Build.mWorld, mLocal);
+         mb.mWorld          = Model_Build.mWorld * mLocal;
          mb.pSrc            = &draw;
          mb.pInstanceOwner  = pNode;
          mb.nDrawIx         = nDrawIx;
@@ -2736,8 +2640,8 @@ static void Model_Emit (const MODEL_BUILD& Model_Build, VIEWPORT::COMPOSITOR_STA
       // The model's bounding sphere (center carried through the node frame,
       // radius scaled by the frame's average axis scale) extends the scene
       // reach so the clip planes enclose it like everything else.
-      RMAP::MAP::MAP_OBJECT::VEC3 vCenter    = Mat4_Point (Model_Build.mWorld, pModel->vCenter);
-      double                      dMeshReach = vCenter.Length () + pModel->dRadius * Mat4_Scale (Model_Build.mWorld);
+      DPOINT3 dp3Center  = Model_Build.mWorld * pModel->dp3Center;
+      double  dMeshReach = dp3Center.Vector ().Length () + pModel->dRadius * Mat4_Scale (Model_Build.mWorld);
       if (dMeshReach > dMaxReach) dMaxReach = dMeshReach;
 
       if (!pModel->aExternal.empty ())
@@ -2746,12 +2650,12 @@ static void Model_Emit (const MODEL_BUILD& Model_Build, VIEWPORT::COMPOSITOR_STA
          int                      nBudget = EXTERNAL_FETCH_MAX;
 
          aChain.push_back (pNode->Resource_Url ());
-         External_Emit (pNode, pModel, Model_Build.mWorld, pNode->Resource_Url (), aChain, 0, 0, nBudget, rState, pResource_Manager, vEye, dPixelPerRad, aMesh, dMaxReach);
+         External_Emit (pNode, pModel, Model_Build.mWorld, pNode->Resource_Url (), aChain, 0, 0, nBudget, rState, pResource_Manager, dp3Eye, dPixelPerRad, aMesh, dMaxReach);
       }
    }
 }
 
-static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, double dSpread, SNEEZE::ENGINE* pEngine, std::vector<SPHERE_BUILD>& aSphere, std::vector<TRAIL_BUILD>& aTrail_Build, std::vector<GUIDE_BUILD>& aGuide, std::vector<LIGHT_BUILD>& aLight, std::vector<BOX_BUILD>& aBox, std::vector<PANEL_BUILD>& aPanel, std::vector<MODEL_BUILD>& aModel, std::vector<RING_BUILD>& aRing, std::vector<BOUND_BUILD>& aBound, std::vector<FRAME_BUILD>& aFrame, std::vector<LABEL_BUILD>& aLabel, double& dMaxReach, const RMAP::MAP::MAP_OBJECT::VEC3& vEyeMetre, double dAngularRatio, std::vector<std::pair<CONTAINER*, uint64_t>>& aExpand, std::vector<std::pair<CONTAINER*, uint64_t>>& aCollapse, bool bGuides_Body, bool bGuides_Orbit, bool bLabels_Body, std::unordered_map<uint64_t, double>& mapExtent)
+static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, double dSpread, SNEEZE::ENGINE* pEngine, std::vector<SPHERE_BUILD>& aSphere, std::vector<TRAIL_BUILD>& aTrail_Build, std::vector<GUIDE_BUILD>& aGuide, std::vector<LIGHT_BUILD>& aLight, std::vector<BOX_BUILD>& aBox, std::vector<PANEL_BUILD>& aPanel, std::vector<MODEL_BUILD>& aModel, std::vector<RING_BUILD>& aRing, std::vector<BOUND_BUILD>& aBound, std::vector<FRAME_BUILD>& aFrame, std::vector<LABEL_BUILD>& aLabel, double& dMaxReach, const DPOINT3& dp3EyeMetre, double dAngularRatio, std::vector<std::pair<CONTAINER*, uint64_t>>& aExpand, std::vector<std::pair<CONTAINER*, uint64_t>>& aCollapse, bool bGuides_Body, bool bGuides_Orbit, bool bLabels_Body, std::unordered_map<uint64_t, double>& mapExtent)
 {
    RMAP::MAP::MAP_OBJECT* pObj = pNode->Map_Object ();
    WORLD_FRAME wfChild = frame;
@@ -2768,9 +2672,9 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
       // Universal TRS: every node, root to leaf, composes its local
       // translation/rotation/scale onto its parent's world transform. No class
       // is exempt -- celestial, terrestrial and physical all inherit identically.
-      MAT4 mLocal = Node_LocalTRS (pNode, ttNow, dSpread);
+      DMATRIX44 mLocal = Node_LocalTRS (pNode, ttNow, dSpread);
 
-      wfChild.mWorld = Mat4_Multiply (frame.mWorld, mLocal);
+      wfChild.mWorld = frame.mWorld * mLocal;
       wfChild.nType  = nType;
       wfChild.dSize  = (nType >= 0) ? std::max (std::max (Pod.Bound.d3Max[0], Pod.Bound.d3Max[1]), Pod.Bound.d3Max[2]) : 0.0;
 
@@ -2822,7 +2726,7 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
       // Node_LocalTRS, which applies it to the node itself).
       double dFactor = Spread_Factor (pObj, Pod.Type.bType, wfParent.nType, dSpread);
 
-      RMAP::MAP::MAP_OBJECT::VEC3 vWorld = { wfChild.mWorld.d[12], wfChild.mWorld.d[13], wfChild.mWorld.d[14] };
+      DPOINT3 dp3World = { wfChild.mWorld.adElement[12], wfChild.mWorld.adElement[13], wfChild.mWorld.adElement[14] };
 
       // Proximity-driven lazy loading (read-only detection): screen-space LOD.
       // When this node's apparent angular size (its radius over its distance from
@@ -2835,9 +2739,9 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
       // mid-walk. Requests are idempotent -- MapSvc dedups, and non-map containers
       // no-op.
       {
-         double dEyeX = vWorld.dX - vEyeMetre.dX;
-         double dEyeY = vWorld.dY - vEyeMetre.dY;
-         double dEyeZ = vWorld.dZ - vEyeMetre.dZ;
+         double dEyeX = dp3World.dX - dp3EyeMetre.dX;
+         double dEyeY = dp3World.dY - dp3EyeMetre.dY;
+         double dEyeZ = dp3World.dZ - dp3EyeMetre.dZ;
          double dDist = std::sqrt (dEyeX * dEyeX + dEyeY * dEyeY + dEyeZ * dEyeZ);
 
          // Node radius in metres. Bound.d3Max carries the node's extents; celestial
@@ -2863,7 +2767,7 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
          // by orders of magnitude and re-expand the node -- one frame on, one frame
          // off, indefinitely. A node's real size does not change, so once learned it
          // is kept.
-         double dExtentGate = Node_ExtentMeasured (pNode, nType, wfChild.mWorld, vWorld, dExtent, ttNow, dSpread);
+         double dExtentGate = Node_ExtentMeasured (pNode, nType, wfChild.mWorld, dp3World, dExtent, ttNow, dSpread);
 
          {
             uint64_t qwExtentKey = OBJECTIX_COMPOSE (pObj->m_wClass, pNode->ObjectIx ());
@@ -2883,7 +2787,7 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
          // scene but must not reframe it.
          if (dExtentGate > 0.0  &&  pObj->m_wClass != RMAP::MAP::MAP_OBJECT_CLASS_LIGHT)
          {
-            double dNodeReach = vWorld.Length () + dExtentGate;
+            double dNodeReach = dp3World.Vector ().Length () + dExtentGate;
             if (dNodeReach > dMaxReach)
                dMaxReach = dNodeReach;
          }
@@ -2985,7 +2889,7 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
       bool   bChildren_Walked = !bSkipChildren  &&  (pNode->Node_Count () > 0  ||  (pNode->Fabric_Attachment ()  &&  pNode->Fabric_Attachment ()->Node_Root ()));
       if (nType >= 0  &&  nType != RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_SURFACE  &&  wfChild.dSize > 0.0  &&  !bChildren_Walked
       &&  !static_cast<RMAP::MAP::MAP_OBJECT_CELESTIAL*> (pObj)->Ring (static_cast<uint8_t> (wfParent.nType), dRing_Inner, dRing_Outer))
-         aBound.push_back ({ vWorld, wfChild.dSize });
+         aBound.push_back ({ dp3World, wfChild.dSize });
 
       // Every node's world position contributes to the scene's metre reach, so
       // the clip planes enclose the whole thing. Lights are excluded:
@@ -2993,7 +2897,7 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
       // beyond the geometry would otherwise shrink everything else).
       if (pObj->m_wClass != RMAP::MAP::MAP_OBJECT_CLASS_LIGHT)
       {
-         double dReach = vWorld.Length ();
+         double dReach = dp3World.Vector ().Length ();
          if (dReach > dMaxReach)
             dMaxReach = dReach;
       }
@@ -3018,9 +2922,9 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
             Label_Build.pNode        = pNode;
             Label_Build.sName        = pNode->Name ();
             Label_Build.pBody        = nullptr;
-            Label_Build.vPosition    = vWorld;
+            Label_Build.dp3Position  = dp3World;
             Label_Build.bFade        = false;
-            Label_Build.vOrigin      = { 0.0, 0.0, 0.0 };
+            Label_Build.dp3Origin    = { 0.0, 0.0, 0.0 };
             Label_Build.dRatio       = 0.0;
             Label_Build.dSize_Parent = 0.0;
             aLabel.push_back (Label_Build);
@@ -3033,22 +2937,22 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
          if (bGuides_Body  &&  pCelestial->IsCounterweight ()  &&  dSystemReach > 0.0)
          {
             GUIDE_BUILD Guide_Build;
-            Guide_Build.qwKey        = Node_Key (pNode, 7);
-            Guide_Build.vCenter      = vWorld;
-            Guide_Build.vAxisX       = Vec3_Unit (Mat4_Column (wfChild.mWorld, 0), { 1.0, 0.0, 0.0 });
-            Guide_Build.vAxisY       = Vec3_Unit (Mat4_Column (wfChild.mWorld, 1), { 0.0, 1.0, 0.0 });
-            Guide_Build.vAxisZ       = Vec3_Unit (Mat4_Column (wfChild.mWorld, 2), { 0.0, 0.0, 1.0 });
-            Guide_Build.dRadiusM     = dSystemReach;
-            Guide_Build.dMinorM      = 0.0;
-            Guide_Build.vBaryDir     = { 0.0, 0.0, 0.0 };
-            Guide_Build.bBary        = false;
-            Guide_Build.bOrbit       = false;
-            Guide_Build.bSystem      = true;
-            Guide_Build.dRatio       = 0.0;
-            Guide_Build.dSize_Parent = 0.0;
-            Guide_Build.vHead        = { 0.0, 0.0, 0.0 };
-            Guide_Build.vEquinoxDir  = { 0.0, 0.0, 0.0 };
-            Guide_Build.bEquinox     = false;
+            Guide_Build.qwKey         = Node_Key (pNode, 7);
+            Guide_Build.dp3Center     = dp3World;
+            Guide_Build.dv3AxisX      = Vec3_Unit (wfChild.mWorld.Column (0).Cartesian (), { 1.0, 0.0, 0.0 });
+            Guide_Build.dv3AxisY      = Vec3_Unit (wfChild.mWorld.Column (1).Cartesian (), { 0.0, 1.0, 0.0 });
+            Guide_Build.dv3AxisZ      = Vec3_Unit (wfChild.mWorld.Column (2).Cartesian (), { 0.0, 0.0, 1.0 });
+            Guide_Build.dRadiusM      = dSystemReach;
+            Guide_Build.dMinorM       = 0.0;
+            Guide_Build.dv3BaryDir    = { 0.0, 0.0, 0.0 };
+            Guide_Build.bBary         = false;
+            Guide_Build.bOrbit        = false;
+            Guide_Build.bSystem       = true;
+            Guide_Build.dRatio        = 0.0;
+            Guide_Build.dSize_Parent  = 0.0;
+            Guide_Build.dp3Head       = { 0.0, 0.0, 0.0 };
+            Guide_Build.dv3EquinoxDir = { 0.0, 0.0, 0.0 };
+            Guide_Build.bEquinox      = false;
             aGuide.push_back (Guide_Build);
          }
 
@@ -3071,9 +2975,9 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
                TRAIL_BUILD Trail_Build;
                Trail_Build.qwKey          = Node_Key (pNode, 0);
                Trail_Build.pCelestial     = pCelestial;
-               Trail_Build.mParent        = Mat4_Multiply (wfParent.mWorld, Mat4_FromTRS (Node_Counterweight (pNode->Parent (), ttNow, dSpread), { 0.0, 0.0, 0.0, 1.0 }, { 1.0, 1.0, 1.0 }));
+               Trail_Build.mParent        = wfParent.mWorld * DMATRIX44::Translation (Node_Counterweight (pNode->Parent (), ttNow, dSpread));
                Trail_Build.qOrbit         = pCelestial->OrbitOrientation (ttNow);
-               Trail_Build.vHead          = vWorld;
+               Trail_Build.dp3Head        = dp3World;
                Trail_Build.dFactor        = dFactor;
                Trail_Build.dScreenFrac    = (bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_MOONSYSTEM  ||  bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_DEBRISSYSTEM) ? TRAIL_SCREEN_MOON : TRAIL_SCREEN_PLANET;
                Trail_Build.dRatio         = (wfParent.dSize > 0.0) ? wfChild.dSize / wfParent.dSize : 0.0;
@@ -3094,9 +2998,9 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
                   Label_Build.pNode        = pNode;
                   Label_Build.sName        = Label_Name (pNode, pBody);
                   Label_Build.pBody        = pBody;
-                  Label_Build.vPosition    = vWorld;
+                  Label_Build.dp3Position  = dp3World;
                   Label_Build.bFade        = true;
-                  Label_Build.vOrigin      = { Trail_Build.mParent.d[12], Trail_Build.mParent.d[13], Trail_Build.mParent.d[14] };
+                  Label_Build.dp3Origin    = { Trail_Build.mParent.adElement[12], Trail_Build.mParent.adElement[13], Trail_Build.mParent.adElement[14] };
                   Label_Build.dRatio       = Trail_Build.dRatio;
                   Label_Build.dSize_Parent = Trail_Build.dSize_Parent;
                   aLabel.push_back (Label_Build);
@@ -3111,30 +3015,30 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
                // frame's origin.
                if (bGuides_Orbit  &&  wfParent.nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_STARSYSTEM)
                {
-                  auto fnOrbit = [&] (double dE) { return Mat4_Point (Trail_Build.mParent, pCelestial->OrbitTrailPoint (dE, Trail_Build.qOrbit) * dFactor); };
+                  auto fnOrbit = [&] (double dE) { return Trail_Build.mParent * Map_Point (pCelestial->OrbitTrailPoint (dE, Trail_Build.qOrbit) * dFactor); };
 
-                  RMAP::MAP::MAP_OBJECT::VEC3 vPeri   = fnOrbit (0.0);
-                  RMAP::MAP::MAP_OBJECT::VEC3 vApo    = fnOrbit (TWO_PI * 0.5);
-                  RMAP::MAP::MAP_OBJECT::VEC3 vMinorA = fnOrbit (TWO_PI * 0.25);
-                  RMAP::MAP::MAP_OBJECT::VEC3 vMinorB = fnOrbit (-TWO_PI * 0.25);
+                  DPOINT3 dp3Peri   = fnOrbit (0.0);
+                  DPOINT3 dp3Apo    = fnOrbit (TWO_PI * 0.5);
+                  DPOINT3 dp3MinorA = fnOrbit (TWO_PI * 0.25);
+                  DPOINT3 dp3MinorB = fnOrbit (-TWO_PI * 0.25);
 
                   GUIDE_BUILD Guide_Build;
-                  Guide_Build.qwKey        = Trail_Build.qwKey;
-                  Guide_Build.vCenter      = Mat4_Point (Trail_Build.mParent, { 0.0, 0.0, 0.0 });
-                  Guide_Build.vAxisX       = Vec3_Unit ({ vPeri.dX - vApo.dX, vPeri.dY - vApo.dY, vPeri.dZ - vApo.dZ }, { 1.0, 0.0, 0.0 });
-                  Guide_Build.vAxisY       = Vec3_Unit ({ vMinorA.dX - vMinorB.dX, vMinorA.dY - vMinorB.dY, vMinorA.dZ - vMinorB.dZ }, { 0.0, 1.0, 0.0 });
-                  Guide_Build.vAxisZ       = Vec3_Unit (Vec3_Cross (Guide_Build.vAxisX, Guide_Build.vAxisY), { 0.0, 0.0, 1.0 });
-                  Guide_Build.dRadiusM     = 0.5 * Vec3_Distance (vPeri, vApo);
-                  Guide_Build.dMinorM      = 0.5 * Vec3_Distance (vMinorA, vMinorB);
-                  Guide_Build.vBaryDir     = { 0.0, 0.0, 0.0 };
-                  Guide_Build.bBary        = false;
-                  Guide_Build.bOrbit       = true;
-                  Guide_Build.bSystem      = false;
-                  Guide_Build.dRatio       = Trail_Build.dRatio;
-                  Guide_Build.dSize_Parent = Trail_Build.dSize_Parent;
-                  Guide_Build.vHead        = Trail_Build.vHead;
-                  Guide_Build.vEquinoxDir  = { 0.0, 0.0, 0.0 };
-                  Guide_Build.bEquinox     = false;
+                  Guide_Build.qwKey         = Trail_Build.qwKey;
+                  Guide_Build.dp3Center     = Trail_Build.mParent * DPOINT3 { 0.0, 0.0, 0.0 };
+                  Guide_Build.dv3AxisX      = Vec3_Unit ({ dp3Peri.dX - dp3Apo.dX, dp3Peri.dY - dp3Apo.dY, dp3Peri.dZ - dp3Apo.dZ }, { 1.0, 0.0, 0.0 });
+                  Guide_Build.dv3AxisY      = Vec3_Unit ({ dp3MinorA.dX - dp3MinorB.dX, dp3MinorA.dY - dp3MinorB.dY, dp3MinorA.dZ - dp3MinorB.dZ }, { 0.0, 1.0, 0.0 });
+                  Guide_Build.dv3AxisZ      = Vec3_Unit (Guide_Build.dv3AxisX.Cross (Guide_Build.dv3AxisY), { 0.0, 0.0, 1.0 });
+                  Guide_Build.dRadiusM      = 0.5 * dp3Peri.Distance (dp3Apo);
+                  Guide_Build.dMinorM       = 0.5 * dp3MinorA.Distance (dp3MinorB);
+                  Guide_Build.dv3BaryDir    = { 0.0, 0.0, 0.0 };
+                  Guide_Build.bBary         = false;
+                  Guide_Build.bOrbit        = true;
+                  Guide_Build.bSystem       = false;
+                  Guide_Build.dRatio        = Trail_Build.dRatio;
+                  Guide_Build.dSize_Parent  = Trail_Build.dSize_Parent;
+                  Guide_Build.dp3Head       = Trail_Build.dp3Head;
+                  Guide_Build.dv3EquinoxDir = { 0.0, 0.0, 0.0 };
+                  Guide_Build.bEquinox      = false;
 
                   // The system's body (its star, planet, moon or debris child)
                   // spins about its own +Z. Its equinoxes fall where its equator
@@ -3144,13 +3048,13 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
 
                   if (pBody)
                   {
-                     RMAP::MAP::MAP_OBJECT::VEC3 vSpin    = Vec3_Unit (Mat4_Column (Mat4_Multiply (wfChild.mWorld, Node_LocalTRS (pBody, ttNow, dSpread)), 2), { 0.0, 0.0, 0.0 });
-                     RMAP::MAP::MAP_OBJECT::VEC3 vEquinox = Vec3_Cross (vSpin, Guide_Build.vAxisZ);
+                     DVECTOR3 dv3Spin    = Vec3_Unit ((wfChild.mWorld * Node_LocalTRS (pBody, ttNow, dSpread)).Column (2).Cartesian (), { 0.0, 0.0, 0.0 });
+                     DVECTOR3 dv3Equinox = dv3Spin.Cross (Guide_Build.dv3AxisZ);
 
-                     if (vEquinox.Length () > 1.0e-6)
+                     if (dv3Equinox.Length () > 1.0e-6)
                      {
-                        Guide_Build.vEquinoxDir = Vec3_Unit (vEquinox, { 1.0, 0.0, 0.0 });
-                        Guide_Build.bEquinox    = true;
+                        Guide_Build.dv3EquinoxDir = Vec3_Unit (dv3Equinox, { 1.0, 0.0, 0.0 });
+                        Guide_Build.bEquinox      = true;
                      }
                   }
 
@@ -3168,13 +3072,13 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
 
             // A body's own radius extends the scene's reach, so a single body
             // centred at the origin still yields a sane reach.
-            double dBodyReach = vWorld.Length () + dRadius;
+            double dBodyReach = dp3World.Vector ().Length () + dRadius;
             if (dBodyReach > dMaxReach) dMaxReach = dBodyReach;
 
             if (bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_STAR)
             {
                LIGHT_BUILD Light_Build;
-               Light_Build.vPosition = vWorld;
+               Light_Build.dp3Position = dp3World;
                // A star's point light uses 1/r^2 falloff, so a fixed intensity
                // would light its planets by the scene's arbitrary size. Its real
                // intensity is set at the flatten seam (bStar) from the camera's
@@ -3195,9 +3099,9 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
                   Label_Build.pNode        = pNode;
                   Label_Build.sName        = pNode->Name ();
                   Label_Build.pBody        = pNode;
-                  Label_Build.vPosition    = vWorld;
+                  Label_Build.dp3Position  = dp3World;
                   Label_Build.bFade        = false;
-                  Label_Build.vOrigin      = { 0.0, 0.0, 0.0 };
+                  Label_Build.dp3Origin    = { 0.0, 0.0, 0.0 };
                   Label_Build.dRatio       = 0.0;
                   Label_Build.dSize_Parent = 0.0;
                   aLabel.push_back (Label_Build);
@@ -3243,7 +3147,7 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
 
             SPHERE_BUILD sphere;
             sphere.qwKey        = Node_Key (pNode, 0);
-            sphere.vPosition    = vWorld;
+            sphere.dp3Position  = dp3World;
             sphere.dRadiusM     = dRadius;
             sphere.bEmissive    = bStar;
             sphere.bRoot        = (bStar  ||  bTerrestrial);
@@ -3271,22 +3175,22 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
             if (bGuides_Body)
             {
                GUIDE_BUILD Guide_Build;
-               Guide_Build.qwKey        = Node_Key (pNode, 0);
-               Guide_Build.vCenter      = vWorld;
-               Guide_Build.vAxisX       = Vec3_Unit (Mat4_Column (wfChild.mWorld, 0), { 1.0, 0.0, 0.0 });
-               Guide_Build.vAxisY       = Vec3_Unit (Mat4_Column (wfChild.mWorld, 1), { 0.0, 1.0, 0.0 });
-               Guide_Build.vAxisZ       = Vec3_Unit (Mat4_Column (wfChild.mWorld, 2), { 0.0, 0.0, 1.0 });
-               Guide_Build.dRadiusM     = dRadius;
-               Guide_Build.dMinorM      = 0.0;
-               Guide_Build.vBaryDir     = { 0.0, 0.0, 0.0 };
-               Guide_Build.bBary        = false;
-               Guide_Build.bOrbit       = false;
-               Guide_Build.bSystem      = false;
-               Guide_Build.dRatio       = 0.0;
-               Guide_Build.dSize_Parent = 0.0;
-               Guide_Build.vHead        = { 0.0, 0.0, 0.0 };
-               Guide_Build.vEquinoxDir  = { 0.0, 0.0, 0.0 };
-               Guide_Build.bEquinox     = false;
+               Guide_Build.qwKey         = Node_Key (pNode, 0);
+               Guide_Build.dp3Center     = dp3World;
+               Guide_Build.dv3AxisX      = Vec3_Unit (wfChild.mWorld.Column (0).Cartesian (), { 1.0, 0.0, 0.0 });
+               Guide_Build.dv3AxisY      = Vec3_Unit (wfChild.mWorld.Column (1).Cartesian (), { 0.0, 1.0, 0.0 });
+               Guide_Build.dv3AxisZ      = Vec3_Unit (wfChild.mWorld.Column (2).Cartesian (), { 0.0, 0.0, 1.0 });
+               Guide_Build.dRadiusM      = dRadius;
+               Guide_Build.dMinorM       = 0.0;
+               Guide_Build.dv3BaryDir    = { 0.0, 0.0, 0.0 };
+               Guide_Build.bBary         = false;
+               Guide_Build.bOrbit        = false;
+               Guide_Build.bSystem       = false;
+               Guide_Build.dRatio        = 0.0;
+               Guide_Build.dSize_Parent  = 0.0;
+               Guide_Build.dp3Head       = { 0.0, 0.0, 0.0 };
+               Guide_Build.dv3EquinoxDir = { 0.0, 0.0, 0.0 };
+               Guide_Build.bEquinox      = false;
 
                // Light-orange line toward the barycenter the body orbits -- the origin of
                // the frame its nearest orbiting ancestor moves in (Earth -> the
@@ -3296,21 +3200,21 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
                NODE* pOwner = Barycenter_Owner (pNode);
                if (pOwner)
                {
-                  MAT4  mOwner = wfParent.mWorld;
-                  NODE* pWalk  = pNode->Parent ();
+                  DMATRIX44 mOwner = wfParent.mWorld;
+                  NODE*     pWalk  = pNode->Parent ();
                   while (pWalk  &&  pWalk != pOwner)
                   {
-                     mOwner = Mat4_Multiply (mOwner, Mat4_Inverse (Node_LocalTRS (pWalk, ttNow, dSpread)));
+                     mOwner = mOwner * Mat4_Inverse (Node_LocalTRS (pWalk, ttNow, dSpread));
                      pWalk  = pWalk->Parent ();
                   }
 
                   if (pWalk == pOwner)
                   {
-                     RMAP::MAP::MAP_OBJECT::VEC3 vToBary = { mOwner.d[12] - vWorld.dX, mOwner.d[13] - vWorld.dY, mOwner.d[14] - vWorld.dZ };
-                     if (vToBary.Length () > 1e-6)
+                     DVECTOR3 dv3ToBary = { mOwner.adElement[12] - dp3World.dX, mOwner.adElement[13] - dp3World.dY, mOwner.adElement[14] - dp3World.dZ };
+                     if (dv3ToBary.Length () > 1e-6)
                      {
-                        Guide_Build.vBaryDir = Vec3_Unit (vToBary, { 0.0, 0.0, 0.0 });
-                        Guide_Build.bBary    = true;
+                        Guide_Build.dv3BaryDir = Vec3_Unit (dv3ToBary, { 0.0, 0.0, 0.0 });
+                        Guide_Build.bBary      = true;
                      }
                   }
                }
@@ -3331,8 +3235,8 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
 
          double dBoundW = Pod.Bound.d3Max[0];
          double dBoundH = Pod.Bound.d3Max[1];
-         double dScaleX = Mat4_Column (wfChild.mWorld, 0).Length ();
-         double dScaleY = Mat4_Column (wfChild.mWorld, 1).Length ();
+         double dScaleX = wfChild.mWorld.Column (0).Cartesian ().Length ();
+         double dScaleY = wfChild.mWorld.Column (1).Cartesian ().Length ();
          bool   bNode   = (PanelProps.bScale == PANEL_PROPERTIES::kNODE);
          bool   bSized  = false;
          double dAspect = 1.0;
@@ -3383,7 +3287,7 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
          // fBrightness, and the subtype selects point / ambient / directional /
          // spot.
          LIGHT_BUILD Light_Build;
-         Light_Build.vPosition = vWorld;
+         Light_Build.dp3Position = dp3World;
          ColorFromPropertyFloat (Pod.Properties.Light.fColor, Light_Build.rgbColor);
 
          // A light with no authored colour (fColor unset -> bits 0 -> black)
@@ -3398,10 +3302,10 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
          // Scale in the columns cancels under normalisation. Its cone comes from the
          // authored degrees.
          {
-            RMAP::MAP::MAP_OBJECT::VEC3   vAim = { wfChild.mWorld.d[0], wfChild.mWorld.d[1], wfChild.mWorld.d[2] };
-            double dLen = vAim.Length ();
+            DVECTOR3                      dv3Aim = { wfChild.mWorld.adElement[0], wfChild.mWorld.adElement[1], wfChild.mWorld.adElement[2] };
+            double dLen = dv3Aim.Length ();
             if (dLen > 0.0)
-               Light_Build.vDirection = vAim * (1.0 / dLen);
+               Light_Build.dv3Direction = dv3Aim * (1.0 / dLen);
             Light_Build.fOpeningAngle = static_cast<float> (Pod.Properties.Light.fOpeningAngle * DEG_TO_RAD);
             Light_Build.fFalloffAngle = static_cast<float> (Pod.Properties.Light.fFalloffAngle * DEG_TO_RAD);
          }
@@ -3457,7 +3361,7 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
       {
          NODE* pChild = pNode->Child (i);
          if (pChild)
-            TraverseNode (pChild, wfChild, ttNow, dSpread, pEngine, aSphere, aTrail_Build, aGuide, aLight, aBox, aPanel, aModel, aRing, aBound, aFrame, aLabel, dMaxReach, vEyeMetre, dAngularRatio, aExpand, aCollapse, bGuides_Body, bGuides_Orbit, bLabels_Body, mapExtent);
+            TraverseNode (pChild, wfChild, ttNow, dSpread, pEngine, aSphere, aTrail_Build, aGuide, aLight, aBox, aPanel, aModel, aRing, aBound, aFrame, aLabel, dMaxReach, dp3EyeMetre, dAngularRatio, aExpand, aCollapse, bGuides_Body, bGuides_Orbit, bLabels_Body, mapExtent);
       }
 
       // An attachment point spawns a child fabric; traverse it in this node's own
@@ -3465,15 +3369,15 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
       FABRIC* pAttached = pNode->Fabric_Attachment ();
 
       if (pAttached  &&  pAttached->Node_Root ())
-         TraverseNode (pAttached->Node_Root (), wfChild, ttNow, dSpread, pEngine, aSphere, aTrail_Build, aGuide, aLight, aBox, aPanel, aModel, aRing, aBound, aFrame, aLabel, dMaxReach, vEyeMetre, dAngularRatio, aExpand, aCollapse, bGuides_Body, bGuides_Orbit, bLabels_Body, mapExtent);
+         TraverseNode (pAttached->Node_Root (), wfChild, ttNow, dSpread, pEngine, aSphere, aTrail_Build, aGuide, aLight, aBox, aPanel, aModel, aRing, aBound, aFrame, aLabel, dMaxReach, dp3EyeMetre, dAngularRatio, aExpand, aCollapse, bGuides_Body, bGuides_Orbit, bLabels_Body, mapExtent);
    }
 }
 
 // How a body looks from the eye: its surface radius over its centre distance (a
 // body the eye is inside of counts as 1). Proportional to its apparent size.
-static double Root_Apparent (const SPHERE_BUILD& sb, const RMAP::MAP::MAP_OBJECT::VEC3& vEye)
+static double Root_Apparent (const SPHERE_BUILD& sb, const DPOINT3& dp3Eye)
 {
-   return sb.dRadiusM / std::max (Vec3_Distance (sb.vPosition, vEye), sb.dRadiusM);
+   return sb.dRadiusM / std::max (sb.dp3Position.Distance (dp3Eye), sb.dRadiusM);
 }
 
 static bool Celestial_IsBody (int nType)
@@ -3519,7 +3423,7 @@ static const FRAME_BUILD* Frame_Find (const std::vector<FRAME_BUILD>& aFrameBuil
 // its body's atmosphere). Both are centred on the body's origin, which is not
 // Root's when Root is a surface or a terrestrial object (whose origin can sit
 // more than 100 km below the ground), so the view is also given the body's
-// centre as an offset from Root (m_vRootBody) and measures from that.
+// centre as an offset from Root (m_dv3RootBody) and measures from that.
 //
 // Only a body drawn as a sphere (star/planet/moon/debris) has these radii; a
 // satellite or transport, or no body, leaves both 0, which disables the
@@ -3527,10 +3431,10 @@ static const FRAME_BUILD* Frame_Find (const std::vector<FRAME_BUILD>& aFrameBuil
 // has not streamed in) uses its own radius as its surface.
 static void View_Root_Radii (VIEWPORT::VIEW& View, const std::vector<FRAME_BUILD>& aFrameBuild, const FRAME_BUILD* pRoot)
 {
-   double                      dRootRadius    = 0.0;   // atmosphere (body bounding sphere)
-   double                      dSurfaceRadius = 0.0;   // surface (surface-child bounding sphere)
-   RMAP::MAP::MAP_OBJECT::VEC3 vBody          = { 0.0, 0.0, 0.0 };
-   NODE*                       pBody          = pRoot ? pRoot->pNode : nullptr;
+   double   dRootRadius    = 0.0;                      // atmosphere (body bounding sphere)
+   double   dSurfaceRadius = 0.0;                      // surface (surface-child bounding sphere)
+   DVECTOR3 dv3Body        = { 0.0, 0.0, 0.0 };
+   NODE*    pBody          = pRoot ? pRoot->pNode : nullptr;
 
    while (pBody  &&  !Celestial_IsBody (Node_CelestialType (pBody)))
       pBody = pBody->Parent ();
@@ -3542,7 +3446,7 @@ static void View_Root_Radii (VIEWPORT::VIEW& View, const std::vector<FRAME_BUILD
       const FRAME_BUILD* pBody_Frame = Frame_Find (aFrameBuild, Node_Key (pBody, 0));
 
       if (pBody_Frame)
-         vBody = { pBody_Frame->mWorld.d[12] - pRoot->mWorld.d[12], pBody_Frame->mWorld.d[13] - pRoot->mWorld.d[13], pBody_Frame->mWorld.d[14] - pRoot->mWorld.d[14] };
+         dv3Body = { pBody_Frame->mWorld.adElement[12] - pRoot->mWorld.adElement[12], pBody_Frame->mWorld.adElement[13] - pRoot->mWorld.adElement[13], pBody_Frame->mWorld.adElement[14] - pRoot->mWorld.adElement[14] };
    }
 
    if (pRootObj)
@@ -3578,10 +3482,10 @@ static void View_Root_Radii (VIEWPORT::VIEW& View, const std::vector<FRAME_BUILD
       }
    }
 
-   View.m_vRootBody          = vBody;
+   View.m_dv3RootBody        = dv3Body;
    View.m_dRootRadius        = dRootRadius;
    View.m_dRootSurfaceRadius = dSurfaceRadius;
-   View.m_dRootDistance      = Vec3_Distance (View.m_vPosition, vBody);
+   View.m_dRootDistance      = (View.m_dv3Position - dv3Body).Length ();
 }
 
 // Picks the body the camera rides with (see VIEW) from this frame's root
@@ -3593,9 +3497,9 @@ static void View_Root_Radii (VIEWPORT::VIEW& View, const std::vector<FRAME_BUILD
 // a moon outgrows it, so the camera is not handed from moon to orbiting moon.
 // A challenger must look ROOT_HANDOFF times larger than the current root to
 // take over, so two bodies of similar apparent size do not trade the eye back
-// and forth. Returns pRoot when the root holds. vEye is metres in the walk's
+// and forth. Returns pRoot when the root holds. dp3Eye is metres in the walk's
 // frame.
-static const SPHERE_BUILD* View_Root (const std::vector<SPHERE_BUILD>& aSphereBuild, const SPHERE_BUILD* pRoot, const RMAP::MAP::MAP_OBJECT::VEC3& vEye)
+static const SPHERE_BUILD* View_Root (const std::vector<SPHERE_BUILD>& aSphereBuild, const SPHERE_BUILD* pRoot, const DPOINT3& dp3Eye)
 {
    const SPHERE_BUILD* pLargest = nullptr;
    double              dLargest = 0.0;
@@ -3605,7 +3509,7 @@ static const SPHERE_BUILD* View_Root (const std::vector<SPHERE_BUILD>& aSphereBu
    {
       if (sb.bRoot  &&  sb.pAnchor)
       {
-         double dApparent = Root_Apparent (sb, vEye);
+         double dApparent = Root_Apparent (sb, dp3Eye);
 
          if (pLargest == nullptr  ||  dApparent > dLargest)
          {
@@ -3615,7 +3519,7 @@ static const SPHERE_BUILD* View_Root (const std::vector<SPHERE_BUILD>& aSphereBu
       }
    }
 
-   if (pLargest  &&  pLargest != pRoot  &&  (pRoot == nullptr  ||  dLargest > ROOT_HANDOFF * Root_Apparent (*pRoot, vEye)))
+   if (pLargest  &&  pLargest != pRoot  &&  (pRoot == nullptr  ||  dLargest > ROOT_HANDOFF * Root_Apparent (*pRoot, dp3Eye)))
       pAnchor = pLargest;
 
    return pAnchor;
@@ -3652,18 +3556,18 @@ static bool Node_IsBelow (NODE* pNode, NODE* pAncestor)
    return bBelow;
 }
 
-static bool Frame_Inside (const FRAME_BUILD& Frame_Build, const RMAP::MAP::MAP_OBJECT::VEC3& vEye)
+static bool Frame_Inside (const FRAME_BUILD& Frame_Build, const DPOINT3& dp3Eye)
 {
    bool bInside = false;
 
    if (Frame_Build.ad3Bound[0] > 0.0  &&  Frame_Build.ad3Bound[1] > 0.0  &&  Frame_Build.ad3Bound[2] > 0.0)
    {
-      RMAP::MAP::MAP_OBJECT::VEC3 vRel = { vEye.dX - Frame_Build.mWorld.d[12], vEye.dY - Frame_Build.mWorld.d[13], vEye.dZ - Frame_Build.mWorld.d[14] };
-      double                      dSum = 0.0;
+      DVECTOR3 dv3Rel = { dp3Eye.dX - Frame_Build.mWorld.adElement[12], dp3Eye.dY - Frame_Build.mWorld.adElement[13], dp3Eye.dZ - Frame_Build.mWorld.adElement[14] };
+      double   dSum   = 0.0;
 
       for (int i = 0; i < 3; i++)
       {
-         double d = Vec3_Dot (vRel, Vec3_Unit (Mat4_Column (Frame_Build.mWorld, i), { 0.0, 0.0, 0.0 })) / Frame_Build.ad3Bound[i];
+         double d = dv3Rel.Dot (Vec3_Unit (Frame_Build.mWorld.Column (i).Cartesian (), { 0.0, 0.0, 0.0 })) / Frame_Build.ad3Bound[i];
          dSum += d * d;
       }
 
@@ -3684,7 +3588,7 @@ static bool Frame_Smaller (const FRAME_BUILD& Frame_Build, const FRAME_BUILD& Fr
    return dSize < dOther * (1.0 - 1.0e-12)  ||  (dSize <= dOther * (1.0 + 1.0e-12)  &&  Node_IsBelow (Frame_Build.pNode, Frame_Other.pNode));
 }
 
-static UP View_Up (const std::vector<FRAME_BUILD>& aFrameBuild, const RMAP::MAP::MAP_OBJECT::VEC3& vEye)
+static UP View_Up (const std::vector<FRAME_BUILD>& aFrameBuild, const DPOINT3& dp3Eye)
 {
    UP                 Up;
    const FRAME_BUILD* pBody       = nullptr;
@@ -3699,7 +3603,7 @@ static UP View_Up (const std::vector<FRAME_BUILD>& aFrameBuild, const RMAP::MAP:
          if (pUniverse == nullptr)
             pUniverse = &Frame_Build;
       }
-      else if (Frame_Inside (Frame_Build, vEye))
+      else if (Frame_Inside (Frame_Build, dp3Eye))
       {
          const FRAME_BUILD** ppRegion = nullptr;
 
@@ -3725,7 +3629,7 @@ static UP View_Up (const std::vector<FRAME_BUILD>& aFrameBuild, const RMAP::MAP:
       {
          if (Frame_Build.nType < 0  &&  Node_IsBelow (Frame_Build.pNode, pBody->pNode))
          {
-            double dDistance = Vec3_Distance ({ Frame_Build.mWorld.d[12], Frame_Build.mWorld.d[13], Frame_Build.mWorld.d[14] }, vEye);
+            double dDistance = DPOINT3 { Frame_Build.mWorld.adElement[12], Frame_Build.mWorld.adElement[13], Frame_Build.mWorld.adElement[14] }.Distance (dp3Eye);
 
             if (pTerrestrial == nullptr  ||  dDistance < dNearest)
             {
@@ -3881,7 +3785,7 @@ static bool Label_Raster (SNEEZE::ENGINE* pEngine, DEP::UI_PANEL& Ui_Panel, cons
 // shows as one label, not its stars, and from inside a galaxy another galaxy
 // shows as one label, not what it holds. A region holds the camera when its
 // bound does (Frame_Inside); the universe always does.
-static void Labels_Build (const std::vector<LABEL_BUILD>& aLabel_Build, const std::vector<SPHERE_BUILD>& aSphereBuild, const std::vector<FRAME_BUILD>& aFrameBuild, VIEWPORT::COMPOSITOR_STATE& rState, SNEEZE::ENGINE* pEngine, const CAMERA_DATA& Camera, const RMAP::MAP::MAP_OBJECT::VEC3& vEye, const RMAP::MAP::MAP_OBJECT::VEC3& vSubmit, int nW, int nH, double dPixelPerRad, bool bAtmosphere, std::vector<PANEL_DATA>& aPanel_Data, std::vector<CURVE_DATA>& aCurve_Data)
+static void Labels_Build (const std::vector<LABEL_BUILD>& aLabel_Build, const std::vector<SPHERE_BUILD>& aSphereBuild, const std::vector<FRAME_BUILD>& aFrameBuild, VIEWPORT::COMPOSITOR_STATE& rState, SNEEZE::ENGINE* pEngine, const CAMERA_DATA& Camera, const DPOINT3& dp3Eye, const DPOINT3& dp3Submit, int nW, int nH, double dPixelPerRad, bool bAtmosphere, std::vector<PANEL_DATA>& aPanel_Data, std::vector<CURVE_DATA>& aCurve_Data)
 {
    static std::atomic<uint32_t> s_nSerial { 0 };
 
@@ -3895,13 +3799,13 @@ static void Labels_Build (const std::vector<LABEL_BUILD>& aLabel_Build, const st
    std::unordered_set<const NODE*> setRegion_Eye;
    for (const FRAME_BUILD& Frame_Build : aFrameBuild)
    {
-      if (Node_IsRegion (Frame_Build.pNode)  &&  (Frame_Build.nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_UNIVERSE  ||  Frame_Inside (Frame_Build, vEye)))
+      if (Node_IsRegion (Frame_Build.pNode)  &&  (Frame_Build.nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_UNIVERSE  ||  Frame_Inside (Frame_Build, dp3Eye)))
          setRegion_Eye.insert (Region_Key (Frame_Build.pNode));
    }
 
-   RMAP::MAP::MAP_OBJECT::VEC3 vForward = Vec3_Unit (Camera.vDirection, { 1.0, 0.0, 0.0 });
-   RMAP::MAP::MAP_OBJECT::VEC3 vUp      = Camera_ScreenUp (Camera.vDirection, Camera.vUp);
-   RMAP::MAP::MAP_OBJECT::VEC3 vRight   = Vec3_Cross (vForward, vUp);
+   DVECTOR3 dv3Forward = Vec3_Unit (Camera.dv3Direction, { 1.0, 0.0, 0.0 });
+   DVECTOR3 dv3Up      = Camera_ScreenUp (Camera.dv3Direction, Camera.dv3Up);
+   DVECTOR3 dv3Right   = dv3Forward.Cross (dv3Up);
 
    std::unique_ptr<DEP::UI_PANEL> pUi_Panel;
    int                            nRaster = 0;
@@ -3912,31 +3816,31 @@ static void Labels_Build (const std::vector<LABEL_BUILD>& aLabel_Build, const st
       Label_Cache.nFrame = rState.m_nFrame;
 
       // Shown whenever its trail is, so a faint trail rounds up a step.
-      double dFade = Label_Build.bFade ? Orbit_Fade (Label_Build.vOrigin, Label_Build.dRatio, Label_Build.dSize_Parent, vEye) : 1.0;
+      double dFade = Label_Build.bFade ? Orbit_Fade (Label_Build.dp3Origin, Label_Build.dRatio, Label_Build.dSize_Parent, dp3Eye) : 1.0;
       int    nFade = static_cast<int> (std::ceil (dFade * LABEL_FADE_STEPS - 1.0e-9));
 
       const NODE* pRegion = Label_Region (Label_Build.pNode);
       if ((pRegion  &&  setRegion_Eye.count (pRegion) == 0)  ||  (Node_IsRegion (Label_Build.pNode)  &&  setRegion_Eye.count (Region_Key (Label_Build.pNode)) > 0))
          nFade = 0;
 
-      RMAP::MAP::MAP_OBJECT::VEC3 vPosition = Label_Build.vPosition;
-      double                      dRadius   = 0.0;
-      bool                        bEmissive = false;
+      DPOINT3 dp3Position = Label_Build.dp3Position;
+      double  dRadius     = 0.0;
+      bool    bEmissive   = false;
 
       auto itSphere = umpSphere.find (Label_Build.pBody);
       if (itSphere != umpSphere.end ())
       {
-         vPosition = itSphere->second->vPosition;
-         dRadius   = itSphere->second->dRadiusM;
-         bEmissive = itSphere->second->bEmissive;
+         dp3Position = itSphere->second->dp3Position;
+         dRadius     = itSphere->second->dRadiusM;
+         bEmissive   = itSphere->second->bEmissive;
       }
 
-      RMAP::MAP::MAP_OBJECT::VEC3 vTo    = { vPosition.dX - vEye.dX, vPosition.dY - vEye.dY, vPosition.dZ - vEye.dZ };
-      double                      dDepth = Vec3_Dot (vTo, vForward);
-      double                      dUp    = Vec3_Dot (vTo, vUp);
+      DVECTOR3 dv3To  = { dp3Position.dX - dp3Eye.dX, dp3Position.dY - dp3Eye.dY, dp3Position.dZ - dp3Eye.dZ };
+      double   dDepth = dv3To.Dot (dv3Forward);
+      double   dUp    = dv3To.Dot (dv3Up);
 
       if (bEmissive)
-         dRadius = std::max (dRadius, vTo.Length () * std::sin (0.5 * STAR_MIN_PX / dPixelPerRad));
+         dRadius = std::max (dRadius, dv3To.Length () * std::sin (0.5 * STAR_MIN_PX / dPixelPerRad));
 
       // The disk's top on screen: the upper tangent to the body, taken in the
       // plane through the eye that holds the screen's up.
@@ -3951,7 +3855,7 @@ static void Labels_Build (const std::vector<LABEL_BUILD>& aLabel_Build, const st
 
       if (bShow)
       {
-         double dX = 0.5 * nW + dPixelPerRad * Vec3_Dot (vTo, vRight) / dDepth;
+         double dX = 0.5 * nW + dPixelPerRad * dv3To.Dot (dv3Right) / dDepth;
          double dY = 0.5 * nH + dPixelPerRad * std::tan (dAngle);
 
          dTick_X     = std::floor (dX) + 0.5;
@@ -4002,40 +3906,40 @@ static void Labels_Build (const std::vector<LABEL_BUILD>& aLabel_Build, const st
             double dRight = (dX - 0.5 * nW) * dMetre;
             double dAbove = (dY - 0.5 * nH) * dMetre;
 
-            RMAP::MAP::MAP_OBJECT::VEC3 vPoint = { vEye.dX + vForward.dX * dDepth + vRight.dX * dRight + vUp.dX * dAbove,
-                                                   vEye.dY + vForward.dY * dDepth + vRight.dY * dRight + vUp.dY * dAbove,
-                                                   vEye.dZ + vForward.dZ * dDepth + vRight.dZ * dRight + vUp.dZ * dAbove, };
-            return Submit_Relative (vSubmit, vPoint);
+            DPOINT3 dp3Point = { dp3Eye.dX + dv3Forward.dX * dDepth + dv3Right.dX * dRight + dv3Up.dX * dAbove,
+                                                   dp3Eye.dY + dv3Forward.dY * dDepth + dv3Right.dY * dRight + dv3Up.dY * dAbove,
+                                                   dp3Eye.dZ + dv3Forward.dZ * dDepth + dv3Right.dZ * dRight + dv3Up.dZ * dAbove, };
+            return Submit_Relative (dp3Submit, dp3Point);
          };
 
-         double                      dLabel_Left = std::round (dTick_X - 0.5 * Label_Cache.dim.nW);
-         RMAP::MAP::MAP_OBJECT::VEC3 vAxisX      = vRight   * (Label_Cache.dim.nW * dMetre);
-         RMAP::MAP::MAP_OBJECT::VEC3 vAxisY      = vUp      * (Label_Cache.dim.nH * dMetre);
-         RMAP::MAP::MAP_OBJECT::VEC3 vAxisZ      = vForward * -1.0;
-         RMAP::MAP::MAP_OBJECT::VEC3 vAnchor     = fnPoint (dLabel_Left + 0.5 * Label_Cache.dim.nW, dLabel_Base + 0.5 * Label_Cache.dim.nH);
+         double   dLabel_Left = std::round (dTick_X - 0.5 * Label_Cache.dim.nW);
+         DVECTOR3 dv3AxisX    = dv3Right   * (Label_Cache.dim.nW * dMetre);
+         DVECTOR3 dv3AxisY    = dv3Up      * (Label_Cache.dim.nH * dMetre);
+         DVECTOR3 dv3AxisZ    = dv3Forward * -1.0;
+         DPOINT3  dp3Anchor   = fnPoint (dLabel_Left + 0.5 * Label_Cache.dim.nW, dLabel_Base + 0.5 * Label_Cache.dim.nH);
 
          PANEL_DATA Panel_Data;
-         Panel_Data.mWorld.f[0]  = static_cast<float> (vAxisX.dX);
-         Panel_Data.mWorld.f[1]  = static_cast<float> (vAxisX.dY);
-         Panel_Data.mWorld.f[2]  = static_cast<float> (vAxisX.dZ);
-         Panel_Data.mWorld.f[3]  = 0.0f;
-         Panel_Data.mWorld.f[4]  = static_cast<float> (vAxisY.dX);
-         Panel_Data.mWorld.f[5]  = static_cast<float> (vAxisY.dY);
-         Panel_Data.mWorld.f[6]  = static_cast<float> (vAxisY.dZ);
-         Panel_Data.mWorld.f[7]  = 0.0f;
-         Panel_Data.mWorld.f[8]  = static_cast<float> (vAxisZ.dX);
-         Panel_Data.mWorld.f[9]  = static_cast<float> (vAxisZ.dY);
-         Panel_Data.mWorld.f[10] = static_cast<float> (vAxisZ.dZ);
-         Panel_Data.mWorld.f[11] = 0.0f;
-         Panel_Data.mWorld.f[12] = static_cast<float> (vAnchor.dX);
-         Panel_Data.mWorld.f[13] = static_cast<float> (vAnchor.dY);
-         Panel_Data.mWorld.f[14] = static_cast<float> (vAnchor.dZ);
-         Panel_Data.mWorld.f[15] = 1.0f;
-         Panel_Data.pbPixels     = Label_Cache.aPixel_Fade.data ();
-         Panel_Data.dim          = Label_Cache.dim;
-         Panel_Data.nSerial      = Label_Cache.nSerial;
-         Panel_Data.qwObjectIx   = Label_Build.qwKey;
-         Panel_Data.bFilter      = PANEL_PROPERTIES::kLINEAR;
+         Panel_Data.mWorld.afElement[0]  = static_cast<float> (dv3AxisX.dX);
+         Panel_Data.mWorld.afElement[1]  = static_cast<float> (dv3AxisX.dY);
+         Panel_Data.mWorld.afElement[2]  = static_cast<float> (dv3AxisX.dZ);
+         Panel_Data.mWorld.afElement[3]  = 0.0f;
+         Panel_Data.mWorld.afElement[4]  = static_cast<float> (dv3AxisY.dX);
+         Panel_Data.mWorld.afElement[5]  = static_cast<float> (dv3AxisY.dY);
+         Panel_Data.mWorld.afElement[6]  = static_cast<float> (dv3AxisY.dZ);
+         Panel_Data.mWorld.afElement[7]  = 0.0f;
+         Panel_Data.mWorld.afElement[8]  = static_cast<float> (dv3AxisZ.dX);
+         Panel_Data.mWorld.afElement[9]  = static_cast<float> (dv3AxisZ.dY);
+         Panel_Data.mWorld.afElement[10] = static_cast<float> (dv3AxisZ.dZ);
+         Panel_Data.mWorld.afElement[11] = 0.0f;
+         Panel_Data.mWorld.afElement[12] = static_cast<float> (dp3Anchor.dX);
+         Panel_Data.mWorld.afElement[13] = static_cast<float> (dp3Anchor.dY);
+         Panel_Data.mWorld.afElement[14] = static_cast<float> (dp3Anchor.dZ);
+         Panel_Data.mWorld.afElement[15] = 1.0f;
+         Panel_Data.pbPixels             = Label_Cache.aPixel_Fade.data ();
+         Panel_Data.dim                  = Label_Cache.dim;
+         Panel_Data.nSerial              = Label_Cache.nSerial;
+         Panel_Data.qwObjectIx           = Label_Build.qwKey;
+         Panel_Data.bFilter              = PANEL_PROPERTIES::kLINEAR;
          aPanel_Data.push_back (Panel_Data);
 
          CURVE_DATA Curve_Data;
@@ -4043,10 +3947,10 @@ static void Labels_Build (const std::vector<LABEL_BUILD>& aLabel_Build, const st
          Curve_Data.rgbColor = { fLinear, fLinear, fLinear };
 
          CURVE_POINT Curve_Point;
-         Curve_Point.fRadius   = static_cast<float> (0.5 * LABEL_WIDTH_PX * dMetre);
-         Curve_Point.vPosition = fnPoint (dTick_X, dTick_Base);
+         Curve_Point.fRadius     = static_cast<float> (0.5 * LABEL_WIDTH_PX * dMetre);
+         Curve_Point.dp3Position = fnPoint (dTick_X, dTick_Base);
          Curve_Data.aPoints.push_back (Curve_Point);
-         Curve_Point.vPosition = fnPoint (dTick_X, dLabel_Base);
+         Curve_Point.dp3Position = fnPoint (dTick_X, dLabel_Base);
          Curve_Data.aPoints.push_back (Curve_Point);
          aCurve_Data.push_back (std::move (Curve_Data));
       }
@@ -4065,7 +3969,7 @@ static void Labels_Build (const std::vector<LABEL_BUILD>& aLabel_Build, const st
 // (the walk's frame is the world's).
 static void Up_Frame (const UP& Up, double adFrame[9])
 {
-   MAT4 mFrame = Up.pSource ? Mat4_OrientOnly (Up.pSource->mWorld) : Mat4_Identity ();
+   DMATRIX44 mFrame = Up.pSource ? Mat4_OrientOnly (Up.pSource->mWorld) : DMATRIX44::Identity ();
 
    Mat4_Basis (mFrame, adFrame);
 }
@@ -4076,9 +3980,9 @@ static void Up_Frame (const UP& Up, double adFrame[9])
 // its height above the root's surface; -1 when nothing is measured yet. It sets
 // the pace of free-fly travel and the wheel step (see VIEW), so approaching any
 // body slows the eye whatever it is anchored to and before the body has even
-// loaded, and a change of root leaves the speed alone. vEye is metres in the
+// loaded, and a change of root leaves the speed alone. dp3Eye is metres in the
 // frame the bodies were gathered in.
-static double View_Altitude (const std::vector<SPHERE_BUILD>& aSphereBuild, const std::vector<BOUND_BUILD>& aBoundBuild, const VIEWPORT::VIEW& View, const RMAP::MAP::MAP_OBJECT::VEC3& vEye)
+static double View_Altitude (const std::vector<SPHERE_BUILD>& aSphereBuild, const std::vector<BOUND_BUILD>& aBoundBuild, const VIEWPORT::VIEW& View, const DPOINT3& dp3Eye)
 {
    double dAltitude = (View.m_dRootDistance >= 0.0) ? std::max (0.0, View.m_dRootDistance - View.m_dRootSurfaceRadius) : -1.0;
 
@@ -4086,7 +3990,7 @@ static double View_Altitude (const std::vector<SPHERE_BUILD>& aSphereBuild, cons
    {
       if (sb.bRoot)
       {
-         double dHeight = std::max (0.0, Vec3_Distance (sb.vPosition, vEye) - sb.dRadiusM);
+         double dHeight = std::max (0.0, sb.dp3Position.Distance (dp3Eye) - sb.dRadiusM);
 
          if (dAltitude < 0.0  ||  dHeight < dAltitude)
             dAltitude = dHeight;
@@ -4095,7 +3999,7 @@ static double View_Altitude (const std::vector<SPHERE_BUILD>& aSphereBuild, cons
 
    for (const BOUND_BUILD& bb : aBoundBuild)
    {
-      double dHeight = Vec3_Distance (bb.vPosition, vEye) - bb.dBoundM;
+      double dHeight = bb.dp3Position.Distance (dp3Eye) - bb.dBoundM;
 
       if (dHeight > 0.0  &&  (dAltitude < 0.0  ||  dHeight < dAltitude))
          dAltitude = dHeight;
@@ -4109,30 +4013,30 @@ static double View_Altitude (const std::vector<SPHERE_BUILD>& aSphereBuild, cons
 // the next frame re-roots it. Roll is discarded.
 static void View_Pose_Apply (VIEWPORT::VIEW& View, const std::vector<FRAME_BUILD>& aFrameBuild, NODE* pSomRoot, int64_t ttNow, double dSpread, const VIEWPORT::CAMERA& Pose)
 {
-   RMAP::MAP::MAP_OBJECT::VEC3 vPosTrue = { Pose.aPosition[0], Pose.aPosition[1], Pose.aPosition[2] };
+   DPOINT3 dp3PosTrue = { Pose.aPosition[0], Pose.aPosition[1], Pose.aPosition[2] };
 
-   View.m_qwRoot    = 0;
-   View.m_vRoot     = { 0.0, 0.0, 0.0 };
-   View.m_vPosition = Spread_Point (pSomRoot, ttNow, dSpread, vPosTrue);
+   View.m_qwRoot      = 0;
+   View.m_dp3Root     = { 0.0, 0.0, 0.0 };
+   View.m_dv3Position = Spread_Point (pSomRoot, ttNow, dSpread, dp3PosTrue).Vector ();
    View_Root_Radii (View, aFrameBuild, nullptr);
 
-   Mat4_Basis (Mat4_Identity (), View.m_adFrame);
-   RMAP::MAP::MAP_OBJECT::QUAT qPose = { Pose.aRotation[0], Pose.aRotation[1], Pose.aRotation[2], Pose.aRotation[3] };
-   RMAP::MAP::MAP_OBJECT::VEC3 vT;
-   vT.dX = 2.0 * (qPose.dY * 0.0 - qPose.dZ * 0.0);
-   vT.dY = 2.0 * (qPose.dZ * 1.0 - qPose.dX * 0.0);
-   vT.dZ = 2.0 * (qPose.dX * 0.0 - qPose.dY * 1.0);
+   Mat4_Basis (DMATRIX44::Identity (), View.m_adFrame);
+   DQUAT4   dq4Pose = { Pose.aRotation[0], Pose.aRotation[1], Pose.aRotation[2], Pose.aRotation[3] };
+   DVECTOR3 dv3T;
+   dv3T.dX = 2.0 * (dq4Pose.dY * 0.0 - dq4Pose.dZ * 0.0);
+   dv3T.dY = 2.0 * (dq4Pose.dZ * 1.0 - dq4Pose.dX * 0.0);
+   dv3T.dZ = 2.0 * (dq4Pose.dX * 0.0 - dq4Pose.dY * 1.0);
 
-   RMAP::MAP::MAP_OBJECT::VEC3 vDir;
-   vDir.dX = 1.0 + qPose.dW * vT.dX + (qPose.dY * vT.dZ - qPose.dZ * vT.dY);
-   vDir.dY = 0.0 + qPose.dW * vT.dY + (qPose.dZ * vT.dX - qPose.dX * vT.dZ);
-   vDir.dZ = 0.0 + qPose.dW * vT.dZ + (qPose.dX * vT.dY - qPose.dY * vT.dX);
+   DVECTOR3 dv3Dir;
+   dv3Dir.dX = 1.0 + dq4Pose.dW * dv3T.dX + (dq4Pose.dY * dv3T.dZ - dq4Pose.dZ * dv3T.dY);
+   dv3Dir.dY = 0.0 + dq4Pose.dW * dv3T.dY + (dq4Pose.dZ * dv3T.dX - dq4Pose.dX * dv3T.dZ);
+   dv3Dir.dZ = 0.0 + dq4Pose.dW * dv3T.dZ + (dq4Pose.dX * dv3T.dY - dq4Pose.dY * dv3T.dX);
 
-   double dLen = vDir.Length ();
-   if (dLen > 1e-9) { vDir.dX /= dLen; vDir.dY /= dLen; vDir.dZ /= dLen; }
+   double dLen = dv3Dir.Length ();
+   if (dLen > 1e-9) { dv3Dir.dX /= dLen; dv3Dir.dY /= dLen; dv3Dir.dZ /= dLen; }
 
-   View.m_dPhi   = static_cast<float> (std::asin (std::max (-1.0, std::min (1.0, -vDir.dZ))));
-   View.m_dTheta = static_cast<float> (std::atan2 (-vDir.dY, -vDir.dX));
+   View.m_dPhi   = static_cast<float> (std::asin (std::max (-1.0, std::min (1.0, -dv3Dir.dZ))));
+   View.m_dTheta = static_cast<float> (std::atan2 (-dv3Dir.dY, -dv3Dir.dX));
 }
 
 void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
@@ -4292,8 +4196,8 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       // onto the surface-normal frame. The camera's position is set once the eye is
       // known (see Submit_Origin).
       CAMERA_DATA Camera;
-      Camera.vDirection = View.m_vLookForward;
-      Camera.vUp        = View.m_vLookUp;
+      Camera.dv3Direction = View.m_dv3LookForward;
+      Camera.dv3Up        = View.m_dv3LookUp;
 
       int nW = pRenderer->GetWidth ();
       int nH = pRenderer->GetHeight ();
@@ -4367,12 +4271,12 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
          View.m_dTheta = 0.3f;
          View.m_dPhi   = 0.4f;
 
-         Mat4_Basis (Mat4_Identity (), View.m_adFrame);
+         Mat4_Basis (DMATRIX44::Identity (), View.m_adFrame);
 
-         RMAP::MAP::MAP_OBJECT::VEC3 vFwd = View.Forward ();
-         View.m_qwRoot    = 0;
-         View.m_vRoot     = { 0.0, 0.0, 0.0 };
-         View.m_vPosition = { -vFwd.dX * dDist, -vFwd.dY * dDist, -vFwd.dZ * dDist };
+         DVECTOR3 dv3Fwd = View.Forward ();
+         View.m_qwRoot      = 0;
+         View.m_dp3Root     = { 0.0, 0.0, 0.0 };
+         View.m_dv3Position = { -dv3Fwd.dX * dDist, -dv3Fwd.dY * dDist, -dv3Fwd.dZ * dDist };
       }
 
       double dMaxReach = 0.0;
@@ -4381,7 +4285,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       // as of last frame plus the eye's offset from it. The root is moved to where
       // it stands this frame after traversal; a one-frame lag is
       // harmless for a proximity trigger.
-      RMAP::MAP::MAP_OBJECT::VEC3 vEyeMetre = View.m_vRoot + View.m_vPosition;
+      DPOINT3 dp3EyeMetre = View.m_dp3Root + View.m_dv3Position;
 
       if (pViewport->Scene_Invalidate_Consume ())
       {
@@ -4408,7 +4312,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       if (pSomRoot)
       {
          WORLD_FRAME rootFrame;
-         TraverseNode (pSomRoot, rootFrame, ttNow, dSpread, pEngine, aSphereBuild, aTrail_Build, aGuide_Build, aLightBuild, aBoxBuild, aPanelBuild, aModelBuild, aRingBuild, aBoundBuild, aFrameBuild, aLabel_Build, dMaxReach, vEyeMetre, PROXIMITY_LOAD_ANGULAR_RATIO, aExpand, aCollapse, bGuides_Body, bGuides_Orbit, bLabels_Body, rState.m_mapExtent);
+         TraverseNode (pSomRoot, rootFrame, ttNow, dSpread, pEngine, aSphereBuild, aTrail_Build, aGuide_Build, aLightBuild, aBoxBuild, aPanelBuild, aModelBuild, aRingBuild, aBoundBuild, aFrameBuild, aLabel_Build, dMaxReach, dp3EyeMetre, PROXIMITY_LOAD_ANGULAR_RATIO, aExpand, aCollapse, bGuides_Body, bGuides_Orbit, bLabels_Body, rState.m_mapExtent);
       }
 
       // The eye rides with its root to where that node stands this frame (the
@@ -4422,24 +4326,24 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
 
       if (pRoot_Frame)
       {
-         View.m_vRoot = { pRoot_Frame->mWorld.d[12], pRoot_Frame->mWorld.d[13], pRoot_Frame->mWorld.d[14] };
+         View.m_dp3Root = { pRoot_Frame->mWorld.adElement[12], pRoot_Frame->mWorld.adElement[13], pRoot_Frame->mWorld.adElement[14] };
 
          if (pRoot_Frame->pNode == rState.m_pRide_Node)
          {
-            MAT4 mTurn = Mat4_Multiply (Mat4_OrientOnly (pRoot_Frame->mWorld), Mat4_Inverse (Mat4_FromBasis (rState.m_adRide)));
+            DMATRIX44 mTurn = Mat4_OrientOnly (pRoot_Frame->mWorld) * Mat4_Inverse (Mat4_FromBasis (rState.m_adRide));
 
-            View.m_vPosition = Mat4_Dir (mTurn, View.m_vPosition);
+            View.m_dv3Position = mTurn * View.m_dv3Position;
 
             if (!View.m_bHalted  &&  rState.m_pUp_Source == pRoot_Frame->pNode)
-               Mat4_Basis (Mat4_Multiply (mTurn, Mat4_FromBasis (View.m_adFrame)), View.m_adFrame);
+               Mat4_Basis (mTurn * Mat4_FromBasis (View.m_adFrame), View.m_adFrame);
          }
       }
 
-      RMAP::MAP::MAP_OBJECT::VEC3 vEye = View.m_vRoot + View.m_vPosition;
+      DPOINT3 dp3Eye = View.m_dp3Root + View.m_dv3Position;
 
       // Which way is up here, and that up in world axes (applied at the end of
       // the frame; see "Which way is up" there).
-      UP     Up = View_Up (aFrameBuild, vEye);
+      UP     Up = View_Up (aFrameBuild, dp3Eye);
       double adUp[9];
       Up_Frame (Up, adUp);
 
@@ -4450,11 +4354,11 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       RESOURCE_MANAGER* pResource_Manager = pEngine->Resource_Manager ();
       TILESET_FRUSTUM   Frustum;
 
-      Tile_Frustum (vEye, Camera, Frustum);
+      Tile_Frustum (dp3Eye, Camera, Frustum);
 
       // Models draw before the reach is taken, since they extend it.
       for (const MODEL_BUILD& Model_Build : aModelBuild)
-         Model_Emit (Model_Build, rState, pResource_Manager, pViewport, vEye, dPixelPerRad, &Frustum, bPoseReady, aMeshBuild, dMaxReach);
+         Model_Emit (Model_Build, rState, pResource_Manager, pViewport, dp3Eye, dPixelPerRad, &Frustum, bPoseReady, aMeshBuild, dMaxReach);
 
       // Collapse/Expand drain after EndFrame. Collapsed meshes are omitted from
       // this frame's submit list so incremental ANARI sync releases their
@@ -4491,26 +4395,26 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
                   pRoot = &sb;
             }
 
-            const SPHERE_BUILD* pChosen = View_Root (aSphereBuild, pRoot, vEye);
+            const SPHERE_BUILD* pChosen = View_Root (aSphereBuild, pRoot, dp3Eye);
 
             pAnchor = (pChosen  &&  pChosen->pAnchor) ? Frame_Find (aFrameBuild, Node_Key (pChosen->pAnchor, 0)) : pRoot_Frame;
          }
 
          if (pAnchor  &&  pAnchor != pRoot_Frame)
          {
-            View.m_qwRoot    = Node_Key (pAnchor->pNode, 0);
-            View.m_vRoot     = { pAnchor->mWorld.d[12], pAnchor->mWorld.d[13], pAnchor->mWorld.d[14] };
-            View.m_vPosition = { vEye.dX - View.m_vRoot.dX, vEye.dY - View.m_vRoot.dY, vEye.dZ - View.m_vRoot.dZ };
-            pRoot_Frame      = pAnchor;
+            View.m_qwRoot      = Node_Key (pAnchor->pNode, 0);
+            View.m_dp3Root     = { pAnchor->mWorld.adElement[12], pAnchor->mWorld.adElement[13], pAnchor->mWorld.adElement[14] };
+            View.m_dv3Position = { dp3Eye.dX - View.m_dp3Root.dX, dp3Eye.dY - View.m_dp3Root.dY, dp3Eye.dZ - View.m_dp3Root.dZ };
+            pRoot_Frame        = pAnchor;
          }
       }
 
       // Feed the navigation speed governor and the surface floor: Root's body
       // and the eye's distance from it.
       View_Root_Radii (View, aFrameBuild, pRoot_Frame);
-      View.m_dAltitude = View_Altitude (aSphereBuild, aBoundBuild, View, vEye);
-      RMAP::MAP::MAP_OBJECT::VEC3 vSubmit = Submit_Origin (rState, vEye, View.m_dAltitude, nullptr);
-      Camera.vPosition = Submit_Relative (vSubmit, vEye);
+      View.m_dAltitude = View_Altitude (aSphereBuild, aBoundBuild, View, dp3Eye);
+      DPOINT3 dp3Submit = Submit_Origin (rState, dp3Eye, View.m_dAltitude, nullptr);
+      Camera.dp3Position = Submit_Relative (dp3Submit, dp3Eye);
 
       // TEMPORARY -- log when the camera's anchor (its root body) changes, so
       // re-rooting can be observed while tuning. Remove with the rest of the diag.
@@ -4544,15 +4448,15 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       // Camera basis in world metres, for the host to turn a screen pixel into
       // a ray that matches this frame.
       {
-         RMAP::MAP::MAP_OBJECT::VEC3 vForward = Vec3_Unit (Camera.vDirection, { 1.0, 0.0, 0.0 });
-         RMAP::MAP::MAP_OBJECT::VEC3 vUp      = Camera_ScreenUp (Camera.vDirection, Camera.vUp);
-         RMAP::MAP::MAP_OBJECT::VEC3 vRight   = Vec3_Unit (Vec3_Cross (vForward, vUp), { 0.0, 1.0, 0.0 });
+         DVECTOR3 dv3Forward = Vec3_Unit (Camera.dv3Direction, { 1.0, 0.0, 0.0 });
+         DVECTOR3 dv3Up      = Camera_ScreenUp (Camera.dv3Direction, Camera.dv3Up);
+         DVECTOR3 dv3Right   = Vec3_Unit (dv3Forward.Cross (dv3Up), { 0.0, 1.0, 0.0 });
 
          pViewport->Pointer_Basis (
-            vEye.dX, vEye.dY, vEye.dZ,
-            vForward.dX, vForward.dY, vForward.dZ,
-            vRight.dX, vRight.dY, vRight.dZ,
-            vUp.dX, vUp.dY, vUp.dZ,
+            dp3Eye.dX, dp3Eye.dY, dp3Eye.dZ,
+            dv3Forward.dX, dv3Forward.dY, dv3Forward.dZ,
+            dv3Right.dX, dv3Right.dY, dv3Right.dZ,
+            dv3Up.dX, dv3Up.dY, dv3Up.dZ,
             std::tan (static_cast<double> (Camera.fFovY) * 0.5),
             static_cast<double> (Camera.fAspect),
             nW, nH);
@@ -4564,7 +4468,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       // origin plus the scene reach) so everything in view is
       // culled/shadowed and the cascades don't stretch across empty space. Near is
       // a small local floor for maximum reverse-Z precision.
-      double dCameraReach = vEye.Length () + dReach;
+      double dCameraReach = dp3Eye.Vector ().Length () + dReach;
       double dFarWorld    = std::max (FAR_PLANE_MIN, dCameraReach * 1.2);
       double dNearWorld   = REVERSE_Z_NEAR_M;
       Camera.fNear = static_cast<float> (dNearWorld);
@@ -4603,10 +4507,10 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
             float  dTanHalfFovy = std::tan (Camera.fFovY * 0.5f);
             double dDist        = (dTanHalfFovy > 1e-4f) ? (dReach / dTanHalfFovy * 1.15) : dReach;
 
-            RMAP::MAP::MAP_OBJECT::VEC3 vFwd = View.Forward ();
-            View.m_qwRoot    = 0;
-            View.m_vRoot     = { 0.0, 0.0, 0.0 };
-            View.m_vPosition = { -vFwd.dX * dDist, -vFwd.dY * dDist, -vFwd.dZ * dDist };
+            DVECTOR3 dv3Fwd = View.Forward ();
+            View.m_qwRoot      = 0;
+            View.m_dp3Root     = { 0.0, 0.0, 0.0 };
+            View.m_dv3Position = { -dv3Fwd.dX * dDist, -dv3Fwd.dY * dDist, -dv3Fwd.dZ * dDist };
             View_Root_Radii (View, aFrameBuild, nullptr);
          }
 
@@ -4631,16 +4535,16 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       // %.17g is required -- 9 sig figs drops ~1e13 m off an astronomical-scale X.
       /*
       {
-         RMAP::MAP::MAP_OBJECT::VEC3 vEyeTrue_Log = View.m_vRoot + View.m_vPosition;
+         DPOINT3  dp3EyeTrue_Log = View.m_dp3Root + View.m_dv3Position;
 
          // Inverse of the load-time pose seed: q = Rz(theta+pi) * Ry(phi), so
          // q applied to identity-forward (+X) reproduces the look direction and
          // the engine re-extracts the same theta/phi. Theta and phi here are
          // the look's in world axes, not the view's (which are in its up frame).
-         RMAP::MAP::MAP_OBJECT::VEC3 vLook_Log = View.Forward ();
+         DVECTOR3 dv3Look_Log = View.Forward ();
          const double dPi_Log     = 3.14159265358979323846;
-         double       dHalfYaw    = (std::atan2 (-vLook_Log.dY, -vLook_Log.dX) + dPi_Log) * 0.5;
-         double       dHalfPitch  = std::asin (std::max (-1.0, std::min (1.0, -vLook_Log.dZ))) * 0.5;
+         double       dHalfYaw    = (std::atan2 (-dv3Look_Log.dY, -dv3Look_Log.dX) + dPi_Log) * 0.5;
+         double       dHalfPitch  = std::asin (std::max (-1.0, std::min (1.0, -dv3Look_Log.dZ))) * 0.5;
          double       dSinY       = std::sin (dHalfYaw),   dCosY = std::cos (dHalfYaw);
          double       dSinP_Log   = std::sin (dHalfPitch), dCosP_Log = std::cos (dHalfPitch);
          double       dQX         = -dSinY * dSinP_Log;
@@ -4651,22 +4555,22 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
          static double                           s_dLogX = 1e300, s_dLogY = 0.0, s_dLogZ = 0.0, s_dLogT = 0.0, s_dLogP = 0.0;
          static std::chrono::steady_clock::time_point s_tpLog;
          auto                                    tpLog_Now = std::chrono::steady_clock::now ();
-         bool bMoved = std::abs (vEyeTrue_Log.dX - s_dLogX) > 1.0
-                    ||  std::abs (vEyeTrue_Log.dY - s_dLogY) > 1.0
-                    ||  std::abs (vEyeTrue_Log.dZ - s_dLogZ) > 1.0
+         bool bMoved = std::abs (dp3EyeTrue_Log.dX - s_dLogX) > 1.0
+                    ||  std::abs (dp3EyeTrue_Log.dY - s_dLogY) > 1.0
+                    ||  std::abs (dp3EyeTrue_Log.dZ - s_dLogZ) > 1.0
                     ||  std::abs ((double) View.m_dTheta - s_dLogT) > 1e-4
                     ||  std::abs ((double) View.m_dPhi   - s_dLogP) > 1e-4;
          bool bDue   = std::chrono::duration<double> (tpLog_Now - s_tpLog).count () >= 0.2;
          if (bMoved  &&  bDue)
          {
-            s_dLogX = vEyeTrue_Log.dX; s_dLogY = vEyeTrue_Log.dY; s_dLogZ = vEyeTrue_Log.dZ;
+            s_dLogX = dp3EyeTrue_Log.dX; s_dLogY = dp3EyeTrue_Log.dY; s_dLogZ = dp3EyeTrue_Log.dZ;
             s_dLogT = View.m_dTheta;   s_dLogP = View.m_dPhi;
             s_tpLog = tpLog_Now;
 
             char szPose_Log[512];
             std::snprintf (szPose_Log, sizeof (szPose_Log),
                "\"Camera\":\n{\n   \"Position\": [%.17g, %.17g, %.17g],\n   \"Rotation\": [%.17g, %.17g, %.17g, %.17g]\n}",
-               vEyeTrue_Log.dX, vEyeTrue_Log.dY, vEyeTrue_Log.dZ, dQX, dQY, dQZ, dQW);
+               dp3EyeTrue_Log.dX, dp3EyeTrue_Log.dY, dp3EyeTrue_Log.dZ, dQX, dQY, dQZ, dQW);
             pViewport->Engine ()->Log (IENGINE::kLOGLEVEL_Info, "CAMPOSE", std::string (szPose_Log));
          }
       }
@@ -4684,7 +4588,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
          VIEWPORT::COMPOSITOR_STATE::SURFACE_CACHE& Surface_Cache = rState.m_mapSurface[sb.qwKey];
          Surface_Cache.nFrame = rState.m_nFrame;
 
-         double dEye        = Vec3_Distance (sb.vPosition, vEye);
+         double dEye        = sb.dp3Position.Distance (dp3Eye);
          double dRadius     = sb.dRadiusM;
          double dHysteresis = Surface_Cache.bSphere ? PIXEL_GATE_HYSTERESIS : 1.0;
 
@@ -4709,7 +4613,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
          {
             SPHERE_DATA Sphere_Data;
             Sphere_Data.qwKey           = sb.qwKey;
-            Sphere_Data.vPosition       = Submit_Relative (vSubmit, sb.vPosition);
+            Sphere_Data.dp3Position     = Submit_Relative (dp3Submit, sb.dp3Position);
             Sphere_Data.fRadius         = static_cast<float> (dRadius);
             Sphere_Data.bEmissive       = sb.bEmissive;
             Sphere_Data.rgbColor        = sb.rgbColor;
@@ -4719,7 +4623,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
             // Narrow the body's render-frame rotation to float for the renderer's
             // instance transform.
             for (int i = 0; i < 16; i++)
-               Sphere_Data.mOrient.f[i] = static_cast<float> (sb.mOrient.d[i]);
+               Sphere_Data.mOrient.afElement[i] = static_cast<float> (sb.mOrient.adElement[i]);
 
             aSphere_Data.push_back (Sphere_Data);
          }
@@ -4728,7 +4632,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       std::vector<CURVE_DATA> aCurve_Data;
       aCurve_Data.reserve (aTrail_Build.size ());
 
-      Trails_Build (aTrail_Build, rState, ttNow, vEye, vSubmit, dPixelPerRad, dTrailLength, bAtmosphere, aCurve_Data);
+      Trails_Build (aTrail_Build, rState, ttNow, dp3Eye, dp3Submit, dPixelPerRad, dTrailLength, bAtmosphere, aCurve_Data);
 
       // A body's guides are drawn once its drawn diameter passes GUIDE_MIN_PX, a
       // system's once its line's length does, an orbit's once its major axis's does and its trail's fade (Orbit_Fade) is
@@ -4736,18 +4640,18 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       // drifted; an orbit's are dimmed by the same fade as its trail. The cache
       // holds them in metres in the walk's frame; each emit places them
       // relative to the camera. One orbit's guides are drawn at a time.
-      Guides_Orbit_Nearest (aGuide_Build, vEye);
+      Guides_Orbit_Nearest (aGuide_Build, dp3Eye);
 
       for (const GUIDE_BUILD& Guide_Build : aGuide_Build)
       {
          VIEWPORT::COMPOSITOR_STATE::SURFACE_CACHE& Surface_Cache = rState.m_mapSurface[Guide_Build.qwKey];
          Surface_Cache.nFrame = rState.m_nFrame;
 
-         RMAP::MAP::MAP_OBJECT::VEC3 vCenter = Guide_Build.vCenter;
-         double                      dRadius = Guide_Build.dRadiusM;
-         double                      dReach  = Guide_Reach (Guide_Build);
-         double                      dEye    = Vec3_Distance (vCenter, vEye);
-         double                      dFade   = Guide_Build.bOrbit ? Orbit_Fade (vCenter, Guide_Build.dRatio, Guide_Build.dSize_Parent, vEye) : 1.0;
+         DPOINT3 dp3Center = Guide_Build.dp3Center;
+         double  dRadius   = Guide_Build.dRadiusM;
+         double  dReach    = Guide_Reach (Guide_Build);
+         double  dEye      = dp3Center.Distance (dp3Eye);
+         double  dFade     = Guide_Build.bOrbit ? Orbit_Fade (dp3Center, Guide_Build.dRatio, Guide_Build.dSize_Parent, dp3Eye) : 1.0;
 
          double dMinPx = GUIDE_MIN_PX * (Surface_Cache.bGuide ? PIXEL_GATE_HYSTERESIS : 1.0);
          Surface_Cache.bGuide = !bAtmosphere  &&  dFade > 0.0  &&  Sphere_Pixels (dRadius, dEye, dPixelPerRad) >= dMinPx;
@@ -4757,18 +4661,18 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
             double adAxis[12];
             Guide_Axes (Guide_Build, adAxis);
 
-            double dNear       = Guide_Near (Guide_Build, vEye, dReach);
+            double dNear       = Guide_Near (Guide_Build, dp3Eye, dReach);
             double dScreenFrac = 0.5 * GUIDE_WIDTH_PX / dPixelPerRad;
 
-            if (Guide_Error (Surface_Cache, vCenter, adAxis, dReach, vEye, dNear, dScreenFrac, dPixelPerRad) >= GUIDE_ERROR_PX)
+            if (Guide_Error (Surface_Cache, dp3Center, adAxis, dReach, dp3Eye, dNear, dScreenFrac, dPixelPerRad) >= GUIDE_ERROR_PX)
             {
                Surface_Cache.aGuide.clear ();
-               Guides_Build (Guide_Build, vEye, dScreenFrac, Surface_Cache.aGuide);
+               Guides_Build (Guide_Build, dp3Eye, dScreenFrac, Surface_Cache.aGuide);
 
-               Surface_Cache.vCenter = vCenter;
-               Surface_Cache.dReach  = dReach;
-               Surface_Cache.vEye    = vEye;
-               Surface_Cache.dNear   = dNear;
+               Surface_Cache.dp3Center = dp3Center;
+               Surface_Cache.dReach    = dReach;
+               Surface_Cache.dp3Eye    = dp3Eye;
+               Surface_Cache.dNear     = dNear;
                std::memcpy (Surface_Cache.adAxis, adAxis, sizeof (adAxis));
             }
 
@@ -4781,8 +4685,8 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
                for (const CURVE_POINT& Point : Guide.aPoints)
                {
                   CURVE_POINT Curve_Point;
-                  Curve_Point.vPosition = Submit_Relative (vSubmit, Point.vPosition);
-                  Curve_Point.fRadius   = Point.fRadius;
+                  Curve_Point.dp3Position = Submit_Relative (dp3Submit, Point.dp3Position);
+                  Curve_Point.fRadius     = Point.fRadius;
                   Curve_Data.aPoints.push_back (Curve_Point);
                }
                aCurve_Data.push_back (std::move (Curve_Data));
@@ -4802,14 +4706,14 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
          VIEWPORT::COMPOSITOR_STATE::RING_CACHE& Ring_Cache = rState.m_mapRing[Ring_Build.qwKey];
          Ring_Cache.nFrame = rState.m_nFrame;
 
-         RMAP::MAP::MAP_OBJECT::VEC3 vCenter = { Ring_Build.mWorld.d[12], Ring_Build.mWorld.d[13], Ring_Build.mWorld.d[14] };
+         DPOINT3 dp3Center = { Ring_Build.mWorld.adElement[12], Ring_Build.mWorld.adElement[13], Ring_Build.mWorld.adElement[14] };
          double dScale = Mat4_Scale (Ring_Build.mWorld);
          double dMinPx = SPHERE_MIN_PX * (rState.m_mapHold.count (Ring_Build.qwKey) ? PIXEL_GATE_HYSTERESIS : 1.0);
 
          const uint8_t* pTex       = nullptr;
          DIM2           dimTexture = { 0, 0 };
 
-         if (Sphere_Pixels (Ring_Build.dOuter * dScale, Vec3_Distance (vCenter, vEye), dPixelPerRad) >= dMinPx)
+         if (Sphere_Pixels (Ring_Build.dOuter * dScale, dp3Center.Distance (dp3Eye), dPixelPerRad) >= dMinPx)
             pTex = Resource_Texture (rState, pResource_Manager, Ring_Build.qwKey, Ring_Build.pNode, dimTexture);
 
          if (pTex)
@@ -4842,7 +4746,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
             Mesh_Data.eAlpha          = DEP::GLTF_MATERIAL::kBLEND;
 
             MESH_BUILD mb;
-            mb.mWorld          = Mat4_Multiply (Ring_Build.mWorld, Mat4_FromTRS ({ 0.0, 0.0, 0.0 }, { 0.0, 0.0, 0.0, 1.0 }, { Ring_Build.dOuter, Ring_Build.dOuter, Ring_Build.dOuter }));
+            mb.mWorld          = Ring_Build.mWorld * DMATRIX44::Scale ({ Ring_Build.dOuter, Ring_Build.dOuter, Ring_Build.dOuter });
             mb.pSrc            = &Mesh_Data;
             mb.pInstanceOwner  = Ring_Build.pNode;
             mb.nDrawIx         = 0;
@@ -4889,12 +4793,12 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
          // A positional light is placed submit-relative like the geometry it
          // lights. A directional/ambient light has no position.
          if (bPositional)
-            Light_Data.vPosition = Submit_Relative (vSubmit, Light_Build.vPosition);
+            Light_Data.dp3Position = Submit_Relative (dp3Submit, Light_Build.dp3Position);
          else
-            Light_Data.vPosition = Light_Build.vPosition;
+            Light_Data.dp3Position = Light_Build.dp3Position;
 
-         Light_Data.vDirection  = Light_Build.vDirection;
-         Light_Data.rgbColor    = Light_Build.rgbColor;
+         Light_Data.dv3Direction  = Light_Build.dv3Direction;
+         Light_Data.rgbColor      = Light_Build.rgbColor;
 
          if (Light_Build.bStar)
          {
@@ -4902,7 +4806,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
             // STAR_GAIN): bodies near the camera, the only ones big enough to
             // see, are lit at E0 * (STAR_REF_AU / distance)^STAR_FALLOFF. The
             // distance changes smoothly, so the light never jumps.
-            double dCam = std::min (std::max (Vec3_Distance (vEye, Light_Build.vPosition), 1.0), STAR_REF_MAX);
+            double dCam = std::min (std::max (dp3Eye.Distance (Light_Build.dp3Position), 1.0), STAR_REF_MAX);
             double dE   = Light_Build.fIntensity * STAR_GAIN * std::pow (STAR_REF_AU / dCam, STAR_FALLOFF);
 
             Light_Data.fIntensity = static_cast<float> (dE * dCam * dCam);
@@ -4926,7 +4830,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
          // (the froxel grid cannot reach it).
          if (bPositional)
          {
-            double dCamLight = Vec3_Distance (vEye, Light_Build.vPosition);
+            double dCamLight = dp3Eye.Distance (Light_Build.dp3Position);
             Light_Data.bGlobal = Light_Build.bStar  ||  (dCamLight > GLOBAL_LIGHT_PROMOTE_M);
          }
 
@@ -4949,16 +4853,16 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       aBox_Data.reserve (aBoxBuild.size ());
       for (const auto& bb : aBoxBuild)
       {
-         RMAP::MAP::MAP_OBJECT::VEC3 vC  = { bb.mWorld.d[12], bb.mWorld.d[13], bb.mWorld.d[14] };
-         RMAP::MAP::MAP_OBJECT::VEC3 vCp = Submit_Relative (vSubmit, vC);
+         DPOINT3 dp3C  = { bb.mWorld.adElement[12], bb.mWorld.adElement[13], bb.mWorld.adElement[14] };
+         DPOINT3 dp3Cp = Submit_Relative (dp3Submit, dp3C);
 
          BOX_DATA Box_Data;
          for (int j = 0; j < 12; j++)
-            Box_Data.mWorld.f[j] = static_cast<float> (bb.mWorld.d[j]);
-         Box_Data.mWorld.f[12] = static_cast<float> (vCp.dX);
-         Box_Data.mWorld.f[13] = static_cast<float> (vCp.dY);
-         Box_Data.mWorld.f[14] = static_cast<float> (vCp.dZ);
-         Box_Data.mWorld.f[15] = static_cast<float> (bb.mWorld.d[15]);
+            Box_Data.mWorld.afElement[j] = static_cast<float> (bb.mWorld.adElement[j]);
+         Box_Data.mWorld.afElement[12] = static_cast<float> (dp3Cp.dX);
+         Box_Data.mWorld.afElement[13] = static_cast<float> (dp3Cp.dY);
+         Box_Data.mWorld.afElement[14] = static_cast<float> (dp3Cp.dZ);
+         Box_Data.mWorld.afElement[15] = static_cast<float> (bb.mWorld.adElement[15]);
          Box_Data.rgbColor = bb.rgbColor;
          aBox_Data.push_back (Box_Data);
       }
@@ -4969,7 +4873,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       // accumulated scale. Billboard 0 aims at the eye with world up; 1 aims at
       // the eye and rolls to the camera's screen up; 2 keeps the node's rotation.
       // The anchor is then placed submit-relative with the rest of the scene.
-      RMAP::MAP::MAP_OBJECT::VEC3 vScreenUp = Camera_ScreenUp (Camera.vDirection, Camera.vUp);
+      DVECTOR3 dv3ScreenUp = Camera_ScreenUp (Camera.dv3Direction, Camera.dv3Up);
 
       std::vector<PANEL_DATA> aPanel_Data;
       aPanel_Data.reserve (aPanelBuild.size ());
@@ -4977,8 +4881,8 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       // The host's ray is world metres. Quads are placed submit-relative, so
       // move the ray origin into that frame too; its direction is kept.
       bool bRay = Input.bRay;
-      RMAP::MAP::MAP_OBJECT::VEC3 vRayO = { 0.0, 0.0, 0.0 };
-      RMAP::MAP::MAP_OBJECT::VEC3 vRayD = { 0.0, 0.0, 0.0 };
+      DPOINT3  dp3RayO = { 0.0, 0.0, 0.0 };
+      DVECTOR3 dv3RayD = { 0.0, 0.0, 0.0 };
       NODE*    pHit    = nullptr;
       uint64_t qwHit   = 0;
       int      nHitX   = 0;
@@ -4988,13 +4892,13 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
 
       if (bRay)
       {
-         RMAP::MAP::MAP_OBJECT::VEC3 vDir = { Input.aRayDirection[0], Input.aRayDirection[1], Input.aRayDirection[2] };
+         DVECTOR3 dv3Dir = { Input.aRayDirection[0], Input.aRayDirection[1], Input.aRayDirection[2] };
 
-         if (vDir.Length () > 1.0e-12)
+         if (dv3Dir.Length () > 1.0e-12)
          {
-            RMAP::MAP::MAP_OBJECT::VEC3 vOrigin = { Input.aRayOrigin[0], Input.aRayOrigin[1], Input.aRayOrigin[2] };
-            vRayO = Submit_Relative (vSubmit, vOrigin);
-            vRayD = Vec3_Unit (vDir, { 0.0, 0.0, 0.0 });
+            DPOINT3 dp3Origin = { Input.aRayOrigin[0], Input.aRayOrigin[1], Input.aRayOrigin[2] };
+            dp3RayO = Submit_Relative (dp3Submit, dp3Origin);
+            dv3RayD = Vec3_Unit (dv3Dir, { 0.0, 0.0, 0.0 });
          }
          else
             bRay = false;
@@ -5002,20 +4906,20 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
 
       for (const auto& pb : aPanelBuild)
       {
-         RMAP::MAP::MAP_OBJECT::VEC3 vWorldAnchor = { pb.mWorld.d[12], pb.mWorld.d[13], pb.mWorld.d[14] };
-         RMAP::MAP::MAP_OBJECT::VEC3 vAnchor = Submit_Relative (vSubmit, vWorldAnchor);
+         DPOINT3  dp3WorldAnchor = { pb.mWorld.adElement[12], pb.mWorld.adElement[13], pb.mWorld.adElement[14] };
+         DPOINT3  dp3Anchor = Submit_Relative (dp3Submit, dp3WorldAnchor);
 
-         RMAP::MAP::MAP_OBJECT::VEC3 vAxisX;
-         RMAP::MAP::MAP_OBJECT::VEC3 vAxisY;
-         RMAP::MAP::MAP_OBJECT::VEC3 vAxisZ;
-         Panel_Axes (pb.bScale, pb.bBillboard, pb.mWorld, pb.dBoundW, pb.dBoundH, PANEL_FOV_HEIGHT * dReach, vWorldAnchor, vEye, vScreenUp, vAxisX, vAxisY, vAxisZ);
+         DVECTOR3 dv3AxisX;
+         DVECTOR3 dv3AxisY;
+         DVECTOR3 dv3AxisZ;
+         Panel_Axes (pb.bScale, pb.bBillboard, pb.mWorld, pb.dBoundW, pb.dBoundH, PANEL_FOV_HEIGHT * dReach, dp3WorldAnchor, dp3Eye, dv3ScreenUp, dv3AxisX, dv3AxisY, dv3AxisZ);
          if (bRay  &&  pb.pNode  &&  pb.dim.nW > 0  &&  pb.dim.nH > 0)
          {
             double dK = 0.0;
             double dS = 0.0;
             double dT = 0.0;
 
-            if (Ray_Quad (vRayO, vRayD, vAnchor, vAxisX, vAxisY, dK, dS, dT)  &&  (!bHaveHit  ||  dK < dHitK))
+            if (Ray_Quad (dp3RayO, dv3RayD, dp3Anchor, dv3AxisX, dv3AxisY, dK, dS, dT)  &&  (!bHaveHit  ||  dK < dHitK))
             {
                double dU = dS + 0.5;
                double dV = 0.5 - dT;
@@ -5037,22 +4941,22 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
          }
 
          PANEL_DATA Panel_Data;
-         Panel_Data.mWorld.f[0]  = static_cast<float> (vAxisX.dX);
-         Panel_Data.mWorld.f[1]  = static_cast<float> (vAxisX.dY);
-         Panel_Data.mWorld.f[2]  = static_cast<float> (vAxisX.dZ);
-         Panel_Data.mWorld.f[3]  = 0.0f;
-         Panel_Data.mWorld.f[4]  = static_cast<float> (vAxisY.dX);
-         Panel_Data.mWorld.f[5]  = static_cast<float> (vAxisY.dY);
-         Panel_Data.mWorld.f[6]  = static_cast<float> (vAxisY.dZ);
-         Panel_Data.mWorld.f[7]  = 0.0f;
-         Panel_Data.mWorld.f[8]  = static_cast<float> (vAxisZ.dX);
-         Panel_Data.mWorld.f[9]  = static_cast<float> (vAxisZ.dY);
-         Panel_Data.mWorld.f[10] = static_cast<float> (vAxisZ.dZ);
-         Panel_Data.mWorld.f[11] = 0.0f;
-         Panel_Data.mWorld.f[12] = static_cast<float> (vAnchor.dX);
-         Panel_Data.mWorld.f[13] = static_cast<float> (vAnchor.dY);
-         Panel_Data.mWorld.f[14] = static_cast<float> (vAnchor.dZ);
-         Panel_Data.mWorld.f[15] = 1.0f;
+         Panel_Data.mWorld.afElement[0]  = static_cast<float> (dv3AxisX.dX);
+         Panel_Data.mWorld.afElement[1]  = static_cast<float> (dv3AxisX.dY);
+         Panel_Data.mWorld.afElement[2]  = static_cast<float> (dv3AxisX.dZ);
+         Panel_Data.mWorld.afElement[3]  = 0.0f;
+         Panel_Data.mWorld.afElement[4]  = static_cast<float> (dv3AxisY.dX);
+         Panel_Data.mWorld.afElement[5]  = static_cast<float> (dv3AxisY.dY);
+         Panel_Data.mWorld.afElement[6]  = static_cast<float> (dv3AxisY.dZ);
+         Panel_Data.mWorld.afElement[7]  = 0.0f;
+         Panel_Data.mWorld.afElement[8]  = static_cast<float> (dv3AxisZ.dX);
+         Panel_Data.mWorld.afElement[9]  = static_cast<float> (dv3AxisZ.dY);
+         Panel_Data.mWorld.afElement[10] = static_cast<float> (dv3AxisZ.dZ);
+         Panel_Data.mWorld.afElement[11] = 0.0f;
+         Panel_Data.mWorld.afElement[12] = static_cast<float> (dp3Anchor.dX);
+         Panel_Data.mWorld.afElement[13] = static_cast<float> (dp3Anchor.dY);
+         Panel_Data.mWorld.afElement[14] = static_cast<float> (dp3Anchor.dZ);
+         Panel_Data.mWorld.afElement[15] = 1.0f;
 
          Panel_Data.pbPixels = pb.pbPixels;
          Panel_Data.dim.nW = pb.dim.nW;
@@ -5065,7 +4969,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
 
       // Body labels join the submitted panels and curves, but not aPanelBuild,
       // so a ray never stops on one.
-      Labels_Build (aLabel_Build, aSphereBuild, aFrameBuild, rState, pEngine, Camera, vEye, vSubmit, nW, nH, dPixelPerRad, bAtmosphere, aPanel_Data, aCurve_Data);
+      Labels_Build (aLabel_Build, aSphereBuild, aFrameBuild, rState, pEngine, Camera, dp3Eye, dp3Submit, nW, nH, dPixelPerRad, bAtmosphere, aPanel_Data, aCurve_Data);
 
       if (bRay)
       {
@@ -5139,15 +5043,15 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
             }
          }
 
-         RMAP::MAP::MAP_OBJECT::VEC3 vC  = { mb.mWorld.d[12], mb.mWorld.d[13], mb.mWorld.d[14] };
-         RMAP::MAP::MAP_OBJECT::VEC3 vCp = Submit_Relative (vSubmit, vC);
+         DPOINT3 dp3C  = { mb.mWorld.adElement[12], mb.mWorld.adElement[13], mb.mWorld.adElement[14] };
+         DPOINT3 dp3Cp = Submit_Relative (dp3Submit, dp3C);
 
          for (int j = 0; j < 12; j++)
-            mesh.mWorld.f[j] = static_cast<float> (mb.mWorld.d[j]);
-         mesh.mWorld.f[12] = static_cast<float> (vCp.dX);
-         mesh.mWorld.f[13] = static_cast<float> (vCp.dY);
-         mesh.mWorld.f[14] = static_cast<float> (vCp.dZ);
-         mesh.mWorld.f[15] = static_cast<float> (mb.mWorld.d[15]);
+            mesh.mWorld.afElement[j] = static_cast<float> (mb.mWorld.adElement[j]);
+         mesh.mWorld.afElement[12] = static_cast<float> (dp3Cp.dX);
+         mesh.mWorld.afElement[13] = static_cast<float> (dp3Cp.dY);
+         mesh.mWorld.afElement[14] = static_cast<float> (dp3Cp.dZ);
+         mesh.mWorld.afElement[15] = static_cast<float> (mb.mWorld.adElement[15]);
 
          aMesh_Data.push_back (mesh);
       }

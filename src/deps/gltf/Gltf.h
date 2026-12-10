@@ -190,22 +190,22 @@ namespace SNEEZE
       };
 
       // A node in the glTF hierarchy. transform is the node's local transform
-      // (column-major, translation in d[12..14]); children compose under it.
+      // (column-major, translation in adElement[12..14]); children compose under it.
       struct GLTF_NODE
       {
-         MAT4             transform = {};
-         double           aTranslation[3] = { 0.0, 0.0, 0.0, };   // authored rest TRS
-         double           aRotation[4]    = { 0.0, 0.0, 0.0, 1.0, };   // xyzw
-         double           aScale[3]       = { 1.0, 1.0, 1.0, };
-         int              nMesh     = -1;         // index into GLTF_MODEL::aMesh, -1 = none
-         int              nSkin     = -1;         // index into GLTF_MODEL::aSkin, -1 = none
-         int              nCamera   = -1;         // index into GLTF_MODEL::aCamera, -1 = none
-         int              nExternalAsset = -1;    // index into GLTF_MODEL::aExternalAsset, -1 = none
-         bool             bVisible  = true;       // node.visible or KHR_node_visibility; false hides the node and its subtree
-         bool             bVolume   = false;      // an authored bounding volume reduced to one sphere
-         double           aVolumeCenter[3] = { 0.0, 0.0, 0.0, }; // node-local, the volume's TRS applied
-         double           dVolumeRadius = 0.0;
-         std::vector<int> aChild;
+         ECLIPS3::DMATRIX44 transform = {};
+         double             aTranslation[3] = { 0.0, 0.0, 0.0, };   // authored rest TRS
+         double             aRotation[4]    = { 0.0, 0.0, 0.0, 1.0, };   // xyzw
+         double             aScale[3]       = { 1.0, 1.0, 1.0, };
+         int                nMesh     = -1;         // index into GLTF_MODEL::aMesh, -1 = none
+         int                nSkin     = -1;         // index into GLTF_MODEL::aSkin, -1 = none
+         int                nCamera   = -1;         // index into GLTF_MODEL::aCamera, -1 = none
+         int                nExternalAsset = -1;    // index into GLTF_MODEL::aExternalAsset, -1 = none
+         bool               bVisible  = true;       // node.visible or KHR_node_visibility; false hides the node and its subtree
+         bool               bVolume   = false;      // an authored bounding volume reduced to one sphere
+         double             aVolumeCenter[3] = { 0.0, 0.0, 0.0, }; // node-local, the volume's TRS applied
+         double             dVolumeRadius = 0.0;
+         std::vector<int>   aChild;
          std::vector<float> aWeight;              // overrides the mesh's morph weights when non-empty
       };
 
@@ -275,9 +275,9 @@ namespace SNEEZE
       // skeleton root node, or -1.
       struct GLTF_SKIN
       {
-         std::vector<int>  aJoint;
-         std::vector<MAT4> aInverseBind;
-         int               nSkeleton = -1;
+         std::vector<int>                aJoint;
+         std::vector<ECLIPS3::DMATRIX44> aInverseBind;
+         int                             nSkeleton = -1;
       };
 
       // glTF 2.1 files[]. A file is either a uri or a bufferView of its asset.

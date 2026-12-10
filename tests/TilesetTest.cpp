@@ -20,6 +20,8 @@
 #include <string>
 #include <vector>
 
+using namespace ECLIPS3;
+
 static int g_nTests  = 0;
 static int g_nPassed = 0;
 
@@ -40,10 +42,10 @@ static bool Near (double dA, double dB, double dTol)
    return std::fabs (dA - dB) <= dTol;
 }
 
-static MAT4 Ident ()
+static DMATRIX44 Ident ()
 {
-   MAT4 m = {};
-   m.d[0] = m.d[5] = m.d[10] = m.d[15] = 1.0;
+   DMATRIX44 m = {};
+   m.adElement[0] = m.adElement[5] = m.adElement[10] = m.adElement[15] = 1.0;
    return m;
 }
 
@@ -129,7 +131,7 @@ static bool Has_Text (const std::vector<std::string>& aText, const std::string& 
 
 static void Select (const SNEEZE::TILESET& Tileset, const double adEye[3], READY& Ready, std::vector<SNEEZE::TILESET_DRAW>& aDraw)
 {
-   MAT4 mNode = Ident ();
+   DMATRIX44 mNode = Ident ();
 
    aDraw.clear ();
    Ready.aAsked.clear ();
@@ -190,7 +192,7 @@ static void Test_Parse ()
 static void Test_Volume ()
 {
    SNEEZE::TILE Tile;
-   MAT4         mWorld = Ident ();
+   DMATRIX44    mWorld = Ident ();
    double       adCenter[3];
    double       dRadius = 0.0;
 
@@ -202,7 +204,7 @@ static void Test_Volume ()
    SNEEZE::Tileset_Volume (Tile, mWorld, adCenter, dRadius);
    Check (Near (adCenter[0], 0.0, 1.0e-9)  &&  Near (dRadius, std::sqrt (4.0 + 9.0 + 16.0), 1.0e-6), "box bounding sphere");
 
-   mWorld.d[12] = 10.0;
+   mWorld.adElement[12] = 10.0;
    SNEEZE::Tileset_Volume (Tile, mWorld, adCenter, dRadius);
    Check (Near (adCenter[0], 10.0, 1.0e-6)  &&  Near (dRadius, std::sqrt (29.0), 1.0e-6), "box follows the tile transform");
 
@@ -214,7 +216,7 @@ static void Test_Volume ()
    Check (Load (szJson, "https://cdn.example/t.json", Tileset, sError) == SNEEZE::kTILESET_PARSE_OK, "region tileset parses");
    if (Tileset.nRoot >= 0)
    {
-      MAT4 mNode = Ident ();
+      DMATRIX44 mNode = Ident ();
       SNEEZE::Tileset_Volume (Tileset.aTile[0], mNode, adCenter, dRadius);
       Check (Tileset.aTile[0].bAbsolute, "region is absolute ECEF");
       Check (Near (adCenter[0], 6378137.0, 1.0)  &&  Near (adCenter[1], 0.0, 1.0)  &&  Near (adCenter[2], 0.0, 1.0), "region at lon 0 lat 0 sits on the equator");
@@ -452,7 +454,7 @@ static void Test_B3dm ()
    const char*          szGlb  = "glTFtest";
    const uint8_t*       pGlb   = nullptr;
    size_t               nGlb   = 0;
-   MAT4                 mPlacement;
+   DMATRIX44            mPlacement;
    auto                 fnU32 = [] (std::vector<uint8_t>& aByte, uint32_t nValue)
    {
       aByte.push_back (static_cast<uint8_t> (nValue));
@@ -485,11 +487,11 @@ static void Test_B3dm ()
    // RTC_CENTER is already Z-up tile space: it is the placement unchanged,
    // never rotated as if it were glTF Y-up.
    bool bRotation = true;
-   const MAT4 mIdent = Ident ();
+   const DMATRIX44 mIdent = Ident ();
    for (int i = 0; i < 12; i++)
-      bRotation = bRotation  &&  Near (mPlacement.d[i], mIdent.d[i], 1.0e-12);
-   Check (Near (mPlacement.d[12], 1.0, 1.0e-6)  &&  Near (mPlacement.d[13], 2.0, 1.0e-6)  &&  Near (mPlacement.d[14], 3.0, 1.0e-6), "RTC_CENTER JSON array is a Z-up translation");
-   Check (bRotation  &&  Near (mPlacement.d[15], 1.0, 1.0e-12), "RTC_CENTER placement has no rotation");
+      bRotation = bRotation  &&  Near (mPlacement.adElement[i], mIdent.adElement[i], 1.0e-12);
+   Check (Near (mPlacement.adElement[12], 1.0, 1.0e-6)  &&  Near (mPlacement.adElement[13], 2.0, 1.0e-6)  &&  Near (mPlacement.adElement[14], 3.0, 1.0e-6), "RTC_CENTER JSON array is a Z-up translation");
+   Check (bRotation  &&  Near (mPlacement.adElement[15], 1.0, 1.0e-12), "RTC_CENTER placement has no rotation");
 
    aData.clear ();
    szJson = "{\"RTC_CENTER\":{\"byteOffset\":0}}";
@@ -507,7 +509,7 @@ static void Test_B3dm ()
    aData.insert (aData.end (), szJson, szJson + std::strlen (szJson));
    aData.insert (aData.end (), reinterpret_cast<uint8_t*> (afRtc), reinterpret_cast<uint8_t*> (afRtc) + sizeof (afRtc));
    Check (SNEEZE::Tileset_B3dm (aData.data (), aData.size (), pGlb, nGlb, mPlacement), "b3dm binary feature table unwraps");
-   Check (Near (mPlacement.d[12], 4.0, 1.0e-5)  &&  Near (mPlacement.d[13], 5.0, 1.0e-5)  &&  Near (mPlacement.d[14], 6.0, 1.0e-5), "RTC_CENTER byteOffset is a Z-up translation");
+   Check (Near (mPlacement.adElement[12], 4.0, 1.0e-5)  &&  Near (mPlacement.adElement[13], 5.0, 1.0e-5)  &&  Near (mPlacement.adElement[14], 6.0, 1.0e-5), "RTC_CENTER byteOffset is a Z-up translation");
 
    const uint8_t aGlb[4] = { 'g', 'l', 'T', 'F' };
    Check (!SNEEZE::Tileset_B3dm (aGlb, 4, pGlb, nGlb, mPlacement), "a GLB is not a b3dm");
@@ -587,8 +589,8 @@ static void Test_20 ()
    Check (Tileset.aTile.size () == 2  &&  Tileset.nRoot == 0, "two tiles, scene root first");
    Check (Tileset.aTile.size () == 2  &&  Tileset.aTile[0].bAdditive  &&  Tileset.aTile[1].bAdditive, "refine ADD is inherited");
    Check (Tileset.aTile.size () == 2  &&  Tileset.aTile[0].aContent.size () == 1  &&  Tileset.aTile[0].aContent[0] == "https://cdn.example/city/a.glb", "content uri resolves against the tileset");
-   Check (Tileset.aTile.size () == 2  &&  Near (Tileset.aTile[0].mTransform.d[12], 0.0, 1.0e-9)  &&  Near (Tileset.aTile[0].mTransform.d[13], 0.0, 1.0e-9)  &&  Near (Tileset.aTile[0].mTransform.d[14], 2.0, 1.0e-9), "root Y-up translation becomes Z-up");
-   Check (Tileset.aTile.size () == 2  &&  Near (Tileset.aTile[1].mTransform.d[12], 0.0, 1.0e-9)  &&  Near (Tileset.aTile[1].mTransform.d[13], 0.0, 1.0e-9)  &&  Near (Tileset.aTile[1].mTransform.d[14], 3.0, 1.0e-9), "child Y-up translation becomes Z-up");
+   Check (Tileset.aTile.size () == 2  &&  Near (Tileset.aTile[0].mTransform.adElement[12], 0.0, 1.0e-9)  &&  Near (Tileset.aTile[0].mTransform.adElement[13], 0.0, 1.0e-9)  &&  Near (Tileset.aTile[0].mTransform.adElement[14], 2.0, 1.0e-9), "root Y-up translation becomes Z-up");
+   Check (Tileset.aTile.size () == 2  &&  Near (Tileset.aTile[1].mTransform.adElement[12], 0.0, 1.0e-9)  &&  Near (Tileset.aTile[1].mTransform.adElement[13], 0.0, 1.0e-9)  &&  Near (Tileset.aTile[1].mTransform.adElement[14], 3.0, 1.0e-9), "child Y-up translation becomes Z-up");
    Check (Tileset.aTile.size () == 2  &&  Near (Tileset.aTile[0].dRadius, std::sqrt (3.0), 1.0e-6), "a box volume is its bounding sphere");
 
    std::vector<uint8_t> aGlb = Glb_Json (szJson);

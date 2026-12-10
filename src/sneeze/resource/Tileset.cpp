@@ -24,6 +24,7 @@
 #include <unordered_map>
 
 using namespace SNEEZE;
+using namespace ECLIPS3;
 using json = nlohmann::json;
 
 static uint32_t Read_U32_Le (const uint8_t* pData)
@@ -31,36 +32,18 @@ static uint32_t Read_U32_Le (const uint8_t* pData)
    return (uint32_t) pData[0] | ((uint32_t) pData[1] << 8) | ((uint32_t) pData[2] << 16) | ((uint32_t) pData[3] << 24);
 }
 
-static MAT4 Mat4_Multiply (const MAT4& a, const MAT4& b)
+static void Mat4_Point (const DMATRIX44& m, const double adIn[3], double adOut[3])
 {
-   MAT4 c = {};
-
-   for (int j = 0; j < 4; j++)
-   {
-      for (int i = 0; i < 4; i++)
-      {
-         double dSum = 0.0;
-         for (int k = 0; k < 4; k++)
-            dSum += a.d[k * 4 + i] * b.d[j * 4 + k];
-         c.d[j * 4 + i] = dSum;
-      }
-   }
-
-   return c;
+   adOut[0] = m.adElement[0] * adIn[0] + m.adElement[4] * adIn[1] + m.adElement[8]  * adIn[2] + m.adElement[12];
+   adOut[1] = m.adElement[1] * adIn[0] + m.adElement[5] * adIn[1] + m.adElement[9]  * adIn[2] + m.adElement[13];
+   adOut[2] = m.adElement[2] * adIn[0] + m.adElement[6] * adIn[1] + m.adElement[10] * adIn[2] + m.adElement[14];
 }
 
-static void Mat4_Point (const MAT4& m, const double adIn[3], double adOut[3])
+static double Mat4_MaxScale (const DMATRIX44& m)
 {
-   adOut[0] = m.d[0] * adIn[0] + m.d[4] * adIn[1] + m.d[8]  * adIn[2] + m.d[12];
-   adOut[1] = m.d[1] * adIn[0] + m.d[5] * adIn[1] + m.d[9]  * adIn[2] + m.d[13];
-   adOut[2] = m.d[2] * adIn[0] + m.d[6] * adIn[1] + m.d[10] * adIn[2] + m.d[14];
-}
-
-static double Mat4_MaxScale (const MAT4& m)
-{
-   double d0 = std::sqrt (m.d[0] * m.d[0] + m.d[1] * m.d[1] + m.d[2] * m.d[2]);
-   double d1 = std::sqrt (m.d[4] * m.d[4] + m.d[5] * m.d[5] + m.d[6] * m.d[6]);
-   double d2 = std::sqrt (m.d[8] * m.d[8] + m.d[9] * m.d[9] + m.d[10] * m.d[10]);
+   double d0 = std::sqrt (m.adElement[0] * m.adElement[0] + m.adElement[1] * m.adElement[1] + m.adElement[2] * m.adElement[2]);
+   double d1 = std::sqrt (m.adElement[4] * m.adElement[4] + m.adElement[5] * m.adElement[5] + m.adElement[6] * m.adElement[6]);
+   double d2 = std::sqrt (m.adElement[8] * m.adElement[8] + m.adElement[9] * m.adElement[9] + m.adElement[10] * m.adElement[10]);
    double dMax = d0;
 
    if (d1 > dMax)
@@ -214,7 +197,7 @@ static int Parse_Tile (const json& jTile, const std::string& sBase, bool bAdditi
          if (Json_Doubles (jTile["transform"], 16, adM))
          {
             for (int i = 0; i < 16; i++)
-               Tile.mTransform.d[i] = adM[i];
+               Tile.mTransform.adElement[i] = adM[i];
          }
       }
 
@@ -288,7 +271,7 @@ static int Parse_Tile (const json& jTile, const std::string& sBase, bool bAdditi
    return nTile;
 }
 
-void SNEEZE::Tileset_Volume (const TILE& Tile, const MAT4& mToWorld, double adCenter[3], double& dRadius)
+void SNEEZE::Tileset_Volume (const TILE& Tile, const DMATRIX44& mToWorld, double adCenter[3], double& dRadius)
 {
    if (Tile.bBox)
    {
@@ -345,7 +328,7 @@ namespace
    {
       const double*                                                adEye;
       double                                                       dPixelPerRad;
-      const MAT4*                                                  pmNode;
+      const DMATRIX44*                                             pmNode;
       const TILESET_FRUSTUM*                                       pFrustum;
       FN_TILESET_CONTENT                                           fnContent;
       FN_TILESET_HELD                                              fnHeld;
@@ -354,7 +337,7 @@ namespace
       std::unordered_map<const TILESET*, std::vector<int8_t>>      mapHeld;    // Tree_Held per tile this frame: -1 unknown, 0, 1
    };
 
-   static bool Visit (SELECT& Sel, const TILESET& Tileset, int nTile, const MAT4& mParent, int nDepth);
+   static bool Visit (SELECT& Sel, const TILESET& Tileset, int nTile, const DMATRIX44& mParent, int nDepth);
 
    static bool Sphere_Outside (const TILESET_FRUSTUM* pFrustum, const double adCenter[3], double dRadius)
    {
@@ -421,7 +404,7 @@ namespace
       return eKind;
    }
 
-   static bool Draw (SELECT& Sel, const TILESET& Tileset, int nTile, const MAT4& mLocal, double dPriority, int nDepth)
+   static bool Draw (SELECT& Sel, const TILESET& Tileset, int nTile, const DMATRIX44& mLocal, double dPriority, int nDepth)
    {
       bool        bReady = true;
       const TILE& Tile   = Tileset.aTile[static_cast<size_t> (nTile)];
@@ -457,7 +440,7 @@ namespace
 
    // A tile that cannot be drawn leaves nothing in aDraw, so the ancestor
    // that draws in its place is never on screen together with part of it.
-   static bool Refine (SELECT& Sel, const TILESET& Tileset, int nTile, const MAT4& mLocal, double dSse, double dDist, size_t nMark, int nDepth)
+   static bool Refine (SELECT& Sel, const TILESET& Tileset, int nTile, const DMATRIX44& mLocal, double dSse, double dDist, size_t nMark, int nDepth)
    {
       bool        bResult = true;
       const TILE& Tile    = Tileset.aTile[static_cast<size_t> (nTile)];
@@ -549,7 +532,7 @@ namespace
 
    // A tile outside the view counts as drawn: it asks for nothing, and its
    // parent may still refine to the children that are in view.
-   static bool Visit (SELECT& Sel, const TILESET& Tileset, int nTile, const MAT4& mParent, int nDepth)
+   static bool Visit (SELECT& Sel, const TILESET& Tileset, int nTile, const DMATRIX44& mParent, int nDepth)
    {
       bool   bResult = true;
       size_t nMark   = Sel.paDraw->size ();
@@ -557,8 +540,8 @@ namespace
       if (nDepth <= 64  &&  nTile >= 0  &&  nTile < static_cast<int> (Tileset.aTile.size ()))
       {
          const TILE& Tile    = Tileset.aTile[static_cast<size_t> (nTile)];
-         MAT4        mLocal  = Mat4_Multiply (mParent, Tile.mTransform);
-         MAT4        mVolume = Tile.bAbsolute ? *Sel.pmNode : mLocal;
+         DMATRIX44   mLocal  = mParent * Tile.mTransform;
+         DMATRIX44   mVolume = Tile.bAbsolute ? *Sel.pmNode : mLocal;
          double      adCenter[3];
          double      dRadius = 0.0;
          double      dError;
@@ -586,49 +569,40 @@ namespace
    }
 }
 
-static MAT4 Mat4_Identity ()
-{
-   MAT4 m = {};
-
-   m.d[0] = m.d[5] = m.d[10] = m.d[15] = 1.0;
-
-   return m;
-}
-
 // Rx(+90): glTF (x, y, z) -> Sneeze (x, -z, y), or its inverse.
-static MAT4 Mat4_YUp (bool bInverse)
+static DMATRIX44 Mat4_YUp (bool bInverse)
 {
-   MAT4 m = {};
+   DMATRIX44 m = {};
 
-   m.d[0]  = 1.0;
-   m.d[6]  = bInverse ? -1.0 : 1.0;
-   m.d[9]  = bInverse ? 1.0 : -1.0;
-   m.d[15] = 1.0;
+   m.adElement[0]  = 1.0;
+   m.adElement[6]  = bInverse ? -1.0 : 1.0;
+   m.adElement[9]  = bInverse ? 1.0 : -1.0;
+   m.adElement[15] = 1.0;
 
    return m;
 }
 
-static MAT4 Mat4_TRS (const double* aT, const double* aR, const double* aS)
+static DMATRIX44 Mat4_TRS (const double* aT, const double* aR, const double* aS)
 {
    const double x = aR[0];
    const double y = aR[1];
    const double z = aR[2];
    const double w = aR[3];
-   MAT4         m = {};
+   DMATRIX44    m = {};
 
-   m.d[0]  = (1.0 - 2.0 * (y * y + z * z)) * aS[0];
-   m.d[1]  = (2.0 * (x * y + w * z)) * aS[0];
-   m.d[2]  = (2.0 * (x * z - w * y)) * aS[0];
-   m.d[4]  = (2.0 * (x * y - w * z)) * aS[1];
-   m.d[5]  = (1.0 - 2.0 * (x * x + z * z)) * aS[1];
-   m.d[6]  = (2.0 * (y * z + w * x)) * aS[1];
-   m.d[8]  = (2.0 * (x * z + w * y)) * aS[2];
-   m.d[9]  = (2.0 * (y * z - w * x)) * aS[2];
-   m.d[10] = (1.0 - 2.0 * (x * x + y * y)) * aS[2];
-   m.d[12] = aT[0];
-   m.d[13] = aT[1];
-   m.d[14] = aT[2];
-   m.d[15] = 1.0;
+   m.adElement[0]  = (1.0 - 2.0 * (y * y + z * z)) * aS[0];
+   m.adElement[1]  = (2.0 * (x * y + w * z)) * aS[0];
+   m.adElement[2]  = (2.0 * (x * z - w * y)) * aS[0];
+   m.adElement[4]  = (2.0 * (x * y - w * z)) * aS[1];
+   m.adElement[5]  = (1.0 - 2.0 * (x * x + z * z)) * aS[1];
+   m.adElement[6]  = (2.0 * (y * z + w * x)) * aS[1];
+   m.adElement[8]  = (2.0 * (x * z + w * y)) * aS[2];
+   m.adElement[9]  = (2.0 * (y * z - w * x)) * aS[2];
+   m.adElement[10] = (1.0 - 2.0 * (x * x + y * y)) * aS[2];
+   m.adElement[12] = aT[0];
+   m.adElement[13] = aT[1];
+   m.adElement[14] = aT[2];
+   m.adElement[15] = 1.0;
 
    return m;
 }
@@ -756,10 +730,10 @@ static bool Volume_20 (const json& jShapes, const json& jVolume, double adCenter
             sError = "3D Tiles 2.0 bounding volume transform is not numeric";
          else if (sType == "sphere")
          {
-            const json&  jBody  = jShape.contains ("sphere")  &&  jShape["sphere"].is_object () ? jShape["sphere"] : jShape;
-            const MAT4   m       = Mat4_TRS (aT, aR, aS);
-            const double dScale  = Mat4_MaxScale (m);
-            double       adOrigin[3] = { 0.0, 0.0, 0.0 };
+            const json&     jBody  = jShape.contains ("sphere")  &&  jShape["sphere"].is_object () ? jShape["sphere"] : jShape;
+            const DMATRIX44 m       = Mat4_TRS (aT, aR, aS);
+            const double    dScale  = Mat4_MaxScale (m);
+            double          adOrigin[3] = { 0.0, 0.0, 0.0 };
 
             dRadius = jBody.contains ("radius")  &&  jBody["radius"].is_number () ? jBody["radius"].get<double> () : 0.5;
             Mat4_Point (m, adOrigin, adCenter);
@@ -770,11 +744,11 @@ static bool Volume_20 (const json& jShapes, const json& jVolume, double adCenter
          }
          else if (sType == "box")
          {
-            const json& jBody = jShape.contains ("box")  &&  jShape["box"].is_object () ? jShape["box"] : jShape;
-            double      aSize[3] = { 1.0, 1.0, 1.0 };
-            double      dMin[3] = { 1.0e300, 1.0e300, 1.0e300 };
-            double      dMax[3] = { -1.0e300, -1.0e300, -1.0e300 };
-            const MAT4  m = Mat4_TRS (aT, aR, aS);
+            const json&     jBody = jShape.contains ("box")  &&  jShape["box"].is_object () ? jShape["box"] : jShape;
+            double          aSize[3] = { 1.0, 1.0, 1.0 };
+            double          dMin[3] = { 1.0e300, 1.0e300, 1.0e300 };
+            double          dMax[3] = { -1.0e300, -1.0e300, -1.0e300 };
+            const DMATRIX44 m = Mat4_TRS (aT, aR, aS);
 
             if (jBody.contains ("size")  &&  !Json_Number_Array (jBody["size"], 3, aSize))
                sError = "3D Tiles 2.0 box size is not numeric";
@@ -812,11 +786,11 @@ static bool Volume_20 (const json& jShapes, const json& jVolume, double adCenter
    return bOk;
 }
 
-static bool Node_Matrix (const json& jNode, MAT4& mOut, std::string& sError)
+static bool Node_Matrix (const json& jNode, DMATRIX44& mOut, std::string& sError)
 {
    bool bOk = true;
 
-   mOut = Mat4_Identity ();
+   mOut = DMATRIX44::Identity ();
 
    if (jNode.contains ("matrix"))
    {
@@ -826,7 +800,7 @@ static bool Node_Matrix (const json& jNode, MAT4& mOut, std::string& sError)
       if (bOk)
       {
          for (int nI = 0; nI < 16; nI++)
-            mOut.d[nI] = adM[nI];
+            mOut.adElement[nI] = adM[nI];
       }
       else
          sError = "3D Tiles 2.0 node matrix is not 16 numbers";
@@ -1099,7 +1073,7 @@ static eTILESET_PARSE Tileset_Load_20 (const json& jDoc, const std::string& sBas
                double adLocal[3] = { Tile.adCenter[0], Tile.adCenter[1], Tile.adCenter[2] };
 
                Mat4_Point (Mat4_YUp (false), adLocal, Tile.adCenter);
-               Tile.mTransform = Mat4_Multiply (Mat4_Multiply (Mat4_YUp (false), Tile.mTransform), Mat4_YUp (true));
+               Tile.mTransform = (Mat4_YUp (false) * Tile.mTransform) * Mat4_YUp (true);
             }
 
             if (bOk  &&  !Content_20 (jDoc, aNode[nI], sBaseUrl, sUrl, sError))
@@ -1206,7 +1180,7 @@ eTILESET_PARSE SNEEZE::Tileset_Load (const uint8_t* pData, size_t nLen, const st
    return eResult;
 }
 
-void SNEEZE::Tileset_Select (const TILESET& Tileset, const MAT4& mNode, const double adEye[3], double dPixelPerRad, const TILESET_FRUSTUM* pFrustum, FN_TILESET_CONTENT fnContent, FN_TILESET_HELD fnHeld, void* pUser, std::vector<TILESET_DRAW>& aDraw, double* pdReach)
+void SNEEZE::Tileset_Select (const TILESET& Tileset, const DMATRIX44& mNode, const double adEye[3], double dPixelPerRad, const TILESET_FRUSTUM* pFrustum, FN_TILESET_CONTENT fnContent, FN_TILESET_HELD fnHeld, void* pUser, std::vector<TILESET_DRAW>& aDraw, double* pdReach)
 {
    if (pdReach)
       *pdReach = 0.0;
@@ -1214,8 +1188,8 @@ void SNEEZE::Tileset_Select (const TILESET& Tileset, const MAT4& mNode, const do
    if (Tileset.nRoot >= 0  &&  Tileset.nRoot < static_cast<int> (Tileset.aTile.size ()))
    {
       const TILE& Root = Tileset.aTile[static_cast<size_t> (Tileset.nRoot)];
-      MAT4        mRoot = Mat4_Multiply (mNode, Root.mTransform);
-      MAT4        mVolume = Root.bAbsolute ? mNode : mRoot;
+      DMATRIX44   mRoot = mNode * Root.mTransform;
+      DMATRIX44   mVolume = Root.bAbsolute ? mNode : mRoot;
       double      adCenter[3];
       double      dRadius = 0.0;
       SELECT      Sel;
@@ -1250,7 +1224,7 @@ void SNEEZE::Tileset_Select (const TILESET& Tileset, const MAT4& mNode, const do
    }
 }
 
-bool SNEEZE::Tileset_B3dm (const uint8_t* pData, size_t nLen, const uint8_t*& pGlb, size_t& nGlb, MAT4& mPlacement)
+bool SNEEZE::Tileset_B3dm (const uint8_t* pData, size_t nLen, const uint8_t*& pGlb, size_t& nGlb, DMATRIX44& mPlacement)
 {
    bool   bOk = false;
    double adRtc[3] = { 0.0, 0.0, 0.0, };
@@ -1307,9 +1281,9 @@ bool SNEEZE::Tileset_B3dm (const uint8_t* pData, size_t nLen, const uint8_t*& pG
    }
 
    mPlacement = TILE ().mTransform;
-   mPlacement.d[12] = adRtc[0];
-   mPlacement.d[13] = adRtc[1];
-   mPlacement.d[14] = adRtc[2];
+   mPlacement.adElement[12] = adRtc[0];
+   mPlacement.adElement[13] = adRtc[1];
+   mPlacement.adElement[14] = adRtc[2];
 
    return bOk;
 }

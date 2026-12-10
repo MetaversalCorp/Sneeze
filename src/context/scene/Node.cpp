@@ -19,6 +19,7 @@
 #include <chrono>
 
 using namespace SNEEZE;
+using namespace ECLIPS3;
 
 using CONTAINER = SNEEZE::CONTAINER;
 
@@ -41,12 +42,6 @@ if (strncmp (Pod.Resource.sReference, "action:", 7) != 0) // TODO: REMOVE THIS T
    }
 
    return sUrl;
-}
-
-static MAT4 Mat4_Identity ()
-{
-   MAT4 m = { { 1.0, 0.0, 0.0, 0.0,  0.0, 1.0, 0.0, 0.0,  0.0, 0.0, 1.0, 0.0,  0.0, 0.0, 0.0, 1.0, } };
-   return m;
 }
 
 static const std::string sResource_Supplementary_None;
@@ -326,15 +321,15 @@ public:
       return pfMatrix;
    }
 
-   bool MeshWorld (uint32_t nDrawIx, MAT4& mWorld) const
+   bool MeshWorld (uint32_t nDrawIx, DMATRIX44& mWorld) const
    {
       bool bOk = false;
 
       if (nDrawIx < m_aMeshWorld.size ())
       {
-         const MAT4F& mSrc = m_aMeshWorld[nDrawIx];
+         const FMATRIX44& mSrc = m_aMeshWorld[nDrawIx];
          for (int n = 0; n < 16; n++)
-            mWorld.d[n] = mSrc.f[n];
+            mWorld.adElement[n] = mSrc.afElement[n];
          bOk = true;
       }
 
@@ -501,7 +496,7 @@ public:
    uint64_t                            m_qwSerial_Retarget;
    std::vector<std::vector<float>>     m_aBonePalette;
    std::vector<DEP::GLTF_NODE>         m_aNode_Pose;
-   std::vector<MAT4F>                  m_aMeshWorld;
+   std::vector<FMATRIX44>              m_aMeshWorld;
    std::unordered_map<std::string, std::string> m_umpResource_Supplementary;
    double                              m_dTime_Anim;
    uint32_t                            m_nClip_Anim;
@@ -674,7 +669,7 @@ void NODE::BonePalette (uint32_t nSkin, const float* pfMatrix, uint32_t nBone)
    m_pImpl->BonePalette (nSkin, pfMatrix, nBone);
 }
 
-bool NODE::MeshWorld (uint32_t nDrawIx, MAT4& mWorld) const
+bool NODE::MeshWorld (uint32_t nDrawIx, DMATRIX44& mWorld) const
 {
    return m_pImpl->MeshWorld (nDrawIx, mWorld);
 }
@@ -697,7 +692,7 @@ bool NODE::Model (const uint8_t* pData, size_t nSize)
       {
          GLTF_RENDER_MODEL* pModel = new GLTF_RENDER_MODEL ();
 
-         if (Gltf_Render_Model_Build (std::move (model), Mat4_Identity (), *pModel))
+         if (Gltf_Render_Model_Build (std::move (model), DMATRIX44::Identity (), *pModel))
          {
             m_pImpl->Model_Own (pModel);
             bResult = true;

@@ -19,6 +19,7 @@
 #include <cmath>
 
 using namespace SNEEZE;
+using namespace ECLIPS3;
 
 static constexpr float MOUSE_SENSITIVITY = 0.002f;
 static constexpr float  SCROLL_FRACTION = 0.10f;   // fraction of the travel altitude per wheel notch
@@ -1096,27 +1097,27 @@ void VIEWPORT::Diagnostics (bool bPresented)
 // ---------------------------------------------------------------------------
 
 // A direction given in the up frame's axes, in WORLD axes.
-static RMAP::MAP::MAP_OBJECT::VEC3 Frame_ToWorld (const double adFrame[9], double dX, double dY, double dZ)
+static DVECTOR3 Frame_ToWorld (const double adFrame[9], double dX, double dY, double dZ)
 {
-   RMAP::MAP::MAP_OBJECT::VEC3 vWorld;
-   vWorld.dX = adFrame[0] * dX + adFrame[3] * dY + adFrame[6] * dZ;
-   vWorld.dY = adFrame[1] * dX + adFrame[4] * dY + adFrame[7] * dZ;
-   vWorld.dZ = adFrame[2] * dX + adFrame[5] * dY + adFrame[8] * dZ;
-   return vWorld;
+   DVECTOR3 dv3World;
+   dv3World.dX = adFrame[0] * dX + adFrame[3] * dY + adFrame[6] * dZ;
+   dv3World.dY = adFrame[1] * dX + adFrame[4] * dY + adFrame[7] * dZ;
+   dv3World.dZ = adFrame[2] * dX + adFrame[5] * dY + adFrame[8] * dZ;
+   return dv3World;
 }
 
 // A WORLD direction in the up frame's axes. The frame is orthonormal, so its
 // transpose undoes it.
-static RMAP::MAP::MAP_OBJECT::VEC3 Frame_FromWorld (const double adFrame[9], const RMAP::MAP::MAP_OBJECT::VEC3& v)
+static DVECTOR3 Frame_FromWorld (const double adFrame[9], const DVECTOR3& dv3World)
 {
-   RMAP::MAP::MAP_OBJECT::VEC3 vFrame;
-   vFrame.dX = adFrame[0] * v.dX + adFrame[1] * v.dY + adFrame[2] * v.dZ;
-   vFrame.dY = adFrame[3] * v.dX + adFrame[4] * v.dY + adFrame[5] * v.dZ;
-   vFrame.dZ = adFrame[6] * v.dX + adFrame[7] * v.dY + adFrame[8] * v.dZ;
-   return vFrame;
+   DVECTOR3 dv3Frame;
+   dv3Frame.dX = adFrame[0] * dv3World.dX + adFrame[1] * dv3World.dY + adFrame[2] * dv3World.dZ;
+   dv3Frame.dY = adFrame[3] * dv3World.dX + adFrame[4] * dv3World.dY + adFrame[5] * dv3World.dZ;
+   dv3Frame.dZ = adFrame[6] * dv3World.dX + adFrame[7] * dv3World.dY + adFrame[8] * dv3World.dZ;
+   return dv3Frame;
 }
 
-RMAP::MAP::MAP_OBJECT::VEC3 VIEWPORT::VIEW::Forward () const
+DVECTOR3 VIEWPORT::VIEW::Forward () const
 {
    double dCosT = std::cos (static_cast<double> (m_dTheta));
    double dSinT = std::sin (static_cast<double> (m_dTheta));
@@ -1128,7 +1129,7 @@ RMAP::MAP::MAP_OBJECT::VEC3 VIEWPORT::VIEW::Forward () const
 
 void VIEWPORT::VIEW::Frame (const double adFrame[9], bool bKeepLook)
 {
-   RMAP::MAP::MAP_OBJECT::VEC3 vLook = Forward ();
+   DVECTOR3 dv3Look = Forward ();
 
    // The shortest arc from the old up to the new (Rodrigues). Opposite ups
    // have no single shortest arc, so then the look stays as it is.
@@ -1145,35 +1146,35 @@ void VIEWPORT::VIEW::Frame (const double adFrame[9], bool bKeepLook)
          double dKx     = dAxisX / dSin;
          double dKy     = dAxisY / dSin;
          double dKz     = dAxisZ / dSin;
-         double dKdotV  = dKx * vLook.dX + dKy * vLook.dY + dKz * vLook.dZ;
-         double dCrossX = dKy * vLook.dZ - dKz * vLook.dY;
-         double dCrossY = dKz * vLook.dX - dKx * vLook.dZ;
-         double dCrossZ = dKx * vLook.dY - dKy * vLook.dX;
+         double dKdotV  = dKx * dv3Look.dX + dKy * dv3Look.dY + dKz * dv3Look.dZ;
+         double dCrossX = dKy * dv3Look.dZ - dKz * dv3Look.dY;
+         double dCrossY = dKz * dv3Look.dX - dKx * dv3Look.dZ;
+         double dCrossZ = dKx * dv3Look.dY - dKy * dv3Look.dX;
 
-         vLook = { vLook.dX * dCos + dCrossX * dSin + dKx * dKdotV * (1.0 - dCos),
-                   vLook.dY * dCos + dCrossY * dSin + dKy * dKdotV * (1.0 - dCos),
-                   vLook.dZ * dCos + dCrossZ * dSin + dKz * dKdotV * (1.0 - dCos), };
+         dv3Look = { dv3Look.dX * dCos + dCrossX * dSin + dKx * dKdotV * (1.0 - dCos),
+                   dv3Look.dY * dCos + dCrossY * dSin + dKy * dKdotV * (1.0 - dCos),
+                   dv3Look.dZ * dCos + dCrossZ * dSin + dKz * dKdotV * (1.0 - dCos), };
       }
    }
 
    for (int i = 0; i < 9; i++)
       m_adFrame[i] = adFrame[i];
 
-   RMAP::MAP::MAP_OBJECT::VEC3 vLocal = Frame_FromWorld (m_adFrame, vLook);
-   float                       dPitch = static_cast<float> (std::asin (std::max (-1.0, std::min (1.0, -vLocal.dZ))));
+   DVECTOR3 dv3Local = Frame_FromWorld (m_adFrame, dv3Look);
+   float    dPitch   = static_cast<float> (std::asin (std::max (-1.0, std::min (1.0, -dv3Local.dZ))));
 
    m_dPhi = std::max (-PI_F * 0.49f, std::min (PI_F * 0.49f, dPitch));
 
    // Looking straight along up leaves no heading to read, so yaw is kept.
-   if (vLocal.dX * vLocal.dX + vLocal.dY * vLocal.dY > 1.0e-18)
-      m_dTheta = static_cast<float> (std::atan2 (-vLocal.dY, -vLocal.dX));
+   if (dv3Local.dX * dv3Local.dX + dv3Local.dY * dv3Local.dY > 1.0e-18)
+      m_dTheta = static_cast<float> (std::atan2 (-dv3Local.dY, -dv3Local.dX));
 }
 
 void VIEWPORT::VIEW::Update (int nDX, int nDY, float dScrollY, double dPointerX, double dPointerY, bool bMouseLeft, bool bMouseRight,
                              bool bKeyA, bool bKeyS, bool bKeyD, bool bKeyW,
                              bool bKeySpace, bool bKeyCtrl, bool bKeyShift, float dMoveScale, float dDeltaSeconds)
 {
-   // Free-fly camera. The eye (m_vPosition) is the state; the facing is yaw
+   // Free-fly camera. The eye (m_dv3Position) is the state; the facing is yaw
    // (m_dTheta, about the up frame's +Z) and pitch (m_dPhi), so the horizon
    // never rolls. Dragging turns the head in place; the wheel and the keys
    // slide the eye, except while halted at a boundary (m_bHalted), when they
@@ -1207,9 +1208,9 @@ void VIEWPORT::VIEW::Update (int nDX, int nDY, float dScrollY, double dPointerX,
    double dCosT = std::cos (static_cast<double> (m_dTheta));
    double dSinT = std::sin (static_cast<double> (m_dTheta));
 
-   RMAP::MAP::MAP_OBJECT::VEC3 vFwd   = Forward ();
-   RMAP::MAP::MAP_OBJECT::VEC3 vRight = Frame_ToWorld (m_adFrame, -dSinT, dCosT, 0.0);
-   RMAP::MAP::MAP_OBJECT::VEC3 vUp    = Frame_ToWorld (m_adFrame, 0.0, 0.0, 1.0);
+   DVECTOR3 dv3Fwd   = Forward ();
+   DVECTOR3 dv3Right = Frame_ToWorld (m_adFrame, -dSinT, dCosT, 0.0);
+   DVECTOR3 dv3Up    = Frame_ToWorld (m_adFrame, 0.0, 0.0, 1.0);
 
    // Navigation speed is a pure function of the eye's height above the nearest
    // body's surface (m_dAltitude, fed by the compositor): fast out in the gulfs,
@@ -1230,9 +1231,9 @@ void VIEWPORT::VIEW::Update (int nDX, int nDY, float dScrollY, double dPointerX,
       dSpeedMps = std::max (dSpeedMps, NAV_TURBO_NOTCHES * SCROLL_FRACTION * std::max (dAltitude, SCROLL_MIN_M));
 
    // The pre-move eye: the surface floor below needs it for the skim normal.
-   double dStartX = m_vPosition.dX;
-   double dStartY = m_vPosition.dY;
-   double dStartZ = m_vPosition.dZ;
+   double dStartX = m_dv3Position.dX;
+   double dStartY = m_dv3Position.dY;
+   double dStartZ = m_dv3Position.dZ;
 
    // Wheel glides the eye along the ray through the pointer (the view centre
    // while the drag turns the head): moving straight toward a point keeps it
@@ -1246,18 +1247,18 @@ void VIEWPORT::VIEW::Update (int nDX, int nDY, float dScrollY, double dPointerX,
       double dPointY = bMouseLeft ? 0.0 : dPointerY;
 
       // The camera's screen up: right x forward.
-      double dCamUpX = vRight.dY * vFwd.dZ - vRight.dZ * vFwd.dY;
-      double dCamUpY = vRight.dZ * vFwd.dX - vRight.dX * vFwd.dZ;
-      double dCamUpZ = vRight.dX * vFwd.dY - vRight.dY * vFwd.dX;
+      double dCamUpX = dv3Right.dY * dv3Fwd.dZ - dv3Right.dZ * dv3Fwd.dY;
+      double dCamUpY = dv3Right.dZ * dv3Fwd.dX - dv3Right.dX * dv3Fwd.dZ;
+      double dCamUpZ = dv3Right.dX * dv3Fwd.dY - dv3Right.dY * dv3Fwd.dX;
 
-      double dRayX   = vFwd.dX + vRight.dX * dPointX + dCamUpX * dPointY;
-      double dRayY   = vFwd.dY + vRight.dY * dPointX + dCamUpY * dPointY;
-      double dRayZ   = vFwd.dZ + vRight.dZ * dPointX + dCamUpZ * dPointY;
+      double dRayX   = dv3Fwd.dX + dv3Right.dX * dPointX + dCamUpX * dPointY;
+      double dRayY   = dv3Fwd.dY + dv3Right.dY * dPointX + dCamUpY * dPointY;
+      double dRayZ   = dv3Fwd.dZ + dv3Right.dZ * dPointX + dCamUpZ * dPointY;
       double dRayLen = std::sqrt (dRayX * dRayX + dRayY * dRayY + dRayZ * dRayZ);
 
-      m_vPosition.dX += dRayX / dRayLen * dGlide;
-      m_vPosition.dY += dRayY / dRayLen * dGlide;
-      m_vPosition.dZ += dRayZ / dRayLen * dGlide;
+      m_dv3Position.dX += dRayX / dRayLen * dGlide;
+      m_dv3Position.dY += dRayY / dRayLen * dGlide;
+      m_dv3Position.dZ += dRayZ / dRayLen * dGlide;
    }
 
    // WASD slides relative to facing; Space / Ctrl lift along the frame's up. A
@@ -1269,19 +1270,19 @@ void VIEWPORT::VIEW::Update (int nDX, int nDY, float dScrollY, double dPointerX,
       double dMoveY = 0.0;
       double dMoveZ = 0.0;
 
-      if (bKeyW)     { dMoveX += vFwd.dX;   dMoveY += vFwd.dY;   dMoveZ += vFwd.dZ; }
-      if (bKeyS)     { dMoveX -= vFwd.dX;   dMoveY -= vFwd.dY;   dMoveZ -= vFwd.dZ; }
-      if (bKeyD)     { dMoveX += vRight.dX; dMoveY += vRight.dY; dMoveZ += vRight.dZ; }
-      if (bKeyA)     { dMoveX -= vRight.dX; dMoveY -= vRight.dY; dMoveZ -= vRight.dZ; }
-      if (bKeySpace) { dMoveX += vUp.dX;    dMoveY += vUp.dY;    dMoveZ += vUp.dZ; }
-      if (bKeyCtrl)  { dMoveX -= vUp.dX;    dMoveY -= vUp.dY;    dMoveZ -= vUp.dZ; }
+      if (bKeyW)     { dMoveX += dv3Fwd.dX;   dMoveY += dv3Fwd.dY;   dMoveZ += dv3Fwd.dZ; }
+      if (bKeyS)     { dMoveX -= dv3Fwd.dX;   dMoveY -= dv3Fwd.dY;   dMoveZ -= dv3Fwd.dZ; }
+      if (bKeyD)     { dMoveX += dv3Right.dX; dMoveY += dv3Right.dY; dMoveZ += dv3Right.dZ; }
+      if (bKeyA)     { dMoveX -= dv3Right.dX; dMoveY -= dv3Right.dY; dMoveZ -= dv3Right.dZ; }
+      if (bKeySpace) { dMoveX += dv3Up.dX;    dMoveY += dv3Up.dY;    dMoveZ += dv3Up.dZ; }
+      if (bKeyCtrl)  { dMoveX -= dv3Up.dX;    dMoveY -= dv3Up.dY;    dMoveZ -= dv3Up.dZ; }
 
       double dLen = std::sqrt (dMoveX * dMoveX + dMoveY * dMoveY + dMoveZ * dMoveZ);
       if (dLen > 1e-6)
       {
-         m_vPosition.dX += dMoveX / dLen * dStep;
-         m_vPosition.dY += dMoveY / dLen * dStep;
-         m_vPosition.dZ += dMoveZ / dLen * dStep;
+         m_dv3Position.dX += dMoveX / dLen * dStep;
+         m_dv3Position.dY += dMoveY / dLen * dStep;
+         m_dv3Position.dZ += dMoveZ / dLen * dStep;
       }
    }
 
@@ -1294,23 +1295,23 @@ void VIEWPORT::VIEW::Update (int nDX, int nDY, float dScrollY, double dPointerX,
    // frame's slide).
    if (dSurface > 0.0)
    {
-      double dEyeX    = m_vPosition.dX - m_vRootBody.dX;
-      double dEyeY    = m_vPosition.dY - m_vRootBody.dY;
-      double dEyeZ    = m_vPosition.dZ - m_vRootBody.dZ;
+      double dEyeX    = m_dv3Position.dX - m_dv3RootBody.dX;
+      double dEyeY    = m_dv3Position.dY - m_dv3RootBody.dY;
+      double dEyeZ    = m_dv3Position.dZ - m_dv3RootBody.dZ;
       double dEyeDist = std::sqrt (dEyeX * dEyeX + dEyeY * dEyeY + dEyeZ * dEyeZ);
       if (dEyeDist > 0.0  &&  dEyeDist < dSurface)
       {
-         double dStartRelX   = dStartX - m_vRootBody.dX;
-         double dStartRelY   = dStartY - m_vRootBody.dY;
-         double dStartRelZ   = dStartZ - m_vRootBody.dZ;
+         double dStartRelX   = dStartX - m_dv3RootBody.dX;
+         double dStartRelY   = dStartY - m_dv3RootBody.dY;
+         double dStartRelZ   = dStartZ - m_dv3RootBody.dZ;
          double dStartLength = std::sqrt (dStartRelX * dStartRelX + dStartRelY * dStartRelY + dStartRelZ * dStartRelZ);
          double dNormalX     = (dStartLength > 0.0) ? dStartRelX / dStartLength : 0.0;
          double dNormalY     = (dStartLength > 0.0) ? dStartRelY / dStartLength : 0.0;
          double dNormalZ     = (dStartLength > 0.0) ? dStartRelZ / dStartLength : 0.0;
 
-         double dStepX      = m_vPosition.dX - dStartX;
-         double dStepY      = m_vPosition.dY - dStartY;
-         double dStepZ      = m_vPosition.dZ - dStartZ;
+         double dStepX      = m_dv3Position.dX - dStartX;
+         double dStepY      = m_dv3Position.dY - dStartY;
+         double dStepZ      = m_dv3Position.dZ - dStartZ;
          double dStepLength = std::sqrt (dStepX * dStepX + dStepY * dStepY + dStepZ * dStepZ);
 
          double dRadialDot  = dStepX * dNormalX + dStepY * dNormalY + dStepZ * dNormalZ;
@@ -1322,46 +1323,46 @@ void VIEWPORT::VIEW::Update (int nDX, int nDY, float dScrollY, double dPointerX,
          if (dTangentLen > 1e-9)
          {
             double dBoost  = dStepLength / dTangentLen;
-            m_vPosition.dX = dStartX + dTangentX * dBoost;
-            m_vPosition.dY = dStartY + dTangentY * dBoost;
-            m_vPosition.dZ = dStartZ + dTangentZ * dBoost;
+            m_dv3Position.dX = dStartX + dTangentX * dBoost;
+            m_dv3Position.dY = dStartY + dTangentY * dBoost;
+            m_dv3Position.dZ = dStartZ + dTangentZ * dBoost;
          }
          else
          {
-            m_vPosition.dX = dStartX;
-            m_vPosition.dY = dStartY;
-            m_vPosition.dZ = dStartZ;
+            m_dv3Position.dX = dStartX;
+            m_dv3Position.dY = dStartY;
+            m_dv3Position.dZ = dStartZ;
          }
 
-         double dRelX      = m_vPosition.dX - m_vRootBody.dX;
-         double dRelY      = m_vPosition.dY - m_vRootBody.dY;
-         double dRelZ      = m_vPosition.dZ - m_vRootBody.dZ;
+         double dRelX      = m_dv3Position.dX - m_dv3RootBody.dX;
+         double dRelY      = m_dv3Position.dY - m_dv3RootBody.dY;
+         double dRelZ      = m_dv3Position.dZ - m_dv3RootBody.dZ;
          double dLengthNow = std::sqrt (dRelX * dRelX + dRelY * dRelY + dRelZ * dRelZ);
          if (dLengthNow > 0.0)
          {
             double dPin    = dSurface / dLengthNow;
-            m_vPosition.dX = m_vRootBody.dX + dRelX * dPin;
-            m_vPosition.dY = m_vRootBody.dY + dRelY * dPin;
-            m_vPosition.dZ = m_vRootBody.dZ + dRelZ * dPin;
+            m_dv3Position.dX = m_dv3RootBody.dX + dRelX * dPin;
+            m_dv3Position.dY = m_dv3RootBody.dY + dRelY * dPin;
+            m_dv3Position.dZ = m_dv3RootBody.dZ + dRelZ * dPin;
          }
       }
    }
 
    // Hand the final world-axis look basis to the compositor (it builds the camera
    // from these, not from yaw/pitch, so the rendered view matches the movement frame).
-   m_vLookForward = vFwd;
-   m_vLookUp      = vUp;
+   m_dv3LookForward = dv3Fwd;
+   m_dv3LookUp      = dv3Up;
 
    // TEMPORARY -- report the ACTUAL motion: real eye displacement this frame over
    // frame time (captures move-scale, diagonal normalisation, scroll and the surface
    // clamp), paired with the CURRENT post-move altitude. Remove when settled.
-   double dNowX       = m_vPosition.dX - m_vRootBody.dX;
-   double dNowY       = m_vPosition.dY - m_vRootBody.dY;
-   double dNowZ       = m_vPosition.dZ - m_vRootBody.dZ;
+   double dNowX       = m_dv3Position.dX - m_dv3RootBody.dX;
+   double dNowY       = m_dv3Position.dY - m_dv3RootBody.dY;
+   double dNowZ       = m_dv3Position.dZ - m_dv3RootBody.dZ;
    double dEyeDistNow = std::sqrt (dNowX * dNowX + dNowY * dNowY + dNowZ * dNowZ);
-   double dMovedX     = m_vPosition.dX - dStartX;
-   double dMovedY     = m_vPosition.dY - dStartY;
-   double dMovedZ     = m_vPosition.dZ - dStartZ;
+   double dMovedX     = m_dv3Position.dX - dStartX;
+   double dMovedY     = m_dv3Position.dY - dStartY;
+   double dMovedZ     = m_dv3Position.dZ - dStartZ;
    double dMovedDist  = std::sqrt (dMovedX * dMovedX + dMovedY * dMovedY + dMovedZ * dMovedZ);
 
    // alt-planet = above the ATMOSPHERE sphere (planet object's radius); alt-surface

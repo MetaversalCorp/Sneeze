@@ -89,10 +89,10 @@ framebuffer publish path is skipped entirely.
 | `BOX_DATA` | Column-major world transform (`mWorld`) + color |
 | `PANEL_DATA` | Column-major world transform (`mWorld`, size baked in) + straight-alpha RGBA8 pixels + width/height + `nSerial` (engine-wide unique raster generation) + `qwObjectIx` (emitting node's composed OBJECTIX — the panel's identity across frames) |
 | `MESH_DATA` | One drawable glTF surface: column-major `mWorld`, borrowed vertex streams (position/normal/TEXCOORD_0/TEXCOORD_1/tangent/COLOR_0 + uint32 indices), `eTopology` (`kTRIANGLES` or `kLINES`), metallic-roughness PBR factors, optional decoded RGBA8 maps (base color, emissive, ORM, normal, occlusion) with wrap/filter/texCoord/`KHR_texture_transform`, `bUnlit` (forced for lines), `bDoubleSided`, `eAlpha` / `fAlphaCutoff` (glTF MASK/BLEND), `nSkin` / `nNode` |
-| `GLTF_RENDER_MODEL` | A loaded glTF prepared for rendering — owns the source `DEP::GLTF_MODEL`, the decoded textures, the flattened `aMesh` draw list, and a model-space bounding sphere (`vCenter`, `dRadius`) |
+| `GLTF_RENDER_MODEL` | A loaded glTF prepared for rendering — owns the source `DEP::GLTF_MODEL`, the decoded textures, the flattened `aMesh` draw list, and a model-space bounding sphere (`dp3Center`, `dRadius`) |
 | `CAMERA_DATA` | Eye, look direction, up, FOV, aspect, near/far |
-| `LIGHT_DATA` | One placed (point/spot) light: `eType` (`kPOINT`/`kSPOT`), `vPosition` (world position, `VEC3`), `vDirection` (spot aim, unit `VEC3`), `rgbColor` (`RGB`), `fIntensity`, spot cone (`fOpeningAngle`, `fFalloffAngle`, radians), `fRadius` (influence radius, metres; 0 lets the device pick) and `bGlobal` (bypass froxel culling) |
-| `SCENE_LIGHT` | Scene-global ambient or directional light (declared in `Scene.h`): `rgbColor` (`RGB`), `fIntensity` (ambient radiance / directional irradiance), `vDirection` (`VEC3`, directional only) |
+| `LIGHT_DATA` | One placed (point/spot) light: `eType` (`kPOINT`/`kSPOT`), `dp3Position` (world position, `DPOINT3`), `dv3Direction` (spot aim, unit `DVECTOR3`), `rgbColor` (`RGB`), `fIntensity`, spot cone (`fOpeningAngle`, `fFalloffAngle`, radians), `fRadius` (influence radius, metres; 0 lets the device pick) and `bGlobal` (bypass froxel culling) |
+| `SCENE_LIGHT` | Scene-global ambient or directional light (declared in `Scene.h`): `rgbColor` (`RGB`), `fIntensity` (ambient radiance / directional irradiance), `dv3Direction` (`DVECTOR3`, directional only) |
 | `UV_SPHERE` | Generated mesh: positions, normals, texcoords, indices |
 
 ### Lighting
@@ -264,7 +264,7 @@ per source primitive. Before that, indexed primitives in one mesh that read
 identical vertex streams with materials that draw alike (same index, or
 value-equal) become one draw over one copy of the vertices, their index lists
 joined; and computes a world-space AABB from each primitive's
-8-corner bounds (`vCenter`/`dRadius`) so the compositor can frame the model.
+8-corner bounds (`dp3Center`/`dRadius`) so the compositor can frame the model.
 **Skinned** primitives (`JOINTS_0` / `WEIGHTS_0` plus a node `nSkin`) keep
 rest-pose positions and normals. Before palettes are packed, `VRMC_node_constraint`
 records on the CPU model are evaluated in model space: aim constraints rotate the
@@ -481,10 +481,10 @@ VIEWPORT::VIEW& view = pViewport->View ();
 
 The camera is a free-fly model. Its state is an eye position plus a facing:
 
-- `m_vPosition` -- the eye offset from Root (the root node: the node the eye
+- `m_dv3Position` -- the eye offset from Root (the root node: the node the eye
   rides with, see Control.md "Camera root") in WORLD axes, metres. The eye in
-  world metres is `m_vRoot + m_vPosition`.
-- `m_qwRoot` / `m_vRoot` -- the root node's identity key (0 = none) and its
+  world metres is `m_dp3Root + m_dv3Position`.
+- `m_qwRoot` / `m_dp3Root` -- the root node's identity key (0 = none) and its
   origin in world metres as of the last frame. The compositor keeps both
   current (see Control.md "Camera root").
 - `m_adFrame` -- the up frame in WORLD axes: unit columns X, Y, Z (Z is up),
@@ -496,7 +496,7 @@ The camera is a free-fly model. Its state is an eye position plus a facing:
 - `m_bHalted` -- set while the eye has crossed into a region whose up differs
   and the user has not yet accepted it (`VIEWPORT::Reorient`): the wheel and
   keys do nothing; looking around still works.
-- `m_vRootBody` (the centre of Root's body as an offset from Root, world
+- `m_dv3RootBody` (the centre of Root's body as an offset from Root, world
   axes), `m_dRootDistance` (the eye's distance from it), `m_dRootRadius`
   (atmosphere = bounding sphere), `m_dRootSurfaceRadius` (surface sphere) --
   fed by the compositor each frame; they govern the surface floor. Root's body
@@ -506,7 +506,7 @@ The camera is a free-fly model. Its state is an eye position plus a facing:
   not streamed in (never more than above Root's surface), fed by the compositor
   each frame (`View_Altitude`); it governs key travel speed and the wheel step.
   -1 until measured.
-- `m_vLookForward` / `m_vLookUp` -- the final look basis in world axes, written by
+- `m_dv3LookForward` / `m_dv3LookUp` -- the final look basis in world axes, written by
   `Update()`. The compositor builds the camera from these.
 
 | Input | Action |
@@ -541,7 +541,7 @@ the new frame, pitch held short of the poles. `Forward ()` is the look in world
 axes.
 
 The compositor consumes this state: the eye in world metres
-(`m_vRoot + m_vPosition`) is the camera position, the camera and every position
+(`m_dp3Root + m_dv3Position`) is the camera position, the camera and every position
 are submitted relative to a submit origin near the eye (see `Control.md`), and
 the facing goes to the camera as is. A
 change of root re-expresses the offset against the new root, so the eye does not

@@ -218,7 +218,7 @@ their true barycentric offsets.
 **Universal TRS.** Every node — from the synthetic `ROOT` down to the
 bottom-most `PHYSICAL` node, celestial bodies included, with no exceptions —
 composes a full Translation·Rotation·Scale transform and inherits its parent's
-composed transform (`WORLD_FRAME` carries a `MAT4`, double, column-major; see
+composed transform (`WORLD_FRAME` carries an Eclips3 `DMATRIX44`, double, column-major; see
 `Types.h`). There is no class-specific shortcut: orbital position, axial tilt,
 and scale all nest the same way for stars, planets, moons, buildings, and
 colliders. Synthetic root nodes (created in `Scene::Fabric_Root_Create`, not

@@ -31,6 +31,7 @@
 #include <variant>
 
 using namespace SNEEZE::DEP;
+using namespace ECLIPS3;
 
 namespace
 {
@@ -1221,7 +1222,7 @@ namespace
          fastgltf::math::fmat4x4 matrix = fastgltf::getTransformMatrix (node);
          for (int nColumn = 0; nColumn < 4; ++nColumn)
             for (int nRow = 0; nRow < 4; ++nRow)
-               nodeOut.transform.d[nColumn * 4 + nRow] = matrix[nColumn][nRow];
+               nodeOut.transform.adElement[nColumn * 4 + nRow] = matrix[nColumn][nRow];
 
          nodeOut.nMesh   = node.meshIndex.has_value () ? static_cast<int> (*node.meshIndex) : -1;
          nodeOut.nSkin   = node.skinIndex.has_value () ? static_cast<int> (*node.skinIndex) : -1;
@@ -1288,16 +1289,6 @@ namespace
       }
    }
 
-   MAT4 Mat4_Identity ()
-   {
-      MAT4 mat = {};
-      mat.d[0]  = 1.0;
-      mat.d[5]  = 1.0;
-      mat.d[10] = 1.0;
-      mat.d[15] = 1.0;
-      return mat;
-   }
-
    template <typename ADAPTER>
    void Skins_Map (const fastgltf::Asset& asset, GLTF_MODEL& model, const ADAPTER& adapter)
    {
@@ -1310,7 +1301,7 @@ namespace
          for (std::size_t nJoint : skin.joints)
             skinOut.aJoint.push_back (static_cast<int> (nJoint));
 
-         const MAT4 matIdentity = Mat4_Identity ();
+         const DMATRIX44 matIdentity = DMATRIX44::Identity ();
          skinOut.aInverseBind.assign (skinOut.aJoint.size (), matIdentity);
 
          if (skin.inverseBindMatrices.has_value ())
@@ -1322,10 +1313,10 @@ namespace
                {
                   if (nWrite < skinOut.aInverseBind.size ())
                   {
-                     MAT4& matIbm = skinOut.aInverseBind[nWrite];
+                     DMATRIX44& matIbm = skinOut.aInverseBind[nWrite];
                      for (int nColumn = 0; nColumn < 4; ++nColumn)
                         for (int nRow = 0; nRow < 4; ++nRow)
-                           matIbm.d[nColumn * 4 + nRow] = matrix[nColumn][nRow];
+                           matIbm.adElement[nColumn * 4 + nRow] = matrix[nColumn][nRow];
                      nWrite++;
                   }
                }, adapter);
@@ -2522,43 +2513,43 @@ namespace
       return bOk;
    }
 
-   MAT4 Volume_TRS (const double* aT, const double* aR, const double* aS)
+   DMATRIX44 Volume_TRS (const double* aT, const double* aR, const double* aS)
    {
       const double x = aR[0];
       const double y = aR[1];
       const double z = aR[2];
       const double w = aR[3];
-      MAT4         m = {};
+      DMATRIX44    m = {};
 
-      m.d[0]  = (1.0 - 2.0 * (y * y + z * z)) * aS[0];
-      m.d[1]  = (2.0 * (x * y + w * z)) * aS[0];
-      m.d[2]  = (2.0 * (x * z - w * y)) * aS[0];
-      m.d[4]  = (2.0 * (x * y - w * z)) * aS[1];
-      m.d[5]  = (1.0 - 2.0 * (x * x + z * z)) * aS[1];
-      m.d[6]  = (2.0 * (y * z + w * x)) * aS[1];
-      m.d[8]  = (2.0 * (x * z + w * y)) * aS[2];
-      m.d[9]  = (2.0 * (y * z - w * x)) * aS[2];
-      m.d[10] = (1.0 - 2.0 * (x * x + y * y)) * aS[2];
-      m.d[12] = aT[0];
-      m.d[13] = aT[1];
-      m.d[14] = aT[2];
-      m.d[15] = 1.0;
+      m.adElement[0]  = (1.0 - 2.0 * (y * y + z * z)) * aS[0];
+      m.adElement[1]  = (2.0 * (x * y + w * z)) * aS[0];
+      m.adElement[2]  = (2.0 * (x * z - w * y)) * aS[0];
+      m.adElement[4]  = (2.0 * (x * y - w * z)) * aS[1];
+      m.adElement[5]  = (1.0 - 2.0 * (x * x + z * z)) * aS[1];
+      m.adElement[6]  = (2.0 * (y * z + w * x)) * aS[1];
+      m.adElement[8]  = (2.0 * (x * z + w * y)) * aS[2];
+      m.adElement[9]  = (2.0 * (y * z - w * x)) * aS[2];
+      m.adElement[10] = (1.0 - 2.0 * (x * x + y * y)) * aS[2];
+      m.adElement[12] = aT[0];
+      m.adElement[13] = aT[1];
+      m.adElement[14] = aT[2];
+      m.adElement[15] = 1.0;
 
       return m;
    }
 
-   void Volume_Point (const MAT4& m, double x, double y, double z, double& oX, double& oY, double& oZ)
+   void Volume_Point (const DMATRIX44& m, double x, double y, double z, double& oX, double& oY, double& oZ)
    {
-      oX = m.d[0] * x + m.d[4] * y + m.d[8]  * z + m.d[12];
-      oY = m.d[1] * x + m.d[5] * y + m.d[9]  * z + m.d[13];
-      oZ = m.d[2] * x + m.d[6] * y + m.d[10] * z + m.d[14];
+      oX = m.adElement[0] * x + m.adElement[4] * y + m.adElement[8]  * z + m.adElement[12];
+      oY = m.adElement[1] * x + m.adElement[5] * y + m.adElement[9]  * z + m.adElement[13];
+      oZ = m.adElement[2] * x + m.adElement[6] * y + m.adElement[10] * z + m.adElement[14];
    }
 
-   double Volume_MaxScale (const MAT4& m)
+   double Volume_MaxScale (const DMATRIX44& m)
    {
-      const double d0 = std::sqrt (m.d[0] * m.d[0] + m.d[1] * m.d[1] + m.d[2] * m.d[2]);
-      const double d1 = std::sqrt (m.d[4] * m.d[4] + m.d[5] * m.d[5] + m.d[6] * m.d[6]);
-      const double d2 = std::sqrt (m.d[8] * m.d[8] + m.d[9] * m.d[9] + m.d[10] * m.d[10]);
+      const double d0 = std::sqrt (m.adElement[0] * m.adElement[0] + m.adElement[1] * m.adElement[1] + m.adElement[2] * m.adElement[2]);
+      const double d1 = std::sqrt (m.adElement[4] * m.adElement[4] + m.adElement[5] * m.adElement[5] + m.adElement[6] * m.adElement[6]);
+      const double d2 = std::sqrt (m.adElement[8] * m.adElement[8] + m.adElement[9] * m.adElement[9] + m.adElement[10] * m.adElement[10]);
 
       return std::max (d0, std::max (d1, d2));
    }
@@ -2655,7 +2646,7 @@ namespace
             {
                const nlohmann::json& jBody = jShape.contains ("box")  &&  jShape["box"].is_object () ? jShape["box"] : jShape;
                double                aSize[3] = { 1.0, 1.0, 1.0 };
-               MAT4                  m = Volume_TRS (aT, aR, aS);
+               DMATRIX44             m = Volume_TRS (aT, aR, aS);
                double                dMin[3] = { 1.0e300, 1.0e300, 1.0e300 };
                double                dMax[3] = { -1.0e300, -1.0e300, -1.0e300 };
 
@@ -2697,9 +2688,9 @@ namespace
 
             if (bFit  &&  sType != "box")
             {
-               const MAT4   m     = Volume_TRS (aT, aR, aS);
-               const double dScale = Volume_MaxScale (m);
-               double       oX, oY, oZ, oR;
+               const DMATRIX44 m     = Volume_TRS (aT, aR, aS);
+               const double    dScale = Volume_MaxScale (m);
+               double          oX, oY, oZ, oR;
 
                if (bPair)
                {
