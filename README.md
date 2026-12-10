@@ -552,6 +552,7 @@ A **ref** is a git tag (immutable), a raw commit SHA (immutable), or a branch na
 | Halogen | `v1.1.30` (tag) | [MetaversalCorp/Halogen](https://github.com/MetaversalCorp/Halogen) | ANARI device built on Filament |
 | Filament | `v1.71.0.mv.7` (tag) | [MetaversalCorp/filament](https://github.com/MetaversalCorp/filament) | PBR rendering engine (Metaversal fork of Google Filament) |
 | Vox | `main` (branch) | [MetaversalCorp/Vox](https://github.com/MetaversalCorp/Vox) | GPU compute dispatch (Vulkan, DX12, Metal) |
+| Eclips3 | `main` (branch) | [MetaversalCorp/Eclips3](https://github.com/MetaversalCorp/Eclips3) | Geometry (points, vectors, quaternions, matrices, coordinates, shapes) and time scales (UTC, TT since J2000.0) |
 | SPIRV-Headers | `vulkan-sdk-1.4.341.0` (tag) | [KhronosGroup/SPIRV-Headers](https://github.com/KhronosGroup/SPIRV-Headers) | SPIR-V spec headers (dep of SPIRV-Tools) |
 | SPIRV-Tools | `vulkan-sdk-1.4.341.0` (tag) | [KhronosGroup/SPIRV-Tools](https://github.com/KhronosGroup/SPIRV-Tools) | SPIR-V assembler, validator, optimizer |
 | SPIRV-Cross | `vulkan-sdk-1.4.341.0` (tag) | [KhronosGroup/SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross) | SPIR-V cross-compiler (used by Vox for DX12/Metal) |

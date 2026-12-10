@@ -220,6 +220,12 @@ find_package (Map CONFIG REQUIRED
    PATHS "${LIBS_DIR}/Map/install"
    NO_DEFAULT_PATH)
 
+# Eclips3 (geometry and time) ships Eclips3Config.cmake and has no deps of its
+# own (Eclips3::Eclips3 target, see deps/eclips3.cmake).
+find_package (Eclips3 CONFIG REQUIRED
+   PATHS "${LIBS_DIR}/Eclips3/install"
+   NO_DEFAULT_PATH)
+
 # ---------------------------------------------------------------------------
 # Dual-config path generalization + artifact path relocation
 # ---------------------------------------------------------------------------
@@ -528,7 +534,7 @@ function (_sneeze_dualize_target tgt)
    endif ()
 endfunction ()
 
-foreach (_tgt IN ITEMS anari::anari_static vox::vox RMAP::RMAP Map::Map)
+foreach (_tgt IN ITEMS anari::anari_static vox::vox RMAP::RMAP Map::Map Eclips3::Eclips3)
    if (TARGET ${_tgt})
       _sneeze_dualize_target (${_tgt})
    endif ()
@@ -999,6 +1005,7 @@ target_link_libraries (Sneeze PUBLIC
    vox::vox
    RMAP::RMAP
    Map::Map
+   Eclips3::Eclips3
    asio::asio
    websocketpp::websocketpp
 )
