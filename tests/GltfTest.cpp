@@ -15,6 +15,18 @@
 #include <Sneeze.h>
 #include "gltf/Gltf.h"
 #include "context/viewport/Viewport.h"
+#include "scene/UrlResolve.h"
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <winhttp.h>
+#endif
 
 #include <cmath>
 #include <cstdio>
@@ -103,7 +115,7 @@ static void TestLoadGlb ()
 {
    std::printf ("\n[Test 3] Load a real GLB\n");
 
-   std::string sPath = std::string (SNEEZE_TEST_DATA_DIR) + "/model.glb";
+   std::string sPath = std::string (SNEEZE_TEST_DATA_DIR) + "/../glb/model.glb";
 
    std::vector<uint8_t> aBytes;
    bool bRead = ReadFile (sPath, aBytes);
@@ -219,7 +231,7 @@ static void TestBuildRenderModel ()
 {
    std::printf ("\n[Test 4] Build render model (flatten + decode)\n");
 
-   std::string sPath = std::string (SNEEZE_TEST_DATA_DIR) + "/model.glb";
+   std::string sPath = std::string (SNEEZE_TEST_DATA_DIR) + "/../glb/model.glb";
 
    std::vector<uint8_t> aBytes;
    if (!ReadFile (sPath, aBytes))
@@ -2546,6 +2558,518 @@ static void TestGltf21Ignored ()
    Check (bOk  &&  model.aRoot.size () == 1  &&  model.aRoot[0] == 1, "The default scene is the one drawn");
 }
 
+static void WriteU64LE (std::vector<uint8_t>& aOut, uint64_t n)
+{
+   for (int nI = 0; nI < 8; nI++)
+      aOut.push_back (static_cast<uint8_t> ((n >> (8 * nI)) & 0xFF));
+}
+
+static std::vector<uint8_t> Glb_V3 (const std::string& sJson, const std::vector<uint8_t>& aBin, bool bBinFirst)
+{
+   auto U32 = [] (std::vector<uint8_t>& aOut, uint32_t n)
+   {
+      aOut.push_back (static_cast<uint8_t> (n));
+      aOut.push_back (static_cast<uint8_t> (n >> 8));
+      aOut.push_back (static_cast<uint8_t> (n >> 16));
+      aOut.push_back (static_cast<uint8_t> (n >> 24));
+   };
+   auto Chunk = [&] (std::vector<uint8_t>& aOut, uint32_t nType, const uint8_t* p, size_t n, bool bPad)
+   {
+      U32 (aOut, nType);
+      U32 (aOut, 0);
+      WriteU64LE (aOut, static_cast<uint64_t> (n));
+      if (p != nullptr && n > 0)
+         aOut.insert (aOut.end (), p, p + n);
+      if (bPad)
+      {
+         while ((aOut.size () % 8) != 0)
+            aOut.push_back (0);
+      }
+   };
+
+   std::vector<uint8_t> aOut;
+   const uint32_t       nJson = 0x4E4F534Au;
+   const uint32_t       nBin  = 0x004E4942u;
+
+   aOut.insert (aOut.end (), { 'g', 'l', 'T', 'F' });
+   U32 (aOut, 3);
+   WriteU64LE (aOut, 0);
+
+   if (bBinFirst)
+      Chunk (aOut, nBin, aBin.data (), aBin.size (), true);
+
+   Chunk (aOut, nJson, reinterpret_cast<const uint8_t*> (sJson.data ()), sJson.size (), !aBin.empty () && !bBinFirst);
+
+   if (!bBinFirst && !aBin.empty ())
+      Chunk (aOut, nBin, aBin.data (), aBin.size (), false);
+
+   const uint64_t nTotal = aOut.size ();
+   for (int nI = 0; nI < 8; nI++)
+      aOut[static_cast<size_t> (8 + nI)] = static_cast<uint8_t> ((nTotal >> (8 * nI)) & 0xFF);
+
+   return aOut;
+}
+
+static void TestGltf21Container ()
+{
+   std::printf ("\n[Test 36] GLB version 3 and minVersion\n");
+
+   std::vector<uint8_t> aBin;
+   Triangle_Bin (aBin);
+
+   const char* szJson =
+      "{"
+      "\"asset\":{\"version\":\"2.1\"},"
+      "\"scene\":0,\"scenes\":[{\"nodes\":[0]}],"
+      "\"nodes\":[{\"mesh\":0}],"
+      "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}]}],"
+      "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}],"
+      "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36}],"
+      "\"buffers\":[{\"byteLength\":36}]"
+      "}";
+
+   SNEEZE::DEP::GLTF_MODEL model;
+   std::string             sError;
+   std::vector<uint8_t>    aV2  = Glb_Pack (szJson, aBin);
+   std::vector<uint8_t>    aV3  = Glb_V3 (szJson, aBin, false);
+   bool                    bOk  = SNEEZE::DEP::GLTF::Load (aV3.data (), aV3.size (), model, sError);
+
+   Check (bOk, "A GLB version 3 file loads");
+   if (!bOk)
+      std::printf ("    error: %s\n", sError.c_str ());
+   Check (bOk && !model.aMesh.empty () && !model.aMesh[0].aPrimitive.empty () && model.aMesh[0].aPrimitive[0].aPosition.size () == 9 && model.aMesh[0].aPrimitive[0].aPosition[3] == 1.0f, "Version 3 positions match the version 2 layout");
+
+   std::vector<uint8_t> aBinFirst = Glb_V3 (szJson, aBin, true);
+   bOk = SNEEZE::DEP::GLTF::Load (aBinFirst.data (), aBinFirst.size (), model, sError);
+   Check (bOk && !model.aMesh.empty () && model.aMesh[0].aPrimitive[0].aPosition[3] == 1.0f, "A version 3 file whose JSON chunk is not first loads");
+   if (!bOk)
+      std::printf ("    error: %s\n", sError.c_str ());
+
+   std::vector<uint8_t> aShort (aV3.begin (), aV3.begin () + 24);
+   bOk = SNEEZE::DEP::GLTF::Load (aShort.data (), aShort.size (), model, sError);
+   Check (!bOk && model.aMesh.empty (), "A truncated version 3 GLB fails with no model");
+
+   std::vector<uint8_t> aLie = aV3;
+   aLie[8] = 0xFF;
+   aLie[9] = 0xFF;
+   bOk = SNEEZE::DEP::GLTF::Load (aLie.data (), aLie.size (), model, sError);
+   Check (!bOk && model.aMesh.empty (), "A version 3 length past the buffer fails");
+
+   std::vector<uint8_t> aCustom = aV3;
+   if (aCustom.size () > 20)
+   {
+      aCustom[16] = 1;
+      aCustom[17] = 0;
+      aCustom[18] = 0;
+      aCustom[19] = 0;
+   }
+   bOk = SNEEZE::DEP::GLTF::Load (aCustom.data (), aCustom.size (), model, sError);
+   Check (!bOk, "A version 3 chunk of unknown type fails");
+
+   std::vector<uint8_t> aV2Swap = aV2;
+   if (aV2Swap.size () > 20)
+   {
+      aV2Swap[16] = 0x42;
+      aV2Swap[17] = 0x49;
+      aV2Swap[18] = 0x4E;
+      aV2Swap[19] = 0x00;
+   }
+   bOk = SNEEZE::DEP::GLTF::Load (aV2Swap.data (), aV2Swap.size (), model, sError);
+   Check (!bOk, "A version 2 GLB whose first chunk is not JSON fails");
+
+   const char* szMin =
+      "{\"asset\":{\"version\":\"2.1\",\"minVersion\":\"2.1\"},\"scene\":0,\"scenes\":[{\"nodes\":[0]}],"
+      "\"nodes\":[{\"mesh\":0}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}]}],"
+      "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}],"
+      "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36}],\"buffers\":[{\"byteLength\":36}]}";
+   std::vector<uint8_t> aMin = Glb_Pack (szMin, aBin);
+   bOk = SNEEZE::DEP::GLTF::Load (aMin.data (), aMin.size (), model, sError);
+   Check (bOk, "minVersion 2.1 loads");
+   if (!bOk)
+      std::printf ("    error: %s\n", sError.c_str ());
+
+   std::string sHigh (szMin);
+   sHigh.replace (sHigh.find ("2.1\"}"), std::strlen ("2.1\"}"), "2.2\"}");
+   std::vector<uint8_t> aHigh = Glb_Pack (sHigh, aBin);
+   bOk = SNEEZE::DEP::GLTF::Load (aHigh.data (), aHigh.size (), model, sError);
+   Check (!bOk && model.aMesh.empty (), "minVersion 2.2 fails");
+
+   bOk = SNEEZE::DEP::GLTF::Load (aV2.data (), aV2.size (), model, sError);
+   Check (bOk, "A version 2 GLB still loads");
+}
+
+static void TestGltf21External ()
+{
+   std::printf ("\n[Test 37] external assets and packaging\n");
+
+   std::vector<uint8_t> aBin;
+   Triangle_Bin (aBin);
+
+   const char* szChild =
+      "{\"asset\":{\"version\":\"2.0\"},\"scene\":0,\"scenes\":[{\"nodes\":[0]}],"
+      "\"nodes\":[{\"mesh\":0}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}]}],"
+      "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}],"
+      "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36}],\"buffers\":[{\"byteLength\":36}]}";
+   std::vector<uint8_t> aChild = Glb_Pack (szChild, aBin);
+
+   std::string sParent =
+      "{\"asset\":{\"version\":\"2.1\"},\"scene\":0,\"scenes\":[{\"nodes\":[0,1]}],"
+      "\"nodes\":[{\"externalAsset\":0},{\"externalAsset\":0,\"translation\":[1,0,0]}],"
+      "\"files\":[{\"bufferView\":0,\"mimeType\":\"model/gltf-binary\"}],"
+      "\"externalAssets\":[{\"file\":0}],"
+      "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":";
+   sParent += std::to_string (aChild.size ());
+   sParent += "}],\"buffers\":[{\"byteLength\":";
+   sParent += std::to_string (aChild.size ());
+   sParent += "}]}";
+
+   std::vector<uint8_t> aParent = Glb_Pack (sParent, aChild);
+   const uint8_t*       pSlice  = nullptr;
+   size_t               nSlice  = 0;
+   std::string          sError;
+   bool                 bSlice  = SNEEZE::DEP::GLTF::File_Slice (aParent.data (), aParent.size (), 0, nullptr, pSlice, nSlice, sError);
+
+   Check (bSlice && pSlice != nullptr && nSlice == aChild.size () && pSlice >= aParent.data () && pSlice + nSlice <= aParent.data () + aParent.size (), "A packaged file is a pointer into the parent");
+   Check (bSlice && std::memcmp (pSlice, aChild.data (), aChild.size ()) == 0, "The packaged bytes are the child");
+
+   SNEEZE::DEP::GLTF_MODEL model;
+   bool                    bOk = SNEEZE::DEP::GLTF::Load (aParent.data (), aParent.size (), model, sError);
+
+   Check (bOk, "A parent of a packaged child loads");
+   if (!bOk)
+      std::printf ("    error: %s\n", sError.c_str ());
+   Check (bOk && model.aExternalAsset.size () == 1 && model.aNode.size () == 2 && model.aNode[0].nExternalAsset == 0 && model.aNode[1].nExternalAsset == 0, "Both nodes name the one external asset");
+
+   SNEEZE::GLTF_RENDER_MODEL render;
+   MAT4                      matIdentity = Mat4_Identity ();
+   bool                      bBuilt = bOk && SNEEZE::Gltf_Render_Model_Build (std::move (model), matIdentity, render);
+
+   Check (bBuilt && render.aPackaged.size () == 1 && render.aMesh.size () == 2, "Two instances share one built child");
+   if (render.aMesh.size () == 2)
+   {
+      Check (render.aMesh[0].pfPosition == render.aMesh[1].pfPosition && render.aMesh[0].pfPosition != nullptr, "The two instances use one vertex buffer");
+      Check (render.aMesh[0].mWorld.f[12] == 0.0f && render.aMesh[1].mWorld.f[12] == 1.0f, "The second instance is translated on X");
+   }
+
+   const char* szMiss =
+      "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"uri\":\"missing.bin\",\"byteLength\":4}]}";
+   std::vector<uint8_t> aMiss (szMiss, szMiss + std::strlen (szMiss));
+   std::string sMissParent =
+      "{\"asset\":{\"version\":\"2.1\"},\"scene\":0,\"scenes\":[{\"nodes\":[0]}],"
+      "\"nodes\":[{\"externalAsset\":0}],"
+      "\"files\":[{\"bufferView\":0,\"mimeType\":\"model/gltf+json\"}],"
+      "\"externalAssets\":[{\"file\":0}],"
+      "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":";
+   sMissParent += std::to_string (aMiss.size ());
+   sMissParent += "}],\"buffers\":[{\"byteLength\":";
+   sMissParent += std::to_string (aMiss.size ());
+   sMissParent += "}]}";
+   std::vector<uint8_t> aMissParent = Glb_Pack (sMissParent, aMiss);
+   bOk = SNEEZE::DEP::GLTF::Load (aMissParent.data (), aMissParent.size (), model, sError);
+   Check (!bOk && model.aMesh.empty () && sError.find ("not in the package") != std::string::npos, "An inner URI that misses the package fails the parent");
+
+   std::string sMany = "{\"asset\":{\"version\":\"2.1\"},\"files\":[{\"uri\":\"child.glb\",\"mimeType\":\"model/gltf-binary\"}],\"externalAssets\":[";
+   for (int nI = 0; nI < 257; nI++)
+   {
+      if (nI > 0)
+         sMany += ',';
+      sMany += "{\"file\":0}";
+   }
+   sMany += "]}";
+   std::vector<uint8_t> aMany (sMany.begin (), sMany.end ());
+   bOk = SNEEZE::DEP::GLTF::Load (aMany.data (), aMany.size (), model, sError);
+   Check (!bOk, "More than 256 external assets fails the load");
+}
+
+static void TestGltf21Volumes ()
+{
+   std::printf ("\n[Test 38] shapes and bounding volumes\n");
+
+   auto LoadVolume = [] (const std::string& sShapes, const std::string& sVolume, SNEEZE::DEP::GLTF_MODEL& model, std::string& sError) -> bool
+   {
+      std::vector<uint8_t> aBin;
+      Triangle_Bin (aBin);
+      std::string sJson =
+         "{\"asset\":{\"version\":\"2.1\"},\"scene\":0,\"scenes\":[{\"nodes\":[0]}],"
+         "\"nodes\":[{\"mesh\":0,\"boundingVolume\":";
+      sJson += sVolume;
+      sJson += "}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}]}],";
+      sJson += sShapes;
+      sJson += ",\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}],"
+               "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36}],\"buffers\":[{\"byteLength\":36}]}";
+      std::vector<uint8_t> aGlb = Glb_Pack (sJson, aBin);
+      return SNEEZE::DEP::GLTF::Load (aGlb.data (), aGlb.size (), model, sError);
+   };
+
+   SNEEZE::DEP::GLTF_MODEL model;
+   std::string             sError;
+   bool                    bOk = LoadVolume ("\"shapes\":[{\"type\":\"sphere\",\"sphere\":{\"radius\":2}}]", "{\"shape\":0,\"translation\":[4,0,0]}", model, sError);
+
+   Check (bOk && model.aNode.size () == 1 && model.aNode[0].bVolume && std::fabs (model.aNode[0].aVolumeCenter[0] - 4.0) < 1.0e-6 && std::fabs (model.aNode[0].dVolumeRadius - 2.0) < 1.0e-6, "A translated sphere keeps its radius");
+   if (!bOk)
+      std::printf ("    error: %s\n", sError.c_str ());
+
+   bOk = LoadVolume ("\"shapes\":[{\"type\":\"box\",\"box\":{\"size\":[2,2,2]}}]", "{\"shape\":0}", model, sError);
+   Check (bOk && model.aNode[0].bVolume && std::fabs (model.aNode[0].dVolumeRadius - std::sqrt (3.0)) < 1.0e-6, "A box's corners fit in its sphere");
+
+   bOk = LoadVolume ("\"shapes\":[{\"type\":\"capsule\",\"capsule\":{\"height\":2,\"radiusTop\":1,\"radiusBottom\":1}}]", "{\"shape\":0}", model, sError);
+   Check (bOk && model.aNode[0].bVolume && std::fabs (model.aNode[0].dVolumeRadius - 2.0) < 1.0e-6, "A capsule's end spheres fit in its sphere");
+
+   bOk = LoadVolume ("\"shapes\":[{\"type\":\"cylinder\",\"cylinder\":{\"height\":2,\"radiusTop\":1,\"radiusBottom\":1}}]", "{\"shape\":0}", model, sError);
+   Check (bOk && model.aNode[0].bVolume && model.aNode[0].dVolumeRadius + 1.0e-6 >= std::sqrt (2.0), "A cylinder's rim is inside its sphere");
+
+   bOk = LoadVolume ("\"shapes\":[{\"type\":\"plane\",\"plane\":{\"sizeX\":2,\"sizeZ\":2}}]", "{\"shape\":0}", model, sError);
+   Check (bOk && !model.aNode[0].bVolume, "A plane is not a culling volume");
+
+   bOk = LoadVolume ("\"shapes\":[{\"type\":\"pyramid\"}]", "{\"shape\":0}", model, sError);
+   Check (bOk && !model.aNode[0].bVolume, "An unknown shape leaves the guess alone");
+}
+
+#ifdef _WIN32
+#pragma comment(lib, "winhttp.lib")
+
+static bool Http_Get (const wchar_t* szHost, const wchar_t* szPath, std::vector<uint8_t>& aOut)
+{
+   bool       bOk      = false;
+   HINTERNET  hSession = WinHttpOpen (L"SneezeTest/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+
+   aOut.clear ();
+
+   if (hSession != nullptr)
+   {
+      HINTERNET hConnect = WinHttpConnect (hSession, szHost, INTERNET_DEFAULT_HTTPS_PORT, 0);
+
+      if (hConnect != nullptr)
+      {
+         HINTERNET hRequest = WinHttpOpenRequest (hConnect, L"GET", szPath, nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
+
+         if (hRequest != nullptr
+          &&  WinHttpSendRequest (hRequest, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0)
+          &&  WinHttpReceiveResponse (hRequest, nullptr))
+         {
+            DWORD nStatus = 0;
+            DWORD nSize   = sizeof (nStatus);
+
+            WinHttpQueryHeaders (hRequest, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &nStatus, &nSize, WINHTTP_NO_HEADER_INDEX);
+
+            if (nStatus == 200)
+            {
+               bOk = true;
+
+               for (;;)
+               {
+                  DWORD nAvail = 0;
+
+                  if (!WinHttpQueryDataAvailable (hRequest, &nAvail))
+                  {
+                     bOk = false;
+                     break;
+                  }
+
+                  if (nAvail == 0)
+                     break;
+
+                  const size_t nAt = aOut.size ();
+                  DWORD        nRead = 0;
+
+                  aOut.resize (nAt + nAvail);
+
+                  if (!WinHttpReadData (hRequest, aOut.data () + nAt, nAvail, &nRead))
+                  {
+                     bOk = false;
+                     break;
+                  }
+
+                  aOut.resize (nAt + nRead);
+               }
+            }
+         }
+
+         if (hRequest != nullptr)
+            WinHttpCloseHandle (hRequest);
+
+         WinHttpCloseHandle (hConnect);
+      }
+
+      WinHttpCloseHandle (hSession);
+   }
+
+   return bOk  &&  !aOut.empty ();
+}
+
+static bool Http_Get_Retry (const wchar_t* szHost, const wchar_t* szPath, std::vector<uint8_t>& aOut)
+{
+   bool bOk = false;
+
+   for (int nTry = 0; !bOk  &&  nTry < 5; nTry++)
+   {
+      if (nTry > 0)
+         Sleep (2000);
+
+      bOk = Http_Get (szHost, szPath, aOut);
+   }
+
+   return bOk;
+}
+
+static void TestGltf21Review ()
+{
+   std::printf ("\n[Test 40] placement, aliased uri files, lenient version 2\n");
+
+   std::vector<uint8_t> aBin;
+   Triangle_Bin (aBin);
+
+   const char* szChild =
+      "{\"asset\":{\"version\":\"2.0\"},\"scene\":0,\"scenes\":[{\"nodes\":[0]}],"
+      "\"nodes\":[{\"mesh\":0}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}]}],"
+      "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}],"
+      "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36}],\"buffers\":[{\"byteLength\":36}]}";
+   std::vector<uint8_t> aChild = Glb_Pack (szChild, aBin);
+
+   std::string sParent =
+      "{\"asset\":{\"version\":\"2.1\"},\"scene\":0,\"scenes\":[{\"nodes\":[0,1]}],"
+      "\"nodes\":[{\"externalAsset\":0},{\"externalAsset\":0,\"translation\":[1,0,0]}],"
+      "\"files\":[{\"bufferView\":0,\"mimeType\":\"model/gltf-binary\"}],"
+      "\"externalAssets\":[{\"file\":0}],"
+      "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":";
+   sParent += std::to_string (aChild.size ());
+   sParent += "}],\"buffers\":[{\"byteLength\":";
+   sParent += std::to_string (aChild.size ());
+   sParent += "}]}";
+
+   std::vector<uint8_t>    aParent = Glb_Pack (sParent, aChild);
+   SNEEZE::DEP::GLTF_MODEL model;
+   std::string             sError;
+   bool                    bOk = SNEEZE::DEP::GLTF::Load (aParent.data (), aParent.size (), model, sError);
+
+   MAT4 matPlace = Mat4_Identity ();
+   matPlace.d[12] = 10.0;
+
+   SNEEZE::GLTF_RENDER_MODEL render;
+   bool                      bBuilt = bOk  &&  SNEEZE::Gltf_Render_Model_Build (std::move (model), matPlace, render);
+
+   Check (bBuilt  &&  render.aMesh.size () == 2, "A placed parent builds both packaged instances");
+   if (render.aMesh.size () == 2)
+   {
+      Check (std::fabs (render.aMesh[0].mWorld.f[12] - 10.0f) < 1e-4f, "The first instance sits at the placement");
+      Check (std::fabs (render.aMesh[1].mWorld.f[12] - 11.0f) < 1e-4f, "The second instance sits one metre past the placement");
+   }
+
+   const char* szAliasChild =
+      "{\"asset\":{\"version\":\"2.0\"},\"scene\":0,\"scenes\":[{\"nodes\":[0]}],"
+      "\"nodes\":[{\"mesh\":0}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}]}],"
+      "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}],"
+      "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36}],\"buffers\":[{\"uri\":\"child.bin\",\"byteLength\":36}]}";
+   std::vector<uint8_t> aAlias (szAliasChild, szAliasChild + std::strlen (szAliasChild));
+
+   std::string sAlias =
+      "{\"asset\":{\"version\":\"2.1\"},\"scene\":0,\"scenes\":[{\"nodes\":[0]}],"
+      "\"nodes\":[{\"externalAsset\":0}],"
+      "\"files\":[{\"bufferView\":0,\"mimeType\":\"model/gltf+json\",\"aliases\":[{\"alias\":\"child.bin\",\"file\":1}]},"
+      "{\"uri\":\"https://example.invalid/real.bin\",\"mimeType\":\"application/octet-stream\"}],"
+      "\"externalAssets\":[{\"file\":0}],"
+      "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":";
+   sAlias += std::to_string (aAlias.size ());
+   sAlias += "}],\"buffers\":[{\"byteLength\":";
+   sAlias += std::to_string (aAlias.size ());
+   sAlias += "}]}";
+   std::vector<uint8_t> aAliasParent = Glb_Pack (sAlias, aAlias);
+
+   std::vector<SNEEZE::DEP::GLTF_EXTERNAL> aNeed;
+   bool bList = SNEEZE::DEP::GLTF::External_List (aAliasParent.data (), aAliasParent.size (), aNeed, sError);
+
+   Check (bList  &&  aNeed.size () == 1  &&  aNeed[0].sUri == "https://example.invalid/real.bin"  &&  aNeed[0].bBuffer, "An alias to a uri file is listed as a buffer to fetch");
+
+   SNEEZE::DEP::GLTF_EXTERNAL_MAP mapFile;
+   mapFile["https://example.invalid/real.bin"] = &aBin;
+
+   SNEEZE::DEP::GLTF_MODEL modelAlias;
+   bOk = SNEEZE::DEP::GLTF::Load (aAliasParent.data (), aAliasParent.size (), modelAlias, sError, &mapFile);
+   Check (bOk, "The parent of an aliased child loads with the fetched file");
+   if (!bOk)
+      std::printf ("    error: %s\n", sError.c_str ());
+
+   SNEEZE::GLTF_RENDER_MODEL renderAlias;
+   bBuilt = bOk  &&  SNEEZE::Gltf_Render_Model_Build (std::move (modelAlias), Mat4_Identity (), renderAlias, &mapFile);
+   Check (bBuilt  &&  renderAlias.aMesh.size () == 1, "The packaged child builds from the aliased file");
+
+   SNEEZE::DEP::GLTF_MODEL modelNone;
+   bOk = SNEEZE::DEP::GLTF::Load (aAliasParent.data (), aAliasParent.size (), modelNone, sError, &mapFile);
+   SNEEZE::GLTF_RENDER_MODEL renderNone;
+   bBuilt = bOk  &&  SNEEZE::Gltf_Render_Model_Build (std::move (modelNone), Mat4_Identity (), renderNone, nullptr);
+   Check (!bBuilt, "Without the fetched file the packaged child does not build");
+
+   std::vector<uint8_t> aLoose = Glb_Pack (szChild, aBin);
+   {
+      const size_t nBinHeader = 20u + (static_cast<size_t> (aLoose[12]) | (static_cast<size_t> (aLoose[13]) << 8) | (static_cast<size_t> (aLoose[14]) << 16) | (static_cast<size_t> (aLoose[15]) << 24));
+
+      aLoose[nBinHeader] = static_cast<uint8_t> (aLoose[nBinHeader] + 1);
+      aLoose.push_back (0);
+      aLoose[8] = static_cast<uint8_t> (aLoose[8] + 1);
+   }
+
+   SNEEZE::DEP::GLTF_MODEL modelLoose;
+   bOk = SNEEZE::DEP::GLTF::Load (aLoose.data (), aLoose.size (), modelLoose, sError);
+   Check (bOk  &&  !modelLoose.aMesh.empty (), "A version 2 GLB with an unpadded BIN chunk still loads");
+   if (!bOk)
+      std::printf ("    error: %s\n", sError.c_str ());
+}
+
+static void TestGltf21RemoteExternal ()
+{
+   std::printf ("\n[Test 39] URI external asset over the network\n");
+
+   const wchar_t* szHost = L"raw.githubusercontent.com";
+   const wchar_t* szParent = L"/yinchy/fabrics/main/deploys/external-asset/parent-v2.gltf";
+   const wchar_t* szFabric = L"/yinchy/fabrics/main/deploys/external-asset/external-asset.json";
+   const char*    szParentUrl = "https://raw.githubusercontent.com/yinchy/fabrics/main/deploys/external-asset/parent-v2.gltf";
+   const char*    szChildUrl  = "https://raw.githubusercontent.com/yinchy/fabrics/main/deploys/external-asset/child-v2.glb";
+
+   std::vector<uint8_t> aFabric;
+   std::vector<uint8_t> aParent;
+   std::vector<uint8_t> aChild;
+   bool                 bFabric = Http_Get_Retry (szHost, szFabric, aFabric);
+   bool                 bParent = Http_Get_Retry (szHost, szParent, aParent);
+
+   Check (bFabric, "The fabric JSON was fetched");
+   Check (bParent, "The parent glTF was fetched");
+
+   if (bFabric)
+   {
+      const std::string sFabric (reinterpret_cast<const char*> (aFabric.data ()), aFabric.size ());
+      Check (sFabric.find ("parent-v2.gltf") != std::string::npos, "The fabric names parent-v2.gltf");
+   }
+
+   SNEEZE::DEP::GLTF_MODEL model;
+   std::string             sError;
+   bool                    bOk = bParent  &&  SNEEZE::DEP::GLTF::Load (aParent.data (), aParent.size (), model, sError);
+
+   Check (bOk, "The fetched parent loads");
+   if (!bOk)
+      std::printf ("    error: %s\n", sError.c_str ());
+   Check (bOk  &&  model.aFile.size () == 1  &&  model.aFile[0].sUri == "child-v2.glb", "The parent names child-v2.glb by URI");
+   Check (bOk  &&  model.aNode.size () == 2  &&  model.aNode[0].nExternalAsset == 0  &&  model.aNode[1].nExternalAsset == 0, "Both nodes instance that asset");
+
+   const std::string sResolved = SNEEZE::UrlResolve::Resolve (szParentUrl, "child-v2.glb");
+   Check (sResolved == szChildUrl, "The child URI resolves against the parent URL");
+
+   bool bChild = Http_Get_Retry (szHost, L"/yinchy/fabrics/main/deploys/external-asset/child-v2.glb", aChild);
+   Check (bChild, "The child GLB was fetched");
+
+   SNEEZE::DEP::GLTF_MODEL child;
+   bOk = bChild  &&  SNEEZE::DEP::GLTF::Load (aChild.data (), aChild.size (), child, sError);
+   Check (bOk  &&  !child.aMesh.empty ()  &&  !child.aMesh[0].aPrimitive.empty ()  &&  child.aMesh[0].aPrimitive[0].aPosition.size () == 72, "The fetched child is the cube");
+   if (!bOk)
+      std::printf ("    error: %s\n", sError.c_str ());
+
+   SNEEZE::GLTF_RENDER_MODEL render;
+   MAT4                      matIdentity = Mat4_Identity ();
+   bool                      bBuilt = bParent  &&  SNEEZE::Gltf_Render_Model_Build (std::move (model), matIdentity, render);
+
+   Check (bBuilt  &&  render.aExternal.size () == 2  &&  render.aExternal[0].sUrl == "child-v2.glb"  &&  render.aPackaged.empty (), "The build records two URI instances and fetches neither itself");
+}
+#endif
+
 int RunGltfTests (int /*nArgc*/, char** /*aArgv*/)
 {
    std::printf ("=== glTF Loader Test Suite ===\n");
@@ -2583,6 +3107,14 @@ int RunGltfTests (int /*nArgc*/, char** /*aArgv*/)
    TestGltf21NodeVisibility ();
    TestGltf21Accessors ();
    TestGltf21Ignored ();
+   TestGltf21Container ();
+   TestGltf21External ();
+   TestGltf21Volumes ();
+   TestGltf21Review ();
+#ifdef _WIN32
+   if (std::getenv ("SNEEZE_GLTF_REMOTE") != nullptr)
+      TestGltf21RemoteExternal ();
+#endif
 
    std::printf ("\n=== Results: %d passed, %d failed ===\n", nPassed, nFailed);
 
