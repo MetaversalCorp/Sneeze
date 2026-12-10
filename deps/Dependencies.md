@@ -76,6 +76,12 @@ Status values: `OK`, `SKIP` (dep not enabled/cloned), `MISMATCH` (tag/SHA
 wrong), `BEHIND` (branch behind upstream, FRESHNESS only), `UNKNOWN`, and
 `STALE`.
 
+An uncloned dep still reports `SKIP`. The offline build gate does not halt on
+that, so a deps configure can clone through ExternalProject. The standalone
+`-Verify` report treats "not cloned yet" as out of date and exits non-zero.
+CI then runs `-Sync`, and the missing build stamp makes that dep build, which
+is the first clone.
+
 ### `STALE` — the built library is out of date
 
 A dep whose own checkout is `OK` is **`STALE`** when its *built library* is out
