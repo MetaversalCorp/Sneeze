@@ -258,6 +258,24 @@ namespace SNEEZE
       };
 
       std::vector<MORPH_BAKE>                               aMorphBake;
+
+      // A glTF 2.1 external asset instantiated under one node. sUrl is resolved
+      // by the compositor. mInstance places the child's already-converted
+      // meshes (it undoes one Y-up conversion, so the child's own conversion
+      // is the only one). aCenter/dRadius are the node's bounding sphere in
+      // this model's space, after the Y-up conversion. Packaged (bufferView)
+      // assets are built into aPackaged and their draws are already in aMesh.
+      struct GLTF_EXTERNAL_DRAW
+      {
+         std::string sUrl;
+         MAT4        mInstance = {};
+         bool        bVolume   = false;
+         double      aCenter[3] = { 0.0, 0.0, 0.0 };
+         double      dRadius   = 0.0;
+      };
+
+      std::vector<GLTF_EXTERNAL_DRAW>                       aExternal;
+      std::vector<std::unique_ptr<GLTF_RENDER_MODEL>>       aPackaged;
       std::vector<MESH_DATA>                                aMesh;                                  // renderer-ready draw list
       RMAP::MAP::MAP_OBJECT::VEC3                           vCenter         = { 0.0, 0.0, 0.0 };    // model-space AABB center (post-placement)
       double                                                dRadius         = 0.0;                  // bounding-sphere radius about vCenter
@@ -269,7 +287,9 @@ namespace SNEEZE
    // meshes, resolves materials, computes bounds, and fills out with a
    // renderer-ready draw list. Takes ownership of model. Returns true when at
    // least one drawable primitive was produced.
-   bool Gltf_Render_Model_Build (DEP::GLTF_MODEL model, const MAT4& matPlacement, GLTF_RENDER_MODEL& out);
+   // pExternal holds the uri files the model's packaged children alias; it is
+   // read during the call only.
+   bool Gltf_Render_Model_Build (DEP::GLTF_MODEL model, const MAT4& matPlacement, GLTF_RENDER_MODEL& out, const DEP::GLTF_EXTERNAL_MAP* pExternal = nullptr);
 
    // Samples clip nClip at time dTime (seconds, not wrapped here), reapplies
    // VRMC_node_constraint, and writes one packed palette per skin into aPalette.
@@ -509,6 +529,9 @@ namespace SNEEZE
 
       std::unordered_map<uint64_t, RESOURCE_HOLD>                                    m_mapHold;
       std::unordered_map<const NODE*, std::unordered_map<std::string, TILE_HOLD>>   m_mapHold_Tile;
+      // One hold per scene node per external-asset URL. Released the frame it
+      // was not asked for, same as m_mapHold. Nodes are compared, never dereferenced.
+      std::unordered_map<const NODE*, std::unordered_map<std::string, RESOURCE_HOLD>> m_mapHold_External;
       uint32_t                                                                       m_nTileDraw_Next = 1;
    };
 }

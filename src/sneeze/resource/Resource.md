@@ -82,7 +82,10 @@ ask starts a new load.
 
 ## External files
 
-A glTF may name its buffers (`.bin`) and images by URI. When the build of a
+A glTF may name its buffers (`.bin`) and images by URI. A glTF 2.1 external
+asset (another glTF) is not one of these: the model loads without it, and the
+compositor asks for the uri itself. A packaged child whose alias names a uri
+file does add that uri here, as a buffer. When the build of a
 glTF finds such names (`DEP::GLTF::External_List`), it builds nothing yet. The
 load keeps the file's bytes, enters `kSTATE_DEPS`, and holds one
 `kRESOURCE_READ_BYTES` load per named file, each opened through the same

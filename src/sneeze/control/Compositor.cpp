@@ -38,6 +38,7 @@
 
 #include "Control.h"
 #include "Types.h"
+#include "scene/UrlResolve.h"
 #include "Container.h"
 #include "Context.h"
 #include "Scene.h"
@@ -2556,6 +2557,113 @@ static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset
    }
 }
 
+// glTF 2.1 external assets of a model already in hand. A node with a bounding
+// sphere is fetched only once that sphere is large enough on screen; without
+// one it is fetched with the model. Packaged assets are already in the model's
+// draws. Nesting stops at 8, and a URL already in the chain is skipped. A
+// child's draw indices come from its slot's path in the model tree (nBase is
+// the parent slot's), not from emit order, so one child arriving late never
+// renumbers another's renderer instances. The top bit keeps them clear of a
+// model's own indices.
+// Most external assets one model node asks for in a frame, over all depths.
+#define EXTERNAL_FETCH_MAX 1024
+
+static uint32_t External_Slot (uint32_t nBase, size_t nSlot)
+{
+   uint32_t nHash = (nBase ^ static_cast<uint32_t> (nSlot + 1)) * 16777619u;
+
+   nHash = (nHash ^ (nHash >> 15)) * 2246822519u;
+   nHash = nHash ^ (nHash >> 13);
+
+   return nHash | 0x80000000u;
+}
+
+static void External_Emit (NODE* pNode, const GLTF_RENDER_MODEL* pModel, const MAT4& mParent, const std::string& sBase, std::vector<std::string>& aChain, int nDepth, uint32_t nBase, int& nBudget, VIEWPORT::COMPOSITOR_STATE& rState, RESOURCE_MANAGER* pResource_Manager, const RMAP::MAP::MAP_OBJECT::VEC3& vEye, double dPixelPerRad, std::vector<MESH_BUILD>& aMesh, double& dMaxReach)
+{
+   if (pModel != nullptr  &&  pNode != nullptr  &&  nDepth < 8)
+   {
+      FABRIC*    pFabric    = pNode->Fabric ();
+      CONTAINER* pContainer = pFabric ? pFabric->Container () : nullptr;
+      CACHE*     pCache     = pContainer ? pContainer->Cache () : nullptr;
+
+      for (size_t nSlot = 0; nSlot < pModel->aExternal.size (); nSlot++)
+      {
+         const GLTF_RENDER_MODEL::GLTF_EXTERNAL_DRAW& draw = pModel->aExternal[nSlot];
+
+         if (!draw.sUrl.empty ())
+         {
+            const std::string sUrl  = UrlResolve::Resolve (sBase, draw.sUrl);
+            bool              bCycle = false;
+
+            for (const std::string& sSeen : aChain)
+            {
+               if (sSeen == sUrl)
+                  bCycle = true;
+            }
+
+            if (!bCycle  &&  !sUrl.empty ())
+            {
+               const bool bHeld = rState.m_mapHold_External.count (pNode) != 0  &&  rState.m_mapHold_External.find (pNode)->second.count (sUrl) != 0;
+               bool       bAsk  = !draw.bVolume  ||  draw.dRadius <= 0.0;
+
+               if (!bAsk)
+               {
+                  RMAP::MAP::MAP_OBJECT::VEC3 vCenter = { draw.aCenter[0], draw.aCenter[1], draw.aCenter[2] };
+                  const double dMinPx = MODEL_MIN_PX * (bHeld ? PIXEL_GATE_HYSTERESIS : 1.0);
+
+                  vCenter = Mat4_Point (mParent, vCenter);
+                  bAsk = Sphere_Pixels (draw.dRadius * Mat4_Scale (mParent), Vec3_Distance (vCenter, vEye), dPixelPerRad) >= dMinPx;
+               }
+
+               if (bAsk  &&  nBudget > 0)
+               {
+                  nBudget--;
+
+                  RESOURCE_HOLD&  Hold      = rState.m_mapHold_External[pNode][sUrl];
+                  const RESOURCE* pResource = pResource_Manager->Want (Hold, pCache, sUrl, kRESOURCE_READ_CONTENT);
+
+                  Hold.nFrame = rState.m_nFrame;
+
+                  if (pResource  &&  pResource->eKind == kRESOURCE_KIND_MODEL  &&  pResource->pModel != nullptr)
+                  {
+                     const GLTF_RENDER_MODEL* pChild = pResource->pModel;
+                     MAT4                     mPlace = Mat4_Multiply (mParent, draw.mInstance);
+                     const uint32_t           nSlotBase = External_Slot (nBase, nSlot);
+                     uint32_t                 nDraw     = nSlotBase;
+
+                     for (const MESH_DATA& src : pChild->aMesh)
+                     {
+                        MAT4 mLocal;
+
+                        for (int n = 0; n < 16; n++)
+                           mLocal.d[n] = src.mWorld.f[n];
+
+                        MESH_BUILD mb;
+
+                        mb.mWorld         = Mat4_Multiply (mPlace, mLocal);
+                        mb.pSrc           = &src;
+                        mb.pInstanceOwner = pNode;
+                        mb.nDrawIx        = nDraw++;
+                        aMesh.push_back (mb);
+                     }
+
+                     RMAP::MAP::MAP_OBJECT::VEC3 vCenter = Mat4_Point (mPlace, pChild->vCenter);
+                     const double dReach = vCenter.Length () + pChild->dRadius * Mat4_Scale (mPlace);
+
+                     if (dReach > dMaxReach)
+                        dMaxReach = dReach;
+
+                     aChain.push_back (sUrl);
+                     External_Emit (pNode, pChild, mPlace, sUrl, aChain, nDepth + 1, nSlotBase, nBudget, rState, pResource_Manager, vEye, dPixelPerRad, aMesh, dMaxReach);
+                     aChain.pop_back ();
+                  }
+               }
+            }
+         }
+      }
+   }
+}
+
 // Draws a gathered model node once it is big enough: its own model, or its
 // resource from the resource manager once that has been built as a model,
 // with any VRMA animation retargeted onto it. A node too small to draw is not
@@ -2631,6 +2739,15 @@ static void Model_Emit (const MODEL_BUILD& Model_Build, VIEWPORT::COMPOSITOR_STA
       RMAP::MAP::MAP_OBJECT::VEC3 vCenter    = Mat4_Point (Model_Build.mWorld, pModel->vCenter);
       double                      dMeshReach = vCenter.Length () + pModel->dRadius * Mat4_Scale (Model_Build.mWorld);
       if (dMeshReach > dMaxReach) dMaxReach = dMeshReach;
+
+      if (!pModel->aExternal.empty ())
+      {
+         std::vector<std::string> aChain;
+         int                      nBudget = EXTERNAL_FETCH_MAX;
+
+         aChain.push_back (pNode->Resource_Url ());
+         External_Emit (pNode, pModel, Model_Build.mWorld, pNode->Resource_Url (), aChain, 0, 0, nBudget, rState, pResource_Manager, vEye, dPixelPerRad, aMesh, dMaxReach);
+      }
    }
 }
 
@@ -5106,6 +5223,25 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
 
          if (itNode->second.empty ())
             itNode = rState.m_mapHold_Tile.erase (itNode);
+         else
+            ++itNode;
+      }
+
+      for (auto itNode = rState.m_mapHold_External.begin (); itNode != rState.m_mapHold_External.end ();)
+      {
+         for (auto it = itNode->second.begin (); it != itNode->second.end ();)
+         {
+            if (it->second.nFrame != rState.m_nFrame)
+            {
+               pResource_Manager->Release (it->second);
+               it = itNode->second.erase (it);
+            }
+            else
+               ++it;
+         }
+
+         if (itNode->second.empty ())
+            itNode = rState.m_mapHold_External.erase (itNode);
          else
             ++itNode;
       }

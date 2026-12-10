@@ -16,6 +16,7 @@
 #include <Image.h>
 #include <cmath>
 #include <limits>
+#include <unordered_map>
 #include <utility>
 
 using namespace SNEEZE;
@@ -1361,9 +1362,97 @@ namespace
       }
    }
 
-   void Node_Walk (GLTF_RENDER_MODEL& out, int nNode, const MAT4& matParent, const MAT4& matInstance)
+   void Mesh_World_Set (MESH_DATA& mesh, const MAT4& mWorld)
    {
-      if (nNode >= 0  &&  nNode < static_cast<int> (out.model.aNode.size ())  &&  out.model.aNode[nNode].bVisible)
+      MAT4 mLocal;
+
+      for (int n = 0; n < 16; n++)
+         mLocal.d[n] = mesh.mWorld.f[n];
+
+      const MAT4 m = Mat4_Multiply (mWorld, mLocal);
+
+      for (int n = 0; n < 16; n++)
+         mesh.mWorld.f[n] = static_cast<float> (m.d[n]);
+   }
+
+   double Mat4_MaxColumn (const MAT4& m)
+   {
+      double dMax = 0.0;
+
+      for (int nCol = 0; nCol < 3; nCol++)
+      {
+         const double d = std::sqrt (m.d[nCol * 4] * m.d[nCol * 4] + m.d[nCol * 4 + 1] * m.d[nCol * 4 + 1] + m.d[nCol * 4 + 2] * m.d[nCol * 4 + 2]);
+
+         if (d > dMax)
+            dMax = d;
+      }
+
+      return dMax;
+   }
+
+   void External_Copy (GLTF_RENDER_MODEL& out, const GLTF_RENDER_MODEL& child, const MAT4& mInstance)
+   {
+      for (MESH_DATA mesh : child.aMesh)
+      {
+         Mesh_World_Set (mesh, mInstance);
+         out.aMesh.push_back (mesh);
+      }
+
+      for (const GLTF_RENDER_MODEL::GLTF_EXTERNAL_DRAW& draw : child.aExternal)
+      {
+         GLTF_RENDER_MODEL::GLTF_EXTERNAL_DRAW next = draw;
+         double                                dScale = Mat4_MaxColumn (mInstance);
+
+         next.mInstance = Mat4_Multiply (mInstance, draw.mInstance);
+         next.aCenter[0] = mInstance.d[0] * draw.aCenter[0] + mInstance.d[4] * draw.aCenter[1] + mInstance.d[8]  * draw.aCenter[2] + mInstance.d[12];
+         next.aCenter[1] = mInstance.d[1] * draw.aCenter[0] + mInstance.d[5] * draw.aCenter[1] + mInstance.d[9]  * draw.aCenter[2] + mInstance.d[13];
+         next.aCenter[2] = mInstance.d[2] * draw.aCenter[0] + mInstance.d[6] * draw.aCenter[1] + mInstance.d[10] * draw.aCenter[2] + mInstance.d[14];
+         next.dRadius   *= dScale;
+         out.aExternal.push_back (next);
+      }
+   }
+
+   // Inverse of the glTF Y-up conversion Rx(+90) alone, without the placement.
+   MAT4 Convert_Inverse ()
+   {
+      MAT4 m = {};
+
+      m.d[0]  = 1.0;
+      m.d[6]  = -1.0;
+      m.d[9]  = 1.0;
+      m.d[15] = 1.0;
+
+      return m;
+   }
+
+   // The child's own Load needs its buffers and images under the names its JSON
+   // uses; the parent's aliases map each name to a uri file it already fetched.
+   void Package_External (const DEP::GLTF_FILE& File, const DEP::GLTF_MODEL& model, const std::vector<uint8_t>& aBytes, const DEP::GLTF_EXTERNAL_MAP* pExternal, DEP::GLTF_EXTERNAL_MAP& mapChild)
+   {
+      std::vector<DEP::GLTF_EXTERNAL> aNeed;
+      std::string                     sError;
+
+      if (pExternal  &&  DEP::GLTF::External_List (aBytes.data (), aBytes.size (), aNeed, sError))
+      {
+         for (const DEP::GLTF_EXTERNAL& Need : aNeed)
+         {
+            for (const DEP::GLTF_FILE::ALIAS& Alias : File.aAlias)
+            {
+               if (Alias.sAlias == Need.sUri  &&  Alias.nFile >= 0  &&  Alias.nFile < static_cast<int> (model.aFile.size ()))
+               {
+                  DEP::GLTF_EXTERNAL_MAP::const_iterator it = pExternal->find (model.aFile[static_cast<size_t> (Alias.nFile)].sUri);
+
+                  if (it != pExternal->end ())
+                     mapChild[Need.sUri] = it->second;
+               }
+            }
+         }
+      }
+   }
+
+   void Node_Walk (GLTF_RENDER_MODEL& out, int nNode, const MAT4& matParent, const MAT4& matInstance, std::unordered_map<int, int>& mapPack, bool& bFail, const DEP::GLTF_EXTERNAL_MAP* pExternal)
+   {
+      if (!bFail  &&  nNode >= 0  &&  nNode < static_cast<int> (out.model.aNode.size ())  &&  out.model.aNode[nNode].bVisible)
       {
          const DEP::GLTF_NODE& node = out.model.aNode[nNode];
          MAT4 matWorld = Mat4_Multiply (matParent, node.transform);
@@ -1376,9 +1465,75 @@ namespace
             Mesh_Emit (out, node.nMesh, matWorld, matInstance, node.nSkin, nNode);
          }
 
-         // A hidden node hides its whole subtree (KHR_node_visibility).
+         if (node.nExternalAsset >= 0  &&  node.nExternalAsset < static_cast<int> (out.model.aExternalAsset.size ()))
+         {
+            const int nFile = out.model.aExternalAsset[static_cast<size_t> (node.nExternalAsset)].nFile;
+
+            if (nFile >= 0  &&  nFile < static_cast<int> (out.model.aFile.size ()))
+            {
+               const DEP::GLTF_FILE& File = out.model.aFile[static_cast<size_t> (nFile)];
+               const MAT4            matPlace = Mat4_Multiply (matWorld, Convert_Inverse ());
+
+               if (File.nBufferView >= 0)
+               {
+                  int nPack = -1;
+                  std::unordered_map<int, int>::iterator it = mapPack.find (nFile);
+
+                  if (it != mapPack.end ())
+                     nPack = it->second;
+                  else if (static_cast<size_t> (nFile) < out.model.aFileBytes.size ()  &&  !out.model.aFileBytes[static_cast<size_t> (nFile)].empty ())
+                  {
+                     DEP::GLTF_MODEL child;
+                     std::string     sError;
+                     const std::vector<uint8_t>& aBytes = out.model.aFileBytes[static_cast<size_t> (nFile)];
+                     DEP::GLTF_EXTERNAL_MAP      mapChild;
+
+                     Package_External (File, out.model, aBytes, pExternal, mapChild);
+
+                     if (DEP::GLTF::Load (aBytes.data (), aBytes.size (), child, sError, mapChild.empty () ? nullptr : &mapChild))
+                     {
+                        std::unique_ptr<GLTF_RENDER_MODEL> pChild (new GLTF_RENDER_MODEL ());
+                        MAT4 matIdentity = {};
+                        matIdentity.d[0] = matIdentity.d[5] = matIdentity.d[10] = matIdentity.d[15] = 1.0;
+
+                        if (Gltf_Render_Model_Build (std::move (child), matIdentity, *pChild, &mapChild))
+                        {
+                           nPack = static_cast<int> (out.aPackaged.size ());
+                           out.aPackaged.push_back (std::move (pChild));
+                           mapPack[nFile] = nPack;
+                        }
+                        else
+                           bFail = true;
+                     }
+                     else
+                        bFail = true;
+                  }
+                  else
+                     bFail = true;
+
+                  if (!bFail  &&  nPack >= 0)
+                     External_Copy (out, *out.aPackaged[static_cast<size_t> (nPack)], matPlace);
+               }
+               else if (!File.sUri.empty ())
+               {
+                  GLTF_RENDER_MODEL::GLTF_EXTERNAL_DRAW draw;
+                  const double dScale = Mat4_MaxColumn (matWorld);
+
+                  draw.sUrl      = File.sUri;
+                  draw.mInstance = matPlace;
+                  draw.bVolume   = node.bVolume;
+                  draw.aCenter[0] = matWorld.d[0] * node.aVolumeCenter[0] + matWorld.d[4] * node.aVolumeCenter[1] + matWorld.d[8]  * node.aVolumeCenter[2] + matWorld.d[12];
+                  draw.aCenter[1] = matWorld.d[1] * node.aVolumeCenter[0] + matWorld.d[5] * node.aVolumeCenter[1] + matWorld.d[9]  * node.aVolumeCenter[2] + matWorld.d[13];
+                  draw.aCenter[2] = matWorld.d[2] * node.aVolumeCenter[0] + matWorld.d[6] * node.aVolumeCenter[1] + matWorld.d[10] * node.aVolumeCenter[2] + matWorld.d[14];
+                  draw.dRadius    = node.dVolumeRadius * dScale;
+                  out.aExternal.push_back (draw);
+               }
+            }
+         }
+
+         // A hidden node hides its whole subtree (KHR_node_visibility / node.visible).
          for (int nChild : node.aChild)
-            Node_Walk (out, nChild, matWorld, matInstance);
+            Node_Walk (out, nChild, matWorld, matInstance, mapPack, bFail, pExternal);
       }
    }
 
@@ -1913,7 +2068,7 @@ namespace
    }
 }
 
-bool SNEEZE::Gltf_Render_Model_Build (DEP::GLTF_MODEL model, const MAT4& matPlacement, GLTF_RENDER_MODEL& out)
+bool SNEEZE::Gltf_Render_Model_Build (DEP::GLTF_MODEL model, const MAT4& matPlacement, GLTF_RENDER_MODEL& out, const DEP::GLTF_EXTERNAL_MAP* pExternal)
 {
    out = GLTF_RENDER_MODEL ();
    out.model = std::move (model);
@@ -1987,13 +2142,19 @@ bool SNEEZE::Gltf_Render_Model_Build (DEP::GLTF_MODEL model, const MAT4& matPlac
       Palette_Pack (aPalette, out.aBonePalette[nSkin]);
    }
 
+   bool bFail = false;
+   std::unordered_map<int, int> mapPack;
+
    for (int nRoot : out.model.aRoot)
-      Node_Walk (out, nRoot, matRoot, matRoot);
+      Node_Walk (out, nRoot, matRoot, matRoot, mapPack, bFail, pExternal);
+
+   // The packaged bytes were only needed to build the children.
+   std::vector<std::vector<uint8_t>> ().swap (out.model.aFileBytes);
 
    Mesh_MergeSkinnedDraws (out);
    Bounds_Compute (out);
 
-   return !out.aMesh.empty ();
+   return !bFail  &&  (!out.aMesh.empty ()  ||  !out.aExternal.empty ());
 }
 
 bool SNEEZE::Gltf_Render_Model_Pose (const GLTF_RENDER_MODEL& render, uint32_t nClip, double dTime, std::vector<std::vector<float>>& aPalette)

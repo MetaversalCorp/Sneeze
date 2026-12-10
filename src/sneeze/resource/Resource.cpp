@@ -125,7 +125,7 @@ static RESOURCE* Build_Gltf (SNEEZE::ENGINE* pEngine, const uint8_t* pData, size
                nFile += Entry.second ? Entry.second->size () : 0;
          }
 
-         if (Gltf_Render_Model_Build (std::move (model), mPlacement, *pModel))
+         if (Gltf_Render_Model_Build (std::move (model), mPlacement, *pModel, pExternal))
          {
             uint32_t nVertex = 0;
 
@@ -160,6 +160,9 @@ static size_t Model_Bytes (const GLTF_RENDER_MODEL* pModel, size_t nFile)
 
    for (const std::vector<uint8_t>& aPixel : pModel->aTexturePixel)
       nBytes += aPixel.size ();
+
+   for (const std::unique_ptr<GLTF_RENDER_MODEL>& pPackaged : pModel->aPackaged)
+      nBytes += Model_Bytes (pPackaged.get (), 0);
 
    return nBytes;
 }

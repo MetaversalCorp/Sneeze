@@ -1151,6 +1151,11 @@ namespace
                   const uint8_t* pBytes = reinterpret_cast<const uint8_t*> (vector.bytes.data ());
                   textureOut.aEncoded.assign (pBytes, pBytes + vector.bytes.size ());
                },
+               [&] (const fastgltf::sources::ByteView& view)
+               {
+                  const uint8_t* pBytes = reinterpret_cast<const uint8_t*> (view.bytes.data ());
+                  textureOut.aEncoded.assign (pBytes, pBytes + view.bytes.size ());
+               },
             }, image.data);
          }
          model.aTexture.push_back (std::move (textureOut));
@@ -1555,7 +1560,8 @@ namespace
          const uint32_t nJsonType = U32LE_Read (pData + 16);
          if (nVersion == 2
           &&  nJsonType == 0x4E4F534A
-          &&  20 + nJsonLen <= nLen)
+          &&  nLen >= 20
+          &&  static_cast<size_t> (nJsonLen) <= nLen - 20)
          {
             sJson.assign (reinterpret_cast<const char*> (pData + 20), nJsonLen);
             bOk = true;
@@ -1711,7 +1717,8 @@ namespace
    {
       std::string sJson;
 
-      if (Json_FromBytes (pData, nLen, sJson)  &&  sJson.find ("KHR_node_visibility") != std::string::npos)
+      if (Json_FromBytes (pData, nLen, sJson)
+       &&  (sJson.find ("KHR_node_visibility") != std::string::npos  ||  sJson.find ("\"visible\"") != std::string::npos))
       {
          nlohmann::json j = nlohmann::json::parse (sJson, nullptr, false);
 
@@ -1731,6 +1738,10 @@ namespace
                   if (jVisibility.is_object ()  &&  jVisibility.contains ("visible")  &&  jVisibility["visible"].is_boolean ())
                      model.aNode[nI].bVisible = jVisibility["visible"].get<bool> ();
                }
+
+               // Core glTF 2.1 visible wins over the extension when both are set.
+               if (jNode.is_object ()  &&  jNode.contains ("visible")  &&  jNode["visible"].is_boolean ())
+                  model.aNode[nI].bVisible = jNode["visible"].get<bool> ();
             }
          }
       }
@@ -2069,15 +2080,15 @@ static void External_Fill (fastgltf::Asset& asset, const GLTF_EXTERNAL_MAP& mapE
             const size_t                nOffset = pUri->fileByteOffset;
             const size_t                nLength = buffer.byteLength;
 
-            if (nOffset <= aBytes.size ()  &&  nLength <= aBytes.size () - nOffset)
-            {
-               fastgltf::sources::Vector Source;
-               const std::byte*          pBytes = reinterpret_cast<const std::byte*> (aBytes.data ()) + nOffset;
+               if (nLength <= aBytes.size ()  &&  nOffset <= aBytes.size () - nLength)
+               {
+                  fastgltf::sources::ByteView Source;
+                  const std::byte*            pBytes = reinterpret_cast<const std::byte*> (aBytes.data ()) + nOffset;
 
-               Source.bytes.assign (pBytes, pBytes + nLength);
-               Source.mimeType = pUri->mimeType;
-               buffer.data     = std::move (Source);
-            }
+                  Source.bytes    = fastgltf::span<const std::byte> (pBytes, nLength);
+                  Source.mimeType = pUri->mimeType;
+                  buffer.data     = Source;
+               }
          }
       }
    }
@@ -2094,15 +2105,805 @@ static void External_Fill (fastgltf::Asset& asset, const GLTF_EXTERNAL_MAP& mapE
          {
             const std::vector<uint8_t>& aBytes  = *it->second;
             const size_t                nOffset = std::min (static_cast<size_t> (pUri->fileByteOffset), aBytes.size ());
-            fastgltf::sources::Vector   Source;
+            fastgltf::sources::ByteView Source;
             const std::byte*            pBytes  = reinterpret_cast<const std::byte*> (aBytes.data ()) + nOffset;
 
-            Source.bytes.assign (pBytes, pBytes + (aBytes.size () - nOffset));
+            Source.bytes = fastgltf::span<const std::byte> (pBytes, aBytes.size () - nOffset);
             Source.mimeType = pUri->mimeType;
             image.data      = std::move (Source);
          }
       }
    }
+}
+
+namespace
+{
+
+   // -----------------------------------------------------------------------
+   // glTF 2.1 container, files and bounding volumes
+   // -----------------------------------------------------------------------
+
+   static const uint32_t kGLB_JSON = 0x4E4F534Au;
+   static const uint32_t kGLB_BIN  = 0x004E4942u;
+
+   uint64_t U64LE_Read (const uint8_t* p)
+   {
+      uint64_t n = 0;
+
+      for (int nI = 0; nI < 8; nI++)
+         n |= static_cast<uint64_t> (p[nI]) << (8 * nI);
+
+      return n;
+   }
+
+   struct GLB_CHUNK
+   {
+      uint32_t nType     = 0;
+      uint32_t nEncoding = 0;
+      size_t   nOffset   = 0;
+      size_t   nLength   = 0;
+   };
+
+   // A version 2 or 3 GLB's chunks. Not a GLB, or a GLB version this loader
+   // does not translate, leaves bGlb / the chunks alone and succeeds so
+   // fastgltf can reject it. A broken version 3 file fails here; a broken
+   // version 2 file yields no chunks and is left to fastgltf.
+   bool Glb_Open (const uint8_t* pData, size_t nLen, bool& bGlb, uint32_t& nVersion, std::vector<GLB_CHUNK>& aChunk, std::string& sError)
+   {
+      bool bOk = true;
+
+      bGlb     = false;
+      nVersion = 0;
+      aChunk.clear ();
+
+      if (pData  &&  nLen >= 12
+       &&  pData[0] == 'g'  &&  pData[1] == 'l'  &&  pData[2] == 'T'  &&  pData[3] == 'F')
+      {
+         bGlb     = true;
+         nVersion = U32LE_Read (pData + 4);
+
+         if (nVersion == 2)
+         {
+            const size_t nTotal = U32LE_Read (pData + 8);
+
+            if (nTotal < 12  ||  nTotal > nLen)
+            {
+               sError = "GLB length is larger than the bytes held";
+               bOk    = false;
+            }
+            else
+            {
+               size_t nAt    = 12;
+               bool   bFirst = true;
+
+               while (bOk  &&  nAt < nTotal)
+               {
+                  if (nAt + 8 > nTotal)
+                  {
+                     sError = "GLB chunk header extends past the file";
+                     bOk    = false;
+                  }
+                  else
+                  {
+                     const size_t nChunk = U32LE_Read (pData + nAt);
+                     const uint32_t nType = U32LE_Read (pData + nAt + 4);
+
+                     if ((nChunk % 4) != 0  ||  nAt + 8 + nChunk > nTotal)
+                     {
+                        sError = "GLB chunk extends past the file";
+                        bOk    = false;
+                     }
+                     else if (bFirst  &&  nType != kGLB_JSON)
+                     {
+                        sError = "GLB JSON chunk is not first";
+                        bOk    = false;
+                     }
+                     else
+                     {
+                        GLB_CHUNK Chunk;
+
+                        Chunk.nType   = nType;
+                        Chunk.nOffset = nAt + 8;
+                        Chunk.nLength = nChunk;
+                        aChunk.push_back (Chunk);
+                        nAt   += 8 + nChunk;
+                        bFirst = false;
+                     }
+                  }
+               }
+            }
+         }
+         else if (nVersion == 3)
+         {
+            if (nLen < 16)
+            {
+               sError = "GLB length is larger than the bytes held";
+               bOk    = false;
+            }
+            else
+            {
+               const uint64_t nTotal = U64LE_Read (pData + 8);
+
+               if ((nTotal >> 63) != 0  ||  nTotal < 16  ||  nTotal > nLen)
+               {
+                  sError = ((nTotal >> 63) != 0) ? "GLB length is out of range" : "GLB length is larger than the bytes held";
+                  bOk    = false;
+               }
+               else
+               {
+                  size_t nAt = 16;
+
+                  while (bOk  &&  nAt < static_cast<size_t> (nTotal))
+                  {
+                     if ((nAt % 8) != 0  ||  nAt + 16 > static_cast<size_t> (nTotal))
+                     {
+                        sError = "GLB chunk header extends past the file";
+                        bOk    = false;
+                     }
+                     else
+                     {
+                        const uint32_t nType     = U32LE_Read (pData + nAt);
+                        const uint32_t nEncoding = U32LE_Read (pData + nAt + 4);
+                        const uint64_t nChunk    = U64LE_Read (pData + nAt + 8);
+
+                        if ((nChunk >> 63) != 0  ||  nAt + 16 + static_cast<size_t> (nChunk) > static_cast<size_t> (nTotal))
+                        {
+                           sError = "GLB chunk extends past the file";
+                           bOk    = false;
+                        }
+                        else if (nEncoding != 0)
+                        {
+                           sError = "GLB chunk encoding is not plain";
+                           bOk    = false;
+                        }
+                        else
+                        {
+                           GLB_CHUNK Chunk;
+                           size_t    nEnd = nAt + 16 + static_cast<size_t> (nChunk);
+
+                           Chunk.nType     = nType;
+                           Chunk.nEncoding = nEncoding;
+                           Chunk.nOffset   = nAt + 16;
+                           Chunk.nLength   = static_cast<size_t> (nChunk);
+                           aChunk.push_back (Chunk);
+
+                           if ((nEnd % 8) != 0  &&  nEnd < static_cast<size_t> (nTotal))
+                              nEnd += 8 - (nEnd % 8);
+
+                           if (nEnd > static_cast<size_t> (nTotal))
+                           {
+                              sError = "GLB chunk extends past the file";
+                              bOk    = false;
+                           }
+                           else
+                              nAt = nEnd;
+                        }
+                     }
+                  }
+               }
+            }
+         }
+      }
+
+      // A version 2 file that bends the chunk rules still goes to fastgltf as
+      // it always did; only version 3 is held to them here.
+      if (!bOk  &&  nVersion == 2)
+      {
+         bOk = true;
+         aChunk.clear ();
+         sError.clear ();
+      }
+
+      return bOk;
+   }
+
+   bool Glb_Write_V2 (const uint8_t* pJson, size_t nJson, const uint8_t* pBin, size_t nBin, bool bBin, std::vector<uint8_t>& aOut, std::string& sError)
+   {
+      bool   bOk      = false;
+      size_t nJsonPad = nJson;
+      size_t nBinPad  = bBin ? nBin : 0;
+
+      while ((nJsonPad % 4) != 0)
+         nJsonPad++;
+
+      while (bBin  &&  (nBinPad % 4) != 0)
+         nBinPad++;
+
+      const size_t nTotal = 12 + 8 + nJsonPad + (bBin ? (8 + nBinPad) : 0);
+
+      if (nJsonPad > 0xFFFFFFFFu  ||  nBinPad > 0xFFFFFFFFu  ||  nTotal > 0xFFFFFFFFu)
+         sError = "GLB larger than 4 GB is not supported";
+      else
+      {
+         aOut.assign (nTotal, 0);
+         aOut[0] = 'g';
+         aOut[1] = 'l';
+         aOut[2] = 'T';
+         aOut[3] = 'F';
+         U32LE_Write (aOut.data () + 4, 2);
+         U32LE_Write (aOut.data () + 8, static_cast<uint32_t> (nTotal));
+         U32LE_Write (aOut.data () + 12, static_cast<uint32_t> (nJsonPad));
+         U32LE_Write (aOut.data () + 16, kGLB_JSON);
+         std::memcpy (aOut.data () + 20, pJson, nJson);
+         for (size_t nPad = nJson; nPad < nJsonPad; nPad++)
+            aOut[20 + nPad] = ' ';
+
+         if (bBin)
+         {
+            const size_t nBinAt = 20 + nJsonPad;
+
+            U32LE_Write (aOut.data () + nBinAt, static_cast<uint32_t> (nBinPad));
+            U32LE_Write (aOut.data () + nBinAt + 4, kGLB_BIN);
+            if (pBin  &&  nBin > 0)
+               std::memcpy (aOut.data () + nBinAt + 8, pBin, nBin);
+         }
+
+         bOk = true;
+      }
+
+      return bOk;
+   }
+
+   bool Version_Read (const std::string& s, int& nMajor, int& nMinor)
+   {
+      bool   bOk  = false;
+      size_t nDot = s.find ('.');
+
+      nMajor = 0;
+      nMinor = 0;
+
+      auto Part = [] (const std::string& sPart, int& n) -> bool
+      {
+         bool bPart = !sPart.empty ()  &&  sPart.size () <= 9;
+
+         if (bPart  &&  sPart.size () > 1  &&  sPart[0] == '0')
+            bPart = false;
+
+         n = 0;
+         for (size_t nI = 0; bPart  &&  nI < sPart.size (); nI++)
+         {
+            if (sPart[nI] < '0'  ||  sPart[nI] > '9')
+               bPart = false;
+            else
+               n = n * 10 + (sPart[nI] - '0');
+         }
+
+         return bPart;
+      };
+
+      if (nDot != std::string::npos  &&  nDot > 0  &&  nDot + 1 < s.size ())
+         bOk = Part (s.substr (0, nDot), nMajor)  &&  Part (s.substr (nDot + 1), nMinor);
+
+      return bOk;
+   }
+
+   // minVersion above 2.1 fails. 2.1 is rewritten to 2.0 for fastgltf only.
+   // aOut is empty when the bytes can be passed through.
+   bool MinVersion_Apply (const uint8_t* pData, size_t nLen, bool bGlb, std::vector<uint8_t>& aOut, std::string& sError)
+   {
+      bool        bOk = true;
+      std::string sJson;
+
+      aOut.clear ();
+
+      if (Json_FromBytes (pData, nLen, sJson)  &&  sJson.find ("\"minVersion\"") != std::string::npos)
+      {
+         nlohmann::json j = nlohmann::json::parse (sJson, nullptr, false);
+
+         if (!j.is_discarded ()  &&  j.is_object ()  &&  j.contains ("asset")  &&  j["asset"].is_object ()
+          &&  j["asset"].contains ("minVersion")  &&  j["asset"]["minVersion"].is_string ())
+         {
+            const std::string sVersion = j["asset"]["minVersion"].get<std::string> ();
+            int               nMajor   = 0;
+            int               nMinor   = 0;
+
+            if (!Version_Read (sVersion, nMajor, nMinor))
+            {
+               sError = "glTF minVersion is not a version";
+               bOk    = false;
+            }
+            else if (nMajor > 2  ||  (nMajor == 2  &&  nMinor > 1))
+            {
+               sError = "glTF minVersion " + sVersion + " is not supported";
+               bOk    = false;
+            }
+            else if (nMajor == 2  &&  nMinor == 1)
+            {
+               j["asset"]["minVersion"] = "2.0";
+
+               const std::string sDump = j.dump ();
+
+               if (bGlb)
+               {
+                  const size_t nJson = U32LE_Read (pData + 12);
+
+                  if (nLen < 20  ||  nJson > nLen - 20)
+                  {
+                     sError = "GLB chunk extends past the file";
+                     bOk    = false;
+                  }
+                  else
+                     Glb_Pack (sDump, pData + 20 + nJson, nLen - (20 + nJson), aOut);
+               }
+               else
+                  aOut.assign (sDump.begin (), sDump.end ());
+            }
+         }
+      }
+
+      return bOk;
+   }
+
+   bool Glb_V3_To_V2 (const uint8_t* pData, const std::vector<GLB_CHUNK>& aChunk, std::vector<uint8_t>& aOut, std::string& sError)
+   {
+      bool           bOk   = false;
+      const GLB_CHUNK* pJson = nullptr;
+      const GLB_CHUNK* pBin  = nullptr;
+      int            nBin  = 0;
+      int            nOther = 0;
+
+      for (const GLB_CHUNK& Chunk : aChunk)
+      {
+         if (Chunk.nType == kGLB_JSON  &&  pJson == nullptr)
+            pJson = &Chunk;
+         else if (Chunk.nType == kGLB_BIN)
+         {
+            if (pBin == nullptr)
+               pBin = &Chunk;
+            nBin++;
+         }
+         else if (Chunk.nType != kGLB_JSON)
+            nOther++;
+      }
+
+      if (pJson == nullptr)
+         sError = "GLB has no JSON chunk";
+      else if (nBin > 1)
+         sError = "GLB version 3 with more than one binary chunk is not supported";
+      else if (nOther > 0)
+         sError = "GLB version 3 chunk type is not supported";
+      else if (pJson->nLength > 0xFFFFFFFFu  ||  (pBin  &&  pBin->nLength > 0xFFFFFFFFu))
+         sError = "GLB larger than 4 GB is not supported";
+      else
+         bOk = Glb_Write_V2 (pData + pJson->nOffset, pJson->nLength, pBin ? pData + pBin->nOffset : nullptr, pBin ? pBin->nLength : 0, pBin != nullptr, aOut, sError);
+
+      return bOk;
+   }
+
+   // Version 2 passes through. Version 3 is repacked to version 2 when every
+   // chunk fits in 32 bits. minVersion 2.1 is rewritten to 2.0 for fastgltf.
+   bool Container_Prepare (const uint8_t*& pData, size_t& nLen, std::vector<uint8_t>& aOwned, std::string& sError)
+   {
+      bool bOk = false;
+
+      if (pData == nullptr  ||  nLen == 0)
+         sError = "empty glTF data";
+      else
+      {
+         bool                    bGlb     = false;
+         uint32_t                nVersion = 0;
+         std::vector<GLB_CHUNK>  aChunk;
+         const uint8_t*          pUse     = pData;
+         size_t                  nUse     = nLen;
+         std::vector<uint8_t>    aRepack;
+         bool                    bUse     = true;
+
+         if (!Glb_Open (pData, nLen, bGlb, nVersion, aChunk, sError))
+            bUse = false;
+         else if (bGlb  &&  nVersion == 3)
+         {
+            bUse = Glb_V3_To_V2 (pData, aChunk, aRepack, sError);
+            if (bUse)
+            {
+               pUse = aRepack.data ();
+               nUse = aRepack.size ();
+            }
+         }
+
+         std::vector<uint8_t> aVersion;
+
+         if (bUse  &&  MinVersion_Apply (pUse, nUse, bGlb  &&  (nVersion == 2  ||  nVersion == 3), aVersion, sError))
+         {
+            if (!aVersion.empty ())
+               aOwned = std::move (aVersion);
+            else if (!aRepack.empty ())
+               aOwned = std::move (aRepack);
+
+            if (!aOwned.empty ())
+            {
+               pData = aOwned.data ();
+               nLen  = aOwned.size ();
+            }
+
+            bOk = true;
+         }
+      }
+
+      return bOk;
+   }
+
+   MAT4 Volume_TRS (const double* aT, const double* aR, const double* aS)
+   {
+      const double x = aR[0];
+      const double y = aR[1];
+      const double z = aR[2];
+      const double w = aR[3];
+      MAT4         m = {};
+
+      m.d[0]  = (1.0 - 2.0 * (y * y + z * z)) * aS[0];
+      m.d[1]  = (2.0 * (x * y + w * z)) * aS[0];
+      m.d[2]  = (2.0 * (x * z - w * y)) * aS[0];
+      m.d[4]  = (2.0 * (x * y - w * z)) * aS[1];
+      m.d[5]  = (1.0 - 2.0 * (x * x + z * z)) * aS[1];
+      m.d[6]  = (2.0 * (y * z + w * x)) * aS[1];
+      m.d[8]  = (2.0 * (x * z + w * y)) * aS[2];
+      m.d[9]  = (2.0 * (y * z - w * x)) * aS[2];
+      m.d[10] = (1.0 - 2.0 * (x * x + y * y)) * aS[2];
+      m.d[12] = aT[0];
+      m.d[13] = aT[1];
+      m.d[14] = aT[2];
+      m.d[15] = 1.0;
+
+      return m;
+   }
+
+   void Volume_Point (const MAT4& m, double x, double y, double z, double& oX, double& oY, double& oZ)
+   {
+      oX = m.d[0] * x + m.d[4] * y + m.d[8]  * z + m.d[12];
+      oY = m.d[1] * x + m.d[5] * y + m.d[9]  * z + m.d[13];
+      oZ = m.d[2] * x + m.d[6] * y + m.d[10] * z + m.d[14];
+   }
+
+   double Volume_MaxScale (const MAT4& m)
+   {
+      const double d0 = std::sqrt (m.d[0] * m.d[0] + m.d[1] * m.d[1] + m.d[2] * m.d[2]);
+      const double d1 = std::sqrt (m.d[4] * m.d[4] + m.d[5] * m.d[5] + m.d[6] * m.d[6]);
+      const double d2 = std::sqrt (m.d[8] * m.d[8] + m.d[9] * m.d[9] + m.d[10] * m.d[10]);
+
+      return std::max (d0, std::max (d1, d2));
+   }
+
+   void Sphere_Pair (double c0x, double c0y, double c0z, double r0, double c1x, double c1y, double c1z, double r1, double& oX, double& oY, double& oZ, double& oR)
+   {
+      const double dX = c1x - c0x;
+      const double dY = c1y - c0y;
+      const double dZ = c1z - c0z;
+      const double d  = std::sqrt (dX * dX + dY * dY + dZ * dZ);
+
+      if (d + r1 <= r0)
+      {
+         oX = c0x;
+         oY = c0y;
+         oZ = c0z;
+         oR = r0;
+      }
+      else if (d + r0 <= r1)
+      {
+         oX = c1x;
+         oY = c1y;
+         oZ = c1z;
+         oR = r1;
+      }
+      else if (d < 1.0e-12)
+      {
+         oX = c0x;
+         oY = c0y;
+         oZ = c0z;
+         oR = std::max (r0, r1);
+      }
+      else
+      {
+         oR = 0.5 * (d + r0 + r1);
+         const double t = (oR - r0) / d;
+         oX = c0x + t * dX;
+         oY = c0y + t * dY;
+         oZ = c0z + t * dZ;
+      }
+   }
+
+   void Volume_Read_Array (const nlohmann::json& j, const char* szKey, double* a, int n, double dDefault)
+   {
+      for (int nI = 0; nI < n; nI++)
+         a[nI] = dDefault;
+
+      if (j.contains (szKey)  &&  j[szKey].is_array ())
+      {
+         const nlohmann::json& aValue = j[szKey];
+
+         for (int nI = 0; nI < n  &&  nI < static_cast<int> (aValue.size ()); nI++)
+         {
+            if (aValue[nI].is_number ())
+               a[nI] = aValue[nI].get<double> ();
+         }
+      }
+   }
+
+   // Reduces a bounding volume to one sphere in the node's local space.
+   // Planes, meshes and unknown shapes leave the node without a volume.
+   void Node_Volume (const nlohmann::json& jShapes, const nlohmann::json& jVolume, GLTF_NODE& node)
+   {
+      if (jVolume.is_object ()  &&  jVolume.contains ("shape")  &&  jVolume["shape"].is_number ()
+       &&  jShapes.is_array ())
+      {
+         const int nShape = jVolume["shape"].get<int> ();
+
+         if (nShape >= 0  &&  nShape < static_cast<int> (jShapes.size ())  &&  jShapes[nShape].is_object ()
+          &&  jShapes[nShape].contains ("type")  &&  jShapes[nShape]["type"].is_string ())
+         {
+            const nlohmann::json& jShape = jShapes[nShape];
+            const std::string     sType  = jShape["type"].get<std::string> ();
+            double                aT[3]  = { 0.0, 0.0, 0.0 };
+            double                aR[4]  = { 0.0, 0.0, 0.0, 1.0 };
+            double                aS[3]  = { 1.0, 1.0, 1.0 };
+            bool                  bFit   = false;
+            double                c0x = 0, c0y = 0, c0z = 0, r0 = 0;
+            double                c1x = 0, c1y = 0, c1z = 0, r1 = 0;
+            bool                  bPair = false;
+
+            Volume_Read_Array (jVolume, "translation", aT, 3, 0.0);
+            Volume_Read_Array (jVolume, "rotation", aR, 4, 0.0);
+            aR[3] = jVolume.contains ("rotation") ? aR[3] : 1.0;
+            Volume_Read_Array (jVolume, "scale", aS, 3, 1.0);
+
+            if (sType == "sphere")
+            {
+               const nlohmann::json& jBody = jShape.contains ("sphere")  &&  jShape["sphere"].is_object () ? jShape["sphere"] : jShape;
+               r0   = jBody.contains ("radius")  &&  jBody["radius"].is_number () ? jBody["radius"].get<double> () : 0.5;
+               bFit = true;
+            }
+            else if (sType == "box")
+            {
+               const nlohmann::json& jBody = jShape.contains ("box")  &&  jShape["box"].is_object () ? jShape["box"] : jShape;
+               double                aSize[3] = { 1.0, 1.0, 1.0 };
+               MAT4                  m = Volume_TRS (aT, aR, aS);
+               double                dMin[3] = { 1.0e300, 1.0e300, 1.0e300 };
+               double                dMax[3] = { -1.0e300, -1.0e300, -1.0e300 };
+
+               Volume_Read_Array (jBody, "size", aSize, 3, 1.0);
+
+               for (int nCorner = 0; nCorner < 8; nCorner++)
+               {
+                  double oX, oY, oZ;
+                  Volume_Point (m, ((nCorner & 1) ? 0.5 : -0.5) * aSize[0], ((nCorner & 2) ? 0.5 : -0.5) * aSize[1], ((nCorner & 4) ? 0.5 : -0.5) * aSize[2], oX, oY, oZ);
+                  if (oX < dMin[0]) dMin[0] = oX;
+                  if (oY < dMin[1]) dMin[1] = oY;
+                  if (oZ < dMin[2]) dMin[2] = oZ;
+                  if (oX > dMax[0]) dMax[0] = oX;
+                  if (oY > dMax[1]) dMax[1] = oY;
+                  if (oZ > dMax[2]) dMax[2] = oZ;
+               }
+
+               node.bVolume          = true;
+               node.aVolumeCenter[0] = 0.5 * (dMin[0] + dMax[0]);
+               node.aVolumeCenter[1] = 0.5 * (dMin[1] + dMax[1]);
+               node.aVolumeCenter[2] = 0.5 * (dMin[2] + dMax[2]);
+               node.dVolumeRadius    = 0.5 * std::sqrt ((dMax[0] - dMin[0]) * (dMax[0] - dMin[0]) + (dMax[1] - dMin[1]) * (dMax[1] - dMin[1]) + (dMax[2] - dMin[2]) * (dMax[2] - dMin[2]));
+            }
+            else if (sType == "capsule"  ||  sType == "cylinder")
+            {
+               const char*           szBody = (sType == "capsule") ? "capsule" : "cylinder";
+               const nlohmann::json& jBody  = jShape.contains (szBody)  &&  jShape[szBody].is_object () ? jShape[szBody] : jShape;
+               const double          dHeight = jBody.contains ("height")  &&  jBody["height"].is_number () ? jBody["height"].get<double> () : (sType == "capsule" ? 1.0 : 2.0);
+               const double          dTop    = jBody.contains ("radiusTop")  &&  jBody["radiusTop"].is_number () ? jBody["radiusTop"].get<double> () : 0.5;
+               const double          dBottom = jBody.contains ("radiusBottom")  &&  jBody["radiusBottom"].is_number () ? jBody["radiusBottom"].get<double> () : 0.5;
+
+               c0y   = 0.5 * dHeight;
+               c1y   = -0.5 * dHeight;
+               r0    = dTop;
+               r1    = dBottom;
+               bPair = true;
+               bFit  = true;
+            }
+
+            if (bFit  &&  sType != "box")
+            {
+               const MAT4   m     = Volume_TRS (aT, aR, aS);
+               const double dScale = Volume_MaxScale (m);
+               double       oX, oY, oZ, oR;
+
+               if (bPair)
+               {
+                  double x0, y0, z0, x1, y1, z1;
+                  Volume_Point (m, c0x, c0y, c0z, x0, y0, z0);
+                  Volume_Point (m, c1x, c1y, c1z, x1, y1, z1);
+                  Sphere_Pair (x0, y0, z0, r0 * dScale, x1, y1, z1, r1 * dScale, oX, oY, oZ, oR);
+               }
+               else
+               {
+                  Volume_Point (m, 0.0, 0.0, 0.0, oX, oY, oZ);
+                  oR = r0 * dScale;
+               }
+
+               node.bVolume          = true;
+               node.aVolumeCenter[0] = oX;
+               node.aVolumeCenter[1] = oY;
+               node.aVolumeCenter[2] = oZ;
+               node.dVolumeRadius    = oR;
+            }
+         }
+      }
+   }
+
+   struct PACKAGE_CHILD
+   {
+      int                  nFile = -1;
+      std::vector<uint8_t> aBytes;
+   };
+
+   // files, externalAssets and bounding volumes. Packaged external assets are
+   // returned in aChild so the caller can resolve what they name. A 2.0 file
+   // with none of these keys is left untouched.
+   bool Model_21_Fill (const fastgltf::Asset& asset, const uint8_t* pData, size_t nLen, GLTF_MODEL& model, std::vector<PACKAGE_CHILD>& aChild, std::string& sError)
+   {
+      bool        bOk = true;
+      std::string sJson;
+
+      aChild.clear ();
+
+      if (Json_FromBytes (pData, nLen, sJson)
+       &&  (sJson.find ("\"files\"") != std::string::npos  ||  sJson.find ("\"externalAssets\"") != std::string::npos  ||  sJson.find ("\"boundingVolume\"") != std::string::npos))
+      {
+         nlohmann::json j = nlohmann::json::parse (sJson, nullptr, false);
+
+         if (j.is_discarded ()  ||  !j.is_object ())
+         {
+            sError = "glTF JSON could not be read";
+            bOk    = false;
+         }
+         else
+         {
+            if (j.contains ("files")  &&  j["files"].is_array ())
+            {
+               for (const nlohmann::json& jFile : j["files"])
+               {
+                  GLTF_FILE File;
+
+                  if (!jFile.is_object ()  ||  !jFile.contains ("mimeType")  ||  !jFile["mimeType"].is_string ())
+                  {
+                     sError = "glTF file is missing mimeType";
+                     bOk    = false;
+                  }
+                  else
+                  {
+                     File.sMime = jFile["mimeType"].get<std::string> ();
+
+                     if (jFile.contains ("uri")  &&  jFile["uri"].is_string ())
+                        File.sUri = jFile["uri"].get<std::string> ();
+
+                     if (jFile.contains ("bufferView")  &&  jFile["bufferView"].is_number ())
+                        File.nBufferView = jFile["bufferView"].get<int> ();
+
+                     if (File.sUri.empty ()  &&  File.nBufferView < 0)
+                     {
+                        sError = "glTF file has no uri or bufferView";
+                        bOk    = false;
+                     }
+
+                     if (jFile.contains ("aliases")  &&  jFile["aliases"].is_array ())
+                     {
+                        for (const nlohmann::json& jAlias : jFile["aliases"])
+                        {
+                           if (jAlias.is_object ()  &&  jAlias.contains ("alias")  &&  jAlias["alias"].is_string ()
+                            &&  jAlias.contains ("file")  &&  jAlias["file"].is_number ())
+                           {
+                              GLTF_FILE::ALIAS Alias;
+
+                              Alias.sAlias = jAlias["alias"].get<std::string> ();
+                              Alias.nFile  = jAlias["file"].get<int> ();
+                              File.aAlias.push_back (std::move (Alias));
+                           }
+                        }
+                     }
+                  }
+
+                  model.aFile.push_back (std::move (File));
+               }
+            }
+
+            model.aFileBytes.resize (model.aFile.size ());
+
+            if (bOk  &&  j.contains ("externalAssets")  &&  j["externalAssets"].is_array ())
+            {
+               if (j["externalAssets"].size () > static_cast<size_t> (GLTF_EXTERNAL_MAX))
+               {
+                  sError = "glTF names more external assets than the loader allows";
+                  bOk    = false;
+               }
+
+               for (size_t nI = 0; bOk  &&  nI < j["externalAssets"].size (); nI++)
+               {
+                  const nlohmann::json& jAsset = j["externalAssets"][nI];
+                  GLTF_EXTERNAL_ASSET   Asset;
+
+                  if (!jAsset.is_object ()  ||  !jAsset.contains ("file")  ||  !jAsset["file"].is_number ())
+                  {
+                     sError = "glTF external asset has no file";
+                     bOk    = false;
+                  }
+                  else
+                  {
+                     Asset.nFile = jAsset["file"].get<int> ();
+
+                     if (Asset.nFile < 0  ||  Asset.nFile >= static_cast<int> (model.aFile.size ()))
+                     {
+                        sError = "glTF external asset file is out of range";
+                        bOk    = false;
+                     }
+                     else
+                     {
+                        const GLTF_FILE& File = model.aFile[static_cast<size_t> (Asset.nFile)];
+
+                        if (File.sMime != "model/gltf-binary"  &&  File.sMime != "model/gltf+json")
+                        {
+                           sError = "glTF external asset is not a glTF";
+                           bOk    = false;
+                        }
+                        else if (File.nBufferView >= 0)
+                        {
+                           if (static_cast<size_t> (File.nBufferView) >= asset.bufferViews.size ())
+                           {
+                              sError = "glTF packaged file is outside its buffer";
+                              bOk    = false;
+                           }
+                           else
+                           {
+                              const fastgltf::BufferView& view = asset.bufferViews[static_cast<size_t> (File.nBufferView)];
+                              const std::byte*            pBytes = nullptr;
+                              size_t                      nBytes = 0;
+
+                              if (!Buffer_Bytes (asset, view.bufferIndex, view.byteOffset, view.byteLength, pBytes, nBytes))
+                              {
+                                 sError = "glTF packaged file is outside its buffer";
+                                 bOk    = false;
+                              }
+                              else if (model.aFileBytes[static_cast<size_t> (Asset.nFile)].empty ())
+                              {
+                                 PACKAGE_CHILD Child;
+
+                                 Child.nFile = Asset.nFile;
+                                 Child.aBytes.assign (reinterpret_cast<const uint8_t*> (pBytes), reinterpret_cast<const uint8_t*> (pBytes) + nBytes);
+                                 model.aFileBytes[static_cast<size_t> (Asset.nFile)] = Child.aBytes;
+                                 aChild.push_back (std::move (Child));
+                              }
+                           }
+                        }
+                     }
+                  }
+
+                  if (bOk)
+                     model.aExternalAsset.push_back (Asset);
+               }
+            }
+
+            if (bOk  &&  j.contains ("nodes")  &&  j["nodes"].is_array ())
+            {
+               const nlohmann::json& aNode = j["nodes"];
+
+               for (size_t nI = 0; bOk  &&  nI < aNode.size ()  &&  nI < model.aNode.size (); nI++)
+               {
+                  if (aNode[nI].is_object ()  &&  aNode[nI].contains ("externalAsset")  &&  aNode[nI]["externalAsset"].is_number ())
+                  {
+                     const int nAsset = aNode[nI]["externalAsset"].get<int> ();
+
+                     if (nAsset < 0  ||  nAsset >= static_cast<int> (model.aExternalAsset.size ()))
+                     {
+                        sError = "glTF node externalAsset is out of range";
+                        bOk    = false;
+                     }
+                     else
+                        model.aNode[nI].nExternalAsset = nAsset;
+                  }
+
+                  if (bOk  &&  aNode[nI].is_object ()  &&  aNode[nI].contains ("boundingVolume"))
+                     Node_Volume (j.contains ("shapes") ? j["shapes"] : nlohmann::json (), aNode[nI]["boundingVolume"], model.aNode[nI]);
+               }
+            }
+         }
+      }
+
+      return bOk;
+   }
+
 }
 
 GLTF::GLTF (ENGINE* pEngine)
@@ -2205,18 +3006,93 @@ static void Morph_Prune (GLTF_MODEL& model)
    }
 }
 
-bool GLTF::External_List (const uint8_t* pData, size_t nLen, std::vector<GLTF_EXTERNAL>& aExternal, std::string& sError)
+static bool External_List_Depth (const uint8_t* pData, size_t nLen, std::vector<GLTF_EXTERNAL>& aExternal, std::string& sError, int nDepth);
+
+// A packaged child's URIs resolve through its file's aliases. A miss fails
+// the parent. An alias to a uri file becomes a buffer the parent must fetch.
+static bool Package_Resolve (GLTF_MODEL& model, const std::vector<PACKAGE_CHILD>& aChild, std::vector<GLTF_EXTERNAL>& aExternal, int nDepth, std::string& sError)
+{
+   bool bOk = true;
+
+   for (size_t nC = 0; bOk  &&  nC < aChild.size (); nC++)
+   {
+      std::vector<GLTF_EXTERNAL> aNeed;
+
+      if (nDepth + 1 >= 8)
+      {
+         sError = "external asset nesting is deeper than 8";
+         bOk    = false;
+      }
+      else if (!External_List_Depth (aChild[nC].aBytes.data (), aChild[nC].aBytes.size (), aNeed, sError, nDepth + 1))
+         bOk = false;
+      else if (aChild[nC].nFile < 0  ||  aChild[nC].nFile >= static_cast<int> (model.aFile.size ()))
+      {
+         sError = "glTF external asset file is out of range";
+         bOk    = false;
+      }
+      else
+      {
+         const GLTF_FILE& File = model.aFile[static_cast<size_t> (aChild[nC].nFile)];
+
+         for (size_t nN = 0; bOk  &&  nN < aNeed.size (); nN++)
+         {
+            int nTarget = -1;
+
+            for (const GLTF_FILE::ALIAS& Alias : File.aAlias)
+            {
+               if (Alias.sAlias == aNeed[nN].sUri)
+                  nTarget = Alias.nFile;
+            }
+
+            if (nTarget < 0  ||  nTarget >= static_cast<int> (model.aFile.size ()))
+            {
+               sError = "packaged glTF names " + aNeed[nN].sUri + " and it is not in the package";
+               bOk    = false;
+            }
+            else if (model.aFile[static_cast<size_t> (nTarget)].nBufferView < 0)
+            {
+               if (model.aFile[static_cast<size_t> (nTarget)].sUri.empty ())
+               {
+                  sError = "packaged glTF names " + aNeed[nN].sUri + " and it is not in the package";
+                  bOk    = false;
+               }
+               else
+               {
+                  GLTF_EXTERNAL Extra;
+
+                  Extra.sUri    = model.aFile[static_cast<size_t> (nTarget)].sUri;
+                  Extra.bBuffer = true;
+                  aExternal.push_back (std::move (Extra));
+               }
+            }
+         }
+      }
+   }
+
+   return bOk;
+}
+
+static bool External_List_Depth (const uint8_t* pData, size_t nLen, std::vector<GLTF_EXTERNAL>& aExternal, std::string& sError, int nDepth)
 {
    bool bResult = false;
 
    aExternal.clear ();
    sError.clear ();
 
-   if (pData != nullptr  &&  nLen > 0)
+   if (nDepth >= 8)
+      sError = "external asset nesting is deeper than 8";
+   else if (pData != nullptr  &&  nLen > 0)
    {
       const uint8_t*                  pLoad = pData;
       size_t                          nLoad = nLen;
+      std::vector<uint8_t>            aContainer;
       std::vector<uint8_t>            aVrm;
+
+      if (!Container_Prepare (pLoad, nLoad, aContainer, sError))
+         bResult = false;
+      else
+      {
+      Vrm_Required_Allow (pLoad, nLoad, aVrm);
       std::vector<uint8_t>            aNodeWeightBytes;
       std::vector<std::vector<float>> aNodeWeight;
       Vrm_Required_Allow (pLoad, nLoad, aVrm);
@@ -2260,7 +3136,15 @@ bool GLTF::External_List (const uint8_t* pData, size_t nLen, std::vector<GLTF_EX
                }
             }
 
-            for (size_t nI = 0; nI < aExternal.size (); nI++)
+            GLTF_MODEL                 scratch;
+            std::vector<PACKAGE_CHILD> aChild;
+
+            if (bResult  &&  !Model_21_Fill (asset, pLoad, nLoad, scratch, aChild, sError))
+               bResult = false;
+            else if (bResult  &&  !Package_Resolve (scratch, aChild, aExternal, nDepth, sError))
+               bResult = false;
+
+            for (size_t nI = 0; bResult  &&  nI < aExternal.size (); nI++)
             {
                for (size_t nJ = aExternal.size (); nJ-- > nI + 1; )
                {
@@ -2277,11 +3161,119 @@ bool GLTF::External_List (const uint8_t* pData, size_t nLen, std::vector<GLTF_EX
       }
       else
          sError = std::string (fastgltf::getErrorMessage (expBuffer.error ()));
+      }
    }
    else
       sError = "empty glTF data";
 
    return bResult;
+}
+
+bool GLTF::External_List (const uint8_t* pData, size_t nLen, std::vector<GLTF_EXTERNAL>& aExternal, std::string& sError)
+{
+   return External_List_Depth (pData, nLen, aExternal, sError, 0);
+}
+
+bool GLTF::File_Slice (const uint8_t* pData, size_t nLen, int nFile, const GLTF_EXTERNAL_MAP* pExternal, const uint8_t*& pOut, size_t& nOut, std::string& sError)
+{
+   bool                   bOk      = false;
+   bool                   bGlb     = false;
+   uint32_t               nVersion = 0;
+   std::vector<GLB_CHUNK> aChunk;
+
+   pOut = nullptr;
+   nOut = 0;
+   sError.clear ();
+
+   if (pData == nullptr  ||  nLen == 0  ||  !Glb_Open (pData, nLen, bGlb, nVersion, aChunk, sError)  ||  !bGlb)
+   {
+      if (sError.empty ())
+         sError = "glTF file slice needs a GLB";
+   }
+   else
+   {
+      const GLB_CHUNK* pJson = nullptr;
+      const GLB_CHUNK* pBin  = nullptr;
+
+      for (const GLB_CHUNK& Chunk : aChunk)
+      {
+         if (Chunk.nType == kGLB_JSON  &&  pJson == nullptr)
+            pJson = &Chunk;
+         else if (Chunk.nType == kGLB_BIN  &&  pBin == nullptr)
+            pBin = &Chunk;
+      }
+
+      nlohmann::json j;
+
+      if (pJson == nullptr)
+         sError = "GLB has no JSON chunk";
+      else
+      {
+         j = nlohmann::json::parse (pData + pJson->nOffset, pData + pJson->nOffset + pJson->nLength, nullptr, false);
+
+         if (j.is_discarded ()  ||  !j.is_object ()  ||  !j.contains ("files")  ||  !j["files"].is_array ()
+          ||  nFile < 0  ||  nFile >= static_cast<int> (j["files"].size ())  ||  !j["files"][nFile].is_object ())
+            sError = "glTF file is out of range";
+         else if (!j["files"][nFile].contains ("bufferView"))
+            sError = "glTF file is not packaged";
+         else if (!j.contains ("bufferViews")  ||  !j["bufferViews"].is_array ())
+            sError = "glTF packaged file is outside its buffer";
+         else
+         {
+            const int nView = j["files"][nFile]["bufferView"].get<int> ();
+
+            if (nView < 0  ||  nView >= static_cast<int> (j["bufferViews"].size ())  ||  !j["bufferViews"][nView].is_object ())
+               sError = "glTF packaged file is outside its buffer";
+            else
+            {
+               const nlohmann::json& jView   = j["bufferViews"][nView];
+               const int             nBuffer = jView.contains ("buffer")  &&  jView["buffer"].is_number () ? jView["buffer"].get<int> () : 0;
+               const size_t          nOff    = jView.contains ("byteOffset")  &&  jView["byteOffset"].is_number () ? jView["byteOffset"].get<size_t> () : 0;
+               const size_t          nLength = jView.contains ("byteLength")  &&  jView["byteLength"].is_number () ? jView["byteLength"].get<size_t> () : 0;
+               const uint8_t*        pBase   = nullptr;
+               size_t                nBase   = 0;
+
+               if (j.contains ("buffers")  &&  j["buffers"].is_array ()  &&  nBuffer >= 0  &&  nBuffer < static_cast<int> (j["buffers"].size ())
+                &&  j["buffers"][nBuffer].is_object ()  &&  j["buffers"][nBuffer].contains ("uri")  &&  j["buffers"][nBuffer]["uri"].is_string ())
+               {
+                  const std::string sUri = j["buffers"][nBuffer]["uri"].get<std::string> ();
+
+                  if (pExternal != nullptr)
+                  {
+                     GLTF_EXTERNAL_MAP::const_iterator it = pExternal->find (sUri);
+
+                     if (it != pExternal->end ()  &&  it->second != nullptr)
+                     {
+                        pBase = it->second->data ();
+                        nBase = it->second->size ();
+                     }
+                  }
+
+                  if (pBase == nullptr)
+                     sError = "glTF packaged file is outside its buffer";
+               }
+               else if (pBin != nullptr)
+               {
+                  pBase = pData + pBin->nOffset;
+                  nBase = pBin->nLength;
+               }
+               else
+                  sError = "glTF packaged file is outside its buffer";
+
+               if (pBase != nullptr  &&  nLength <= nBase  &&  nOff <= nBase - nLength)
+               {
+                  pOut = pBase + nOff;
+                  nOut = nLength;
+                  bOk  = true;
+               }
+               else if (sError.empty ())
+                  sError = "glTF packaged file is outside its buffer";
+            }
+         }
+      }
+   }
+
+   return bOk;
 }
 
 bool GLTF::Load (const uint8_t* pData, size_t nLen, GLTF_MODEL& model, std::string& sError, const GLTF_EXTERNAL_MAP* pExternal, int nScene)
@@ -2295,9 +3287,13 @@ bool GLTF::Load (const uint8_t* pData, size_t nLen, GLTF_MODEL& model, std::stri
    {
       const uint8_t* pLoad = pData;
       size_t         nLoad = nLen;
+      std::vector<uint8_t> aContainer;
       std::vector<uint8_t> aVrm;
       std::vector<uint8_t> aNodeWeightBytes;
       std::vector<std::vector<float>> aNodeWeight;
+
+      if (Container_Prepare (pLoad, nLoad, aContainer, sError))
+      {
       Vrm_Required_Allow (pLoad, nLoad, aVrm);
       Node_Weights_Take (pLoad, nLoad, aNodeWeightBytes, aNodeWeight);
 
@@ -2359,7 +3355,13 @@ bool GLTF::Load (const uint8_t* pData, size_t nLen, GLTF_MODEL& model, std::stri
                      Animations_Map (asset, model, adapter);
                      if (Json_HasVrmc (reinterpret_cast<const char*> (pLoad), nLoad))
                         Vrm_Extras_Map (pLoad, nLoad, model);
-                     bResult = true;
+
+                     std::vector<PACKAGE_CHILD>  aChild;
+                     std::vector<GLTF_EXTERNAL>  aExtra;
+
+                     if (Model_21_Fill (asset, pLoad, nLoad, model, aChild, sError)
+                      &&  Package_Resolve (model, aChild, aExtra, 0, sError))
+                        bResult = true;
                   }
                }
             }
@@ -2372,6 +3374,7 @@ bool GLTF::Load (const uint8_t* pData, size_t nLen, GLTF_MODEL& model, std::stri
       else
       {
          sError = std::string (fastgltf::getErrorMessage (expBuffer.error ()));
+      }
       }
    }
    else

@@ -100,6 +100,12 @@ public:
                m_pContext->Engine ()->Resource_Manager ()->Release (Entry.second.Hold);
          }
          m_CompositorState.m_mapHold_Tile.clear ();
+         for (auto& Node : m_CompositorState.m_mapHold_External)
+         {
+            for (auto& Entry : Node.second)
+               m_pContext->Engine ()->Resource_Manager ()->Release (Entry.second);
+         }
+         m_CompositorState.m_mapHold_External.clear ();
 
          m_pHost = nullptr;
       }

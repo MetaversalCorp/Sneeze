@@ -200,7 +200,11 @@ namespace SNEEZE
          int              nMesh     = -1;         // index into GLTF_MODEL::aMesh, -1 = none
          int              nSkin     = -1;         // index into GLTF_MODEL::aSkin, -1 = none
          int              nCamera   = -1;         // index into GLTF_MODEL::aCamera, -1 = none
-         bool             bVisible  = true;       // KHR_node_visibility; false hides the node and its subtree
+         int              nExternalAsset = -1;    // index into GLTF_MODEL::aExternalAsset, -1 = none
+         bool             bVisible  = true;       // node.visible or KHR_node_visibility; false hides the node and its subtree
+         bool             bVolume   = false;      // an authored bounding volume reduced to one sphere
+         double           aVolumeCenter[3] = { 0.0, 0.0, 0.0, }; // node-local, the volume's TRS applied
+         double           dVolumeRadius = 0.0;
          std::vector<int> aChild;
          std::vector<float> aWeight;              // overrides the mesh's morph weights when non-empty
       };
@@ -276,6 +280,25 @@ namespace SNEEZE
          int               nSkeleton = -1;
       };
 
+      // glTF 2.1 files[]. A file is either a uri or a bufferView of its asset.
+      struct GLTF_FILE
+      {
+         std::string sUri;
+         std::string sMime;
+         int         nBufferView = -1;
+         struct ALIAS
+         {
+            std::string sAlias;
+            int         nFile = -1;
+         };
+         std::vector<ALIAS> aAlias;
+      };
+
+      struct GLTF_EXTERNAL_ASSET
+      {
+         int nFile = -1;
+      };
+
       // A faithful CPU image of a loaded glTF/GLB: the geometry, materials,
       // textures, skins, animations, cameras, scenes, and the node hierarchy of the selected scene.
       struct GLTF_MODEL
@@ -292,7 +315,18 @@ namespace SNEEZE
          std::vector<GLTF_CAMERA>     aCamera;
          std::vector<GLTF_CONSTRAINT> aConstraint;
          std::vector<GLTF_HUMANOID>   aHumanoid;  // VRMC_vrm / VRMC_vrm_animation bone map
+
+         // aFileBytes holds the bufferView bytes of a file an external asset
+         // uses, so the render build can instance it without the original GLB.
+         // Empty when the file is a uri, or unused.
+         std::vector<GLTF_FILE>            aFile;
+         std::vector<std::vector<uint8_t>> aFileBytes;
+         std::vector<GLTF_EXTERNAL_ASSET>  aExternalAsset;
       };
+
+      // How many external assets one file may name. Past this the load fails,
+      // so one file cannot start an unbounded set of fetches.
+      static constexpr int GLTF_EXTERNAL_MAX = 256;
 
       // One file a glTF names by URI instead of embedding: an external buffer
       // (.bin) or image. sUri is as the glTF writes it, percent-decoded, and is
@@ -333,6 +367,11 @@ namespace SNEEZE
          // The external buffers and images a glTF/GLB needs, each once. Images
          // no texture uses are left out. Returns false when it cannot be parsed.
          static bool External_List (const uint8_t* pData, size_t nLen, std::vector<GLTF_EXTERNAL>& aExternal, std::string& sError);
+
+         // The bytes of files[nFile] when it is a bufferView, pointing into
+         // pData or into a buffer in pExternal. Nothing is copied. A uri file
+         // or a bad index fails.
+         static bool File_Slice (const uint8_t* pData, size_t nLen, int nFile, const GLTF_EXTERNAL_MAP* pExternal, const uint8_t*& pOut, size_t& nOut, std::string& sError);
 
       private:
          ENGINE* m_pEngine;

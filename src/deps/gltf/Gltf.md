@@ -101,15 +101,44 @@ into `GLTF_NODE::bVisible`; it is removed from `extensionsRequired` like the
 VRM names, and a hidden node hides its whole subtree in
 `Gltf_Render_Model_Build`.
 
-glTF 2.1 files that stay within 2.0's container (a plain GLB version 2 or
-JSON file, `asset.version` "2.1") load. Indexed attributes may start at any set
+glTF 2.1 files load. A GLB version 2 is handed to fastgltf unchanged. A GLB
+version 3 (64-bit lengths, 8-byte chunk alignment, a chunk encoding that must
+be 0) is checked and repacked to version 2 when it is one JSON chunk plus at
+most one BIN chunk and every chunk fits in 32 bits; a larger file, a second
+BIN chunk, a non-plain encoding, or any other chunk type fails. The JSON chunk
+does not have to be first in version 3. In version 2 it does. `minVersion`
+above 2.1 fails the load. `minVersion` 2.1 is rewritten to 2.0 for the
+fastgltf call only. `asset.version` 2.1 is left as written.
+
+`files` and `externalAssets` are read from the JSON. A node `externalAsset`
+is an index into `externalAssets`, and that entry's `file` must be
+`model/gltf+json` or `model/gltf-binary`. A `bufferView` file is packaged:
+`File_Slice` returns a pointer into the GLB or into the supplied external
+buffer, and the render build instances that child (one built model, shared
+vertex pointers, the node's transform on each instance). A uri file is not
+fetched with the parent's buffers. The compositor asks for it, and only once
+its bounding sphere is at least a pixel on screen when the node has one.
+More than 256 external assets fails the load. A packaged child's own URIs
+must match an alias on its file; a miss fails the parent. An alias to a uri
+file is fetched like a buffer. Nesting stops at 8. A URL that repeats in the
+chain is not asked for again. Child animation clips are not played.
+
+A node's `boundingVolume` (box, sphere, capsule, or cylinder) is reduced to
+one sphere in the node's local space and stored on `GLTF_NODE`. A plane, a
+mesh shape, or an unknown type leaves the node without a volume, so the
+guess used before a model has a measured bound is unchanged. The sphere is
+only the pre-load size test. Once a mesh is in memory, drawing and the far
+plane use the mesh bounds.
+
+`node.visible` and `KHR_node_visibility` both set `GLTF_NODE::bVisible`. A
+hidden node hides its subtree. Indexed attributes may start at any set
 number and skip numbers: the two texcoord slots take `TEXCOORD_0` and
 `TEXCOORD_1` when present, else the next unused higher sets (slot 1 first); the
 color stream takes the lowest `COLOR_n`. Morph target deltas still read sets 0
 and 1 of `TEXCOORD` and `COLOR_0` only. `uid` values and `thumbnails` are
 ignored. Multiple scenes still work: `Load` draws the default scene (or
-`nScene`). HALF_FLOAT, INT64 and UINT64 accessors, GLB version 3, `files`,
-`externalAsset`, `shapes` and `boundingVolume` are not supported. VRM 1.0 (`VRMC_vrm`, `VRMC_materials_mtoon`,
+`nScene`). HALF_FLOAT, INT64 and UINT64 accessors, `buffer.chunk`, and more
+than one BIN chunk in a version 3 file are not supported. VRM 1.0 (`VRMC_vrm`, `VRMC_materials_mtoon`,
 `VRMC_springBone`, `VRMC_node_constraint`, ...) is accepted by stripping those
 names from `extensionsRequired`. After the ordinary glTF tables are mapped,
 `Load` re-reads the JSON for VRM extras: `VRMC_materials_mtoon` marks a

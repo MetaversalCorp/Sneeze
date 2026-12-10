@@ -632,7 +632,17 @@ not yet built, draws nothing. Nodes whose resource reference begins with
 `"action:"` (e.g. `action://collider`) have no `Resource_Url` and never carry
 geometry -- they are invisible helpers, and skipping them also keeps a giant
 collider (e.g. DFW's multi-km "Sector Floor Collider") from dominating
-`dMaxReach`.
+`dMaxReach`. A glTF 2.1 `externalAsset` uri is not part of that load. After the
+model's own draws, each one is asked for under `m_mapHold_External` and, once
+built, its meshes are drawn at the node's instance transform. A node with a
+bounding sphere is asked for only once that sphere spans `MODEL_MIN_PX`;
+without one it is asked for with the model. A url already being loaded above
+it, or a chain deeper than 8, is skipped; one model node asks for at most
+`EXTERNAL_FETCH_MAX` (1024) external assets a frame over all depths. The
+authored bounding sphere only gates the ask; reach grows only from what has
+built. A built child's draw indices come from its slot's path in the model
+tree, so a child arriving late renumbers no other. A packaged external asset
+is already in the model's draws.
 
 **3D Tiles.** When the node's resource comes back as a `kRESOURCE_KIND_TILESET`,
 `Tileset_Emit` walks it with `Tileset_Select` instead of drawing one model.
