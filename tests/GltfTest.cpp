@@ -2825,93 +2825,6 @@ static void TestGltf21Volumes ()
    Check (bOk && !model.aNode[0].bVolume, "An unknown shape leaves the guess alone");
 }
 
-#ifdef _WIN32
-#pragma comment(lib, "winhttp.lib")
-
-static bool Http_Get (const wchar_t* szHost, const wchar_t* szPath, std::vector<uint8_t>& aOut)
-{
-   bool       bOk      = false;
-   HINTERNET  hSession = WinHttpOpen (L"SneezeTest/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-
-   aOut.clear ();
-
-   if (hSession != nullptr)
-   {
-      HINTERNET hConnect = WinHttpConnect (hSession, szHost, INTERNET_DEFAULT_HTTPS_PORT, 0);
-
-      if (hConnect != nullptr)
-      {
-         HINTERNET hRequest = WinHttpOpenRequest (hConnect, L"GET", szPath, nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
-
-         if (hRequest != nullptr
-          &&  WinHttpSendRequest (hRequest, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0)
-          &&  WinHttpReceiveResponse (hRequest, nullptr))
-         {
-            DWORD nStatus = 0;
-            DWORD nSize   = sizeof (nStatus);
-
-            WinHttpQueryHeaders (hRequest, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &nStatus, &nSize, WINHTTP_NO_HEADER_INDEX);
-
-            if (nStatus == 200)
-            {
-               bOk = true;
-
-               for (;;)
-               {
-                  DWORD nAvail = 0;
-
-                  if (!WinHttpQueryDataAvailable (hRequest, &nAvail))
-                  {
-                     bOk = false;
-                     break;
-                  }
-
-                  if (nAvail == 0)
-                     break;
-
-                  const size_t nAt = aOut.size ();
-                  DWORD        nRead = 0;
-
-                  aOut.resize (nAt + nAvail);
-
-                  if (!WinHttpReadData (hRequest, aOut.data () + nAt, nAvail, &nRead))
-                  {
-                     bOk = false;
-                     break;
-                  }
-
-                  aOut.resize (nAt + nRead);
-               }
-            }
-         }
-
-         if (hRequest != nullptr)
-            WinHttpCloseHandle (hRequest);
-
-         WinHttpCloseHandle (hConnect);
-      }
-
-      WinHttpCloseHandle (hSession);
-   }
-
-   return bOk  &&  !aOut.empty ();
-}
-
-static bool Http_Get_Retry (const wchar_t* szHost, const wchar_t* szPath, std::vector<uint8_t>& aOut)
-{
-   bool bOk = false;
-
-   for (int nTry = 0; !bOk  &&  nTry < 5; nTry++)
-   {
-      if (nTry > 0)
-         Sleep (2000);
-
-      bOk = Http_Get (szHost, szPath, aOut);
-   }
-
-   return bOk;
-}
-
 static void TestGltf21Review ()
 {
    std::printf ("\n[Test 40] placement, aliased uri files, lenient version 2\n");
@@ -3013,6 +2926,93 @@ static void TestGltf21Review ()
    Check (bOk  &&  !modelLoose.aMesh.empty (), "A version 2 GLB with an unpadded BIN chunk still loads");
    if (!bOk)
       std::printf ("    error: %s\n", sError.c_str ());
+}
+
+#ifdef _WIN32
+#pragma comment(lib, "winhttp.lib")
+
+static bool Http_Get (const wchar_t* szHost, const wchar_t* szPath, std::vector<uint8_t>& aOut)
+{
+   bool       bOk      = false;
+   HINTERNET  hSession = WinHttpOpen (L"SneezeTest/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+
+   aOut.clear ();
+
+   if (hSession != nullptr)
+   {
+      HINTERNET hConnect = WinHttpConnect (hSession, szHost, INTERNET_DEFAULT_HTTPS_PORT, 0);
+
+      if (hConnect != nullptr)
+      {
+         HINTERNET hRequest = WinHttpOpenRequest (hConnect, L"GET", szPath, nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
+
+         if (hRequest != nullptr
+          &&  WinHttpSendRequest (hRequest, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0)
+          &&  WinHttpReceiveResponse (hRequest, nullptr))
+         {
+            DWORD nStatus = 0;
+            DWORD nSize   = sizeof (nStatus);
+
+            WinHttpQueryHeaders (hRequest, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &nStatus, &nSize, WINHTTP_NO_HEADER_INDEX);
+
+            if (nStatus == 200)
+            {
+               bOk = true;
+
+               for (;;)
+               {
+                  DWORD nAvail = 0;
+
+                  if (!WinHttpQueryDataAvailable (hRequest, &nAvail))
+                  {
+                     bOk = false;
+                     break;
+                  }
+
+                  if (nAvail == 0)
+                     break;
+
+                  const size_t nAt = aOut.size ();
+                  DWORD        nRead = 0;
+
+                  aOut.resize (nAt + nAvail);
+
+                  if (!WinHttpReadData (hRequest, aOut.data () + nAt, nAvail, &nRead))
+                  {
+                     bOk = false;
+                     break;
+                  }
+
+                  aOut.resize (nAt + nRead);
+               }
+            }
+         }
+
+         if (hRequest != nullptr)
+            WinHttpCloseHandle (hRequest);
+
+         WinHttpCloseHandle (hConnect);
+      }
+
+      WinHttpCloseHandle (hSession);
+   }
+
+   return bOk  &&  !aOut.empty ();
+}
+
+static bool Http_Get_Retry (const wchar_t* szHost, const wchar_t* szPath, std::vector<uint8_t>& aOut)
+{
+   bool bOk = false;
+
+   for (int nTry = 0; !bOk  &&  nTry < 5; nTry++)
+   {
+      if (nTry > 0)
+         Sleep (2000);
+
+      bOk = Http_Get (szHost, szPath, aOut);
+   }
+
+   return bOk;
 }
 
 static void TestGltf21RemoteExternal ()
