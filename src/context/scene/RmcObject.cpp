@@ -119,6 +119,77 @@ namespace SNEEZE
       pMap_Object->m_POD.Transform.d3Scale[2]    = 1.0;
    }
 
+   // Decodes one UTF-8 code point at nIx and advances past it. A malformed or
+   // overlong sequence decodes to U+FFFD and advances one byte.
+   static uint32_t Utf8_Decode (const std::string& sText, size_t& nIx)
+   {
+      uint8_t  bLead  = static_cast<uint8_t> (sText[nIx]);
+      uint32_t nCode  = 0xFFFD;
+      size_t   nExtra = 0;
+      uint32_t nMin   = 0;
+      bool     bValid = true;
+
+      if (bLead < 0x80)
+         nCode = bLead;
+      else if ((bLead & 0xE0) == 0xC0)
+      {
+         nCode  = bLead & 0x1F;
+         nExtra = 1;
+         nMin   = 0x80;
+      }
+      else if ((bLead & 0xF0) == 0xE0)
+      {
+         nCode  = bLead & 0x0F;
+         nExtra = 2;
+         nMin   = 0x800;
+      }
+      else if ((bLead & 0xF8) == 0xF0)
+      {
+         nCode  = bLead & 0x07;
+         nExtra = 3;
+         nMin   = 0x10000;
+      }
+      else
+         bValid = false;
+
+      for (size_t n = 1; bValid  &&  n <= nExtra; n++)
+      {
+         if (nIx + n < sText.size ()  &&  (static_cast<uint8_t> (sText[nIx + n]) & 0xC0) == 0x80)
+            nCode = (nCode << 6) | (static_cast<uint8_t> (sText[nIx + n]) & 0x3F);
+         else
+            bValid = false;
+      }
+
+      if (bValid  &&  (nCode < nMin  ||  nCode > 0x10FFFF  ||  (nCode >= 0xD800  &&  nCode <= 0xDFFF)))
+         bValid = false;
+
+      if (bValid)
+         nIx += 1 + nExtra;
+      else
+      {
+         nCode = 0xFFFD;
+         nIx  += 1;
+      }
+
+      return nCode;
+   }
+
+   void Name_Set (RMAP::MAP::MAP_OBJECT_NAME& Name, const std::string& sName)
+   {
+      const size_t nMax  = sizeof (Name.wsName) / sizeof (Name.wsName[0]) - 1;
+      size_t       nUnit = 0;
+      size_t       nIx   = 0;
+
+      memset (Name.wsName, 0, sizeof (Name.wsName));
+
+      while (nIx < sName.size ()  &&  nUnit < nMax)
+      {
+         uint32_t nCode = Utf8_Decode (sName, nIx);
+
+         Name.wsName[nUnit++] = static_cast<uint16_t> (nCode > 0xFFFF ? 0xFFFD : nCode);
+      }
+   }
+
    void MOCelestial_FromJson (const nlohmann::json& j, uint16_t& wClass, uint64_t& twObjectIx, RMAP::MAP::MAP_OBJECT_POD& Map_Object_Pod, std::vector<RESOURCE_SUPPLEMENT>& aSupplementary)
    {
       Map_Object_Pod = {};
@@ -152,17 +223,6 @@ namespace SNEEZE
          }
       };
 
-      auto wStr = [](const nlohmann::json& v, uint16_t* pDst, size_t nMax)
-         {
-            if (v.is_string ())
-            {
-               std::string s = v.get<std::string> ();
-               size_t nLen = s.size () < nMax - 1 ? s.size () : nMax - 1;
-               for (int i=0; i < nLen; ++i)
-                  pDst[i] = static_cast<uint16_t> (s[i]);
-            }
-         };
-
       if (j.contains (NODE_KEY_HEAD))
       {
          const auto& h = j[NODE_KEY_HEAD];
@@ -187,9 +247,7 @@ namespace SNEEZE
       }
 
       if (j.contains (NODE_KEY_NAME)  &&  j[NODE_KEY_NAME].is_string ())
-      {
-         wStr (j[NODE_KEY_NAME], Map_Object_Pod.Name.wsName, sizeof (Map_Object_Pod.Name.wsName));
-      }
+         Name_Set (Map_Object_Pod.Name, j[NODE_KEY_NAME].get<std::string> ());
 
       if (j.contains (NODE_KEY_TYPE))
       {

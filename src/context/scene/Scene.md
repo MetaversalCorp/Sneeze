@@ -328,8 +328,8 @@ wire-format sub-structs byte-for-byte.
 UTF-8 text — RMCOBJECT deserialization from JSON (`RmcObject.cpp`) and the
 `NODE.Name` ABI mutator (`HostFunctions.cpp`) — route through the shared free
 function `SNEEZE::Name_Set (MAP_OBJECT_NAME&, const std::string&)`
-(`Map_Object.cpp`), which decodes UTF-8, keeps BMP code points (non-BMP become
-U+FFFD), clamps to 47 units, and always NUL-terminates.
+(`RmcObject.cpp`), which decodes UTF-8, keeps BMP code points (non-BMP and
+malformed bytes become U+FFFD), clamps to 47 units, and always NUL-terminates.
 
 The object's **class is derived, never stored as its own field**:
 `MAP_OBJECT::Class()` returns `m_Head.Self.Class()` (the upper 16 bits of the

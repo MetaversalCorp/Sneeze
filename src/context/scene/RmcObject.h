@@ -28,6 +28,11 @@ namespace SNEEZE
    // origin, so synthetic nodes start from identity just like the JSON decoder.
    void MO_Init (RMAP::MAP::MAP_OBJECT* pMap_Object, bool bZeroMemory);
 
+   // Copies UTF-8 text into a node's fixed 48-unit UTF-16 name. Code points
+   // outside the BMP and malformed bytes become U+FFFD; the name is cut to 47
+   // units and always NUL-terminated.
+   void Name_Set (RMAP::MAP::MAP_OBJECT_NAME& Name, const std::string& sName);
+
    // One extra resource next to Resource.sReference (e.g. sKey "vrma").
    // Not a wire field -- the POD cannot grow an unbounded string table.
    struct RESOURCE_SUPPLEMENT

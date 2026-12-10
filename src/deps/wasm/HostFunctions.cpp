@@ -16,6 +16,7 @@
 #include "Wasm.h"
 #include "Chrono.h"
 #include "Viewport.h"
+#include "scene/RmcObject.h"
 
 #include <sneeze_abi.h>
 
@@ -1008,13 +1009,9 @@ static int64_t Dispatch_Node (void* pWasm_Store, wasmtime_caller_t* pCaller, uin
 
                if (payload.Exact ())
                {
-                  std::string sName = ReadWasmString (pCaller, nOffset, nLen); // DAVE
+                  std::string sName = ReadWasmString (pCaller, nOffset, nLen);
 
-                  size_t nCopyLength = sizeof (pMap_Object->m_POD.Name.wsName) / sizeof (uint16_t);
-                  nCopyLength = std::min (sName.size (), static_cast<size_t>(nCopyLength - 1));
-
-                  std::transform (sName.begin (), sName.begin () + nCopyLength, pMap_Object->m_POD.Name.wsName, [](unsigned char ch) { return static_cast<uint16_t> (ch); });
-                  pMap_Object->m_POD.Name.wsName[nCopyLength] = 0;
+                  Name_Set (pMap_Object->m_POD.Name, sName);
                }
             } break;
 
