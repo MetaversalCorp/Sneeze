@@ -439,17 +439,92 @@ namespace
       }
    }
 
-   // COLOR_0 becomes rgba. Vec3 gets alpha 1. fastgltf de-normalizes integer
-   // components, so a normalized byte color arrives as 0..1.
+   // glTF 2.1 lets an indexed semantic (TEXCOORD_n, COLOR_n) start at any
+   // index and skip indices. ATTRIBUTE_SET is one such attribute: its set
+   // number and the accessor it names.
+   struct ATTRIBUTE_SET
+   {
+      size_t nSet      = 0;
+      size_t nAccessor = 0;
+   };
+
+   // Lists the attributes of one indexed semantic, lowest set number first.
+   void Attribute_Sets (const fastgltf::Primitive& prim, std::string_view svPrefix, std::vector<ATTRIBUTE_SET>& aSet)
+   {
+      aSet.clear ();
+
+      for (const fastgltf::Attribute& Attr : prim.attributes)
+      {
+         const std::string_view svName (Attr.name);
+
+         if (svName.size () > svPrefix.size ()  &&  svName.compare (0, svPrefix.size (), svPrefix) == 0)
+         {
+            bool   bDigits = true;
+            size_t nSet    = 0;
+
+            for (size_t nI = svPrefix.size (); bDigits  &&  nI < svName.size (); nI++)
+            {
+               if (svName[nI] >= '0'  &&  svName[nI] <= '9'  &&  nSet < 100000)
+                  nSet = nSet * 10 + static_cast<size_t> (svName[nI] - '0');
+               else
+                  bDigits = false;
+            }
+
+            if (bDigits)
+            {
+               ATTRIBUTE_SET Set;
+               Set.nSet      = nSet;
+               Set.nAccessor = Attr.accessorIndex;
+               aSet.push_back (Set);
+            }
+         }
+      }
+
+      std::sort (aSet.begin (), aSet.end (), [] (const ATTRIBUTE_SET& Left, const ATTRIBUTE_SET& Right) { return Left.nSet < Right.nSet; });
+   }
+
+   // The renderer has two texcoord slots. Sets 0 and 1 fill them as before; a
+   // missing slot takes the next unused higher set (slot 1 first, so a
+   // material naming set 2 or more, which clamps to slot 1, still finds it).
+   void TexCoord_Pick (const std::vector<ATTRIBUTE_SET>& aSet, const ATTRIBUTE_SET*& pSlot0, const ATTRIBUTE_SET*& pSlot1)
+   {
+      std::vector<const ATTRIBUTE_SET*> apSpare;
+
+      pSlot0 = nullptr;
+      pSlot1 = nullptr;
+
+      for (const ATTRIBUTE_SET& Set : aSet)
+      {
+         if (Set.nSet == 0)
+            pSlot0 = &Set;
+         else if (Set.nSet == 1)
+            pSlot1 = &Set;
+         else
+            apSpare.push_back (&Set);
+      }
+
+      size_t nSpare = 0;
+
+      if (pSlot1 == nullptr  &&  nSpare < apSpare.size ())
+         pSlot1 = apSpare[nSpare++];
+
+      if (pSlot0 == nullptr  &&  nSpare < apSpare.size ())
+         pSlot0 = apSpare[nSpare++];
+   }
+
+   // The lowest COLOR_n becomes rgba. Vec3 gets alpha 1. fastgltf de-normalizes
+   // integer components, so a normalized byte color arrives as 0..1.
    template <typename ADAPTER>
    void Color_Read (const fastgltf::Asset& asset, const fastgltf::Primitive& prim, GLTF_PRIMITIVE& out, const ADAPTER& adapter)
    {
-      auto itColor = prim.findAttribute ("COLOR_0");
-      const size_t nVertex = out.aPosition.size () / 3;
+      std::vector<ATTRIBUTE_SET> aColorSet;
+      const size_t               nVertex = out.aPosition.size () / 3;
 
-      if (itColor != prim.attributes.cend ()  &&  nVertex > 0)
+      Attribute_Sets (prim, "COLOR_", aColorSet);
+
+      if (!aColorSet.empty ()  &&  nVertex > 0)
       {
-         const fastgltf::Accessor& accessor = asset.accessors[itColor->accessorIndex];
+         const fastgltf::Accessor& accessor = asset.accessors[aColorSet.front ().nAccessor];
 
          if (accessor.count == nVertex  &&  accessor.type == fastgltf::AccessorType::Vec4)
             Stream_Read<fastgltf::math::fvec4> (asset, accessor, out.aColor, 4, adapter);
@@ -790,13 +865,18 @@ namespace
             if (itNormal != prim.attributes.cend ())
                Stream_Read<fastgltf::math::fvec3> (asset, asset.accessors[itNormal->accessorIndex], out.aNormal, 3, adapter);
 
-            auto itTexCoord = prim.findAttribute ("TEXCOORD_0");
-            if (itTexCoord != prim.attributes.cend ())
-               Stream_Read<fastgltf::math::fvec2> (asset, asset.accessors[itTexCoord->accessorIndex], out.aTexCoord, 2, adapter);
+            std::vector<ATTRIBUTE_SET> aTexCoordSet;
+            const ATTRIBUTE_SET*       pTexCoord  = nullptr;
+            const ATTRIBUTE_SET*       pTexCoord1 = nullptr;
 
-            auto itTexCoord1 = prim.findAttribute ("TEXCOORD_1");
-            if (itTexCoord1 != prim.attributes.cend ())
-               Stream_Read<fastgltf::math::fvec2> (asset, asset.accessors[itTexCoord1->accessorIndex], out.aTexCoord1, 2, adapter);
+            Attribute_Sets (prim, "TEXCOORD_", aTexCoordSet);
+            TexCoord_Pick (aTexCoordSet, pTexCoord, pTexCoord1);
+
+            if (pTexCoord != nullptr)
+               Stream_Read<fastgltf::math::fvec2> (asset, asset.accessors[pTexCoord->nAccessor], out.aTexCoord, 2, adapter);
+
+            if (pTexCoord1 != nullptr)
+               Stream_Read<fastgltf::math::fvec2> (asset, asset.accessors[pTexCoord1->nAccessor], out.aTexCoord1, 2, adapter);
 
             auto itTangent = prim.findAttribute ("TANGENT");
             if (itTangent != prim.attributes.cend ())
@@ -1371,6 +1451,13 @@ namespace
       return bHas;
    }
 
+   // KHR_node_visibility is read by Visibility_Map, so a file may require it.
+   bool Json_HasLoaderExt (const char* pJson, size_t nJson)
+   {
+      return Json_HasVrmc (pJson, nJson)
+          ||  (pJson != nullptr  &&  std::string_view (pJson, nJson).find ("KHR_node_visibility") != std::string_view::npos);
+   }
+
    uint32_t U32LE_Read (const uint8_t* p)
    {
       return static_cast<uint32_t> (p[0])
@@ -1398,7 +1485,7 @@ namespace
          {
             bool bDrop = false;
             if (Item.is_string ())
-               bDrop = Extension_IsVrm (Item.get<std::string> ());
+               bDrop = Extension_IsVrm (Item.get<std::string> ())  ||  Item.get<std::string> () == "KHR_node_visibility";
             if (bDrop)
                bChanged = true;
             else
@@ -1618,6 +1705,37 @@ namespace
       }
    }
 
+   // KHR_node_visibility: fastgltf 0.9.0 does not know it, so the flag is read
+   // from the JSON. Nodes are indexed as in the asset.
+   void Visibility_Map (const uint8_t* pData, size_t nLen, GLTF_MODEL& model)
+   {
+      std::string sJson;
+
+      if (Json_FromBytes (pData, nLen, sJson)  &&  sJson.find ("KHR_node_visibility") != std::string::npos)
+      {
+         nlohmann::json j = nlohmann::json::parse (sJson, nullptr, false);
+
+         if (!j.is_discarded ()  &&  j.is_object ()  &&  j.contains ("nodes")  &&  j["nodes"].is_array ())
+         {
+            const nlohmann::json& aNode = j["nodes"];
+
+            for (size_t nI = 0; nI < aNode.size ()  &&  nI < model.aNode.size (); nI++)
+            {
+               const nlohmann::json& jNode = aNode[nI];
+
+               if (jNode.is_object ()  &&  jNode.contains ("extensions")  &&  jNode["extensions"].is_object ()
+                &&  jNode["extensions"].contains ("KHR_node_visibility"))
+               {
+                  const nlohmann::json& jVisibility = jNode["extensions"]["KHR_node_visibility"];
+
+                  if (jVisibility.is_object ()  &&  jVisibility.contains ("visible")  &&  jVisibility["visible"].is_boolean ())
+                     model.aNode[nI].bVisible = jVisibility["visible"].get<bool> ();
+               }
+            }
+         }
+      }
+   }
+
    void Vrm_Extras_Map (const uint8_t* pData, size_t nLen, GLTF_MODEL& model)
    {
       std::string sJson;
@@ -1779,7 +1897,7 @@ namespace
          if (nVersion == 2
           &&  nJsonType == 0x4E4F534A
           &&  20 + nJsonLen <= nLen
-          &&  Json_HasVrmc (reinterpret_cast<const char*> (pData + 20), nJsonLen))
+          &&  Json_HasLoaderExt (reinterpret_cast<const char*> (pData + 20), nJsonLen))
          {
             std::string sJson (reinterpret_cast<const char*> (pData + 20), nJsonLen);
             if (Json_AllowVrm (sJson))
@@ -1790,7 +1908,7 @@ namespace
             }
          }
       }
-      else if (pData  &&  nLen > 0  &&  Json_HasVrmc (reinterpret_cast<const char*> (pData), nLen))
+      else if (pData  &&  nLen > 0  &&  Json_HasLoaderExt (reinterpret_cast<const char*> (pData), nLen))
       {
          size_t nFirst = 0;
          while (nFirst < nLen  &&  std::isspace (static_cast<unsigned char> (pData[nFirst])))
@@ -1913,7 +2031,8 @@ static const fastgltf::Extensions s_eExtensions =
    | fastgltf::Extensions::KHR_texture_basisu
    | fastgltf::Extensions::EXT_texture_webp
    | fastgltf::Extensions::EXT_meshopt_compression
-   | fastgltf::Extensions::KHR_draco_mesh_compression;
+   | fastgltf::Extensions::KHR_draco_mesh_compression
+   | fastgltf::Extensions::KHR_accessor_float64;
 
 // An image a texture reads, by either of the indices Textures_Map follows.
 static bool Image_Used (const fastgltf::Asset& asset, size_t nImage)
@@ -2107,7 +2226,7 @@ bool GLTF::External_List (const uint8_t* pData, size_t nLen, std::vector<GLTF_EX
       if (expBuffer)
       {
          fastgltf::Parser pParser (s_eExtensions);
-         auto             expAsset = pParser.loadGltf (expBuffer.get (), std::filesystem::path (), fastgltf::Options::DecomposeNodeMatrices);
+         auto             expAsset = pParser.loadGltf (expBuffer.get (), std::filesystem::path (), fastgltf::Options::DecomposeNodeMatrices | fastgltf::Options::AllowDouble);
 
          if (expAsset)
          {
@@ -2186,7 +2305,7 @@ bool GLTF::Load (const uint8_t* pData, size_t nLen, GLTF_MODEL& model, std::stri
       if (expBuffer)
       {
          fastgltf::Parser pParser (s_eExtensions);
-         auto expAsset = pParser.loadGltf (expBuffer.get (), std::filesystem::path (), fastgltf::Options::DecomposeNodeMatrices);
+         auto expAsset = pParser.loadGltf (expBuffer.get (), std::filesystem::path (), fastgltf::Options::DecomposeNodeMatrices | fastgltf::Options::AllowDouble);
          if (expAsset)
          {
             fastgltf::Asset& asset = expAsset.get ();
@@ -2233,6 +2352,7 @@ bool GLTF::Load (const uint8_t* pData, size_t nLen, GLTF_MODEL& model, std::stri
                         if (!aNodeWeight[nI].empty ())
                            model.aNode[nI].aWeight = aNodeWeight[nI];
                      }
+                     Visibility_Map (pLoad, nLoad, model);
                      Morph_Prune (model);
                      Cameras_Map (asset, model);
                      Skins_Map (asset, model, adapter);

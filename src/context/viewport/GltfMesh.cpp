@@ -1363,22 +1363,23 @@ namespace
 
    void Node_Walk (GLTF_RENDER_MODEL& out, int nNode, const MAT4& matParent, const MAT4& matInstance)
    {
-      if (nNode < 0  ||  nNode >= static_cast<int> (out.model.aNode.size ()))
-         return;
-
-      const DEP::GLTF_NODE& node = out.model.aNode[nNode];
-      MAT4 matWorld = Mat4_Multiply (matParent, node.transform);
-
-      if (node.nMesh >= 0  &&  node.nMesh < static_cast<int> (out.model.aMesh.size ()))
+      if (nNode >= 0  &&  nNode < static_cast<int> (out.model.aNode.size ())  &&  out.model.aNode[nNode].bVisible)
       {
-         // A node with nSkin poses its mesh in joint space. Rest-pose verts stay
-         // in model space; GPU skinning applies aBonePalette. mWorld is only
-         // matInstance (Y-up convert).
-         Mesh_Emit (out, node.nMesh, matWorld, matInstance, node.nSkin, nNode);
-      }
+         const DEP::GLTF_NODE& node = out.model.aNode[nNode];
+         MAT4 matWorld = Mat4_Multiply (matParent, node.transform);
 
-      for (int nChild : node.aChild)
-         Node_Walk (out, nChild, matWorld, matInstance);
+         if (node.nMesh >= 0  &&  node.nMesh < static_cast<int> (out.model.aMesh.size ()))
+         {
+            // A node with nSkin poses its mesh in joint space. Rest-pose verts stay
+            // in model space; GPU skinning applies aBonePalette. mWorld is only
+            // matInstance (Y-up convert).
+            Mesh_Emit (out, node.nMesh, matWorld, matInstance, node.nSkin, nNode);
+         }
+
+         // A hidden node hides its whole subtree (KHR_node_visibility).
+         for (int nChild : node.aChild)
+            Node_Walk (out, nChild, matWorld, matInstance);
+      }
    }
 
    void TexCoord_FlipV_Unlit (DEP::GLTF_MODEL& model)

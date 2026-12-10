@@ -94,7 +94,22 @@ Extensions enabled on the parser so REQUIRED files are not rejected:
 `KHR_materials_clearcoat`, `KHR_materials_transmission`,
 `KHR_texture_transform`, `KHR_materials_unlit`,
 `KHR_texture_basisu`, `EXT_texture_webp`, `EXT_meshopt_compression`, and
-`KHR_draco_mesh_compression`. VRM 1.0 (`VRMC_vrm`, `VRMC_materials_mtoon`,
+`KHR_draco_mesh_compression`, and `KHR_accessor_float64` (with the parser's
+`AllowDouble` option), so DOUBLE accessors load and narrow to float.
+`KHR_node_visibility` is read from the JSON (fastgltf 0.9.0 does not know it)
+into `GLTF_NODE::bVisible`; it is removed from `extensionsRequired` like the
+VRM names, and a hidden node hides its whole subtree in
+`Gltf_Render_Model_Build`.
+
+glTF 2.1 files that stay within 2.0's container (a plain GLB version 2 or
+JSON file, `asset.version` "2.1") load. Indexed attributes may start at any set
+number and skip numbers: the two texcoord slots take `TEXCOORD_0` and
+`TEXCOORD_1` when present, else the next unused higher sets (slot 1 first); the
+color stream takes the lowest `COLOR_n`. Morph target deltas still read sets 0
+and 1 of `TEXCOORD` and `COLOR_0` only. `uid` values and `thumbnails` are
+ignored. Multiple scenes still work: `Load` draws the default scene (or
+`nScene`). HALF_FLOAT, INT64 and UINT64 accessors, GLB version 3, `files`,
+`externalAsset`, `shapes` and `boundingVolume` are not supported. VRM 1.0 (`VRMC_vrm`, `VRMC_materials_mtoon`,
 `VRMC_springBone`, `VRMC_node_constraint`, ...) is accepted by stripping those
 names from `extensionsRequired`. After the ordinary glTF tables are mapped,
 `Load` re-reads the JSON for VRM extras: `VRMC_materials_mtoon` marks a
@@ -132,7 +147,7 @@ A `GLTF_MODEL` is a faithful CPU image of the loaded asset's default scene:
 | `GLTF_ANIMATION` | One clip: `sName`, `dDuration` (last sampler input time), and `aChannel`. |
 | `GLTF_CHANNEL` | One node TRS track: `nNode`, `ePath` (`kTRANSLATION` / `kROTATION` / `kSCALE`), `eInterp` (`kLINEAR` / `kSTEP` / `kCUBIC`), `aTime`, and `aValue` (3 floats/key for T/S, 4 for R; cubic stores 3x that per key). |
 | `GLTF_MESH` | A list of `GLTF_PRIMITIVE` surfaces. |
-| `GLTF_PRIMITIVE` | One triangle or line surface: flat `aPosition` (xyz), optional `aNormal` (xyz) / `aTexCoord` (TEXCOORD_0) / `aTexCoord1` (TEXCOORD_1) / `aTangent` (xyzw) / `aColor` (COLOR_0 rgba), `aIndex` (uint32), `eTopology` (`kTRIANGLES` or `kLINES`), optional `aJoint` / `aWeight` (4 influences per vertex from `JOINTS_0` / `WEIGHTS_0`), `nMaterial` index (-1 = none), and a model-space AABB (`aBoundMin`/`aBoundMax`, `bBound`). Normals/texcoords/color/joints may be empty when the source omits them. glTF `LINES` stays a line list. `LINE_STRIP` and `LINE_LOOP` are expanded to the same list (`LINE_LOOP` adds the edge back to the first vertex). Triangle strips and fans load as triangle lists. Points, and Draco-compressed lines, strips and fans, are not loaded. Lines are not skinned. |
+| `GLTF_PRIMITIVE` | One triangle or line surface: flat `aPosition` (xyz), optional `aNormal` (xyz) / `aTexCoord` (TEXCOORD_0, else the lowest higher set) / `aTexCoord1` (TEXCOORD_1, else the next higher set) / `aTangent` (xyzw) / `aColor` (lowest COLOR_n, rgba), `aIndex` (uint32), `eTopology` (`kTRIANGLES` or `kLINES`), optional `aJoint` / `aWeight` (4 influences per vertex from `JOINTS_0` / `WEIGHTS_0`), `nMaterial` index (-1 = none), and a model-space AABB (`aBoundMin`/`aBoundMax`, `bBound`). Normals/texcoords/color/joints may be empty when the source omits them. glTF `LINES` stays a line list. `LINE_STRIP` and `LINE_LOOP` are expanded to the same list (`LINE_LOOP` adds the edge back to the first vertex). Triangle strips and fans load as triangle lists. Points, and Draco-compressed lines, strips and fans, are not loaded. Lines are not skinned. |
 | `GLTF_UVX` | Per-slot UV: `nTexCoord` (0 or 1) plus `KHR_texture_transform` `dOffset` / `dRotation` / `dScale` (identity when the extension is absent). |
 | `GLTF_MATERIAL` | Metallic-roughness PBR: `baseColor[4]`, `dMetallic`, `dRoughness`, `emissive[3]` (`emissiveFactor` times `KHR_materials_emissive_strength`), `shadeColor[3]` (MToon), texture indices `nBaseColorTexture` / `nEmissiveTexture` / `nMetallicRoughnessTexture` / `nNormalTexture` / `nOcclusionTexture` (-1 = none), `dNormalScale` / `dOcclusionStrength`, `dTransmission` (`KHR_materials_transmission` `transmissionFactor`, 0 when absent), per-slot `GLTF_UVX` (`nTexCoord` plus `KHR_texture_transform` offset/rotation/scale), `bUnlit` (`KHR_materials_unlit` without MToon), `bDoubleSided` (glTF `doubleSided`), `eAlpha` (`kOPAQUE` / `kMASK` / `kBLEND` from glTF `alphaMode`), and `dAlphaCutoff` (MASK only, glTF default 0.5). |
 | `GLTF_CONSTRAINT` | One `VRMC_node_constraint`: destination `nNode`, `nSource`, `eKind` (`kROTATION` / `kAIM` / `kROLL`), `nAxis` (aim: 0=+X .. 5=-Z; roll: 0=X, 1=Y, 2=Z), and `dWeight`. |

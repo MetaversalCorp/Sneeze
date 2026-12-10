@@ -200,6 +200,7 @@ namespace SNEEZE
          int              nMesh     = -1;         // index into GLTF_MODEL::aMesh, -1 = none
          int              nSkin     = -1;         // index into GLTF_MODEL::aSkin, -1 = none
          int              nCamera   = -1;         // index into GLTF_MODEL::aCamera, -1 = none
+         bool             bVisible  = true;       // KHR_node_visibility; false hides the node and its subtree
          std::vector<int> aChild;
          std::vector<float> aWeight;              // overrides the mesh's morph weights when non-empty
       };
