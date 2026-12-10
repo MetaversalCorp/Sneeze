@@ -7,6 +7,19 @@
 # only stamp invalidation: drop a dep's .done stamp when its recipe, a recipe
 # sidecar (filament-view-job.cmake, rmlui-element-lifetime.cmake), or the deps
 # CMakeLists changed, so the next -Deps rebuilds it.
+#
+# The CMakeLists check compares contents, not times, and leaves out the
+# SNEEZE_DEPS list: adding or removing a dep builds only that dep, while any
+# other edit still rebuilds every dep. The hash is kept beside the stamps; with
+# none recorded yet, the old rule applies (CMakeLists newer than the stamp).
+
+function Get-DepCMakeHash ([string] $DepsSourceDir) {
+   $text   = [IO.File]::ReadAllText((Join-Path $DepsSourceDir 'CMakeLists.txt')) -replace "`r`n", "`n"
+   $text   = [regex]::Replace($text, '(?ms)^set \(SNEEZE_DEPS\b.*?^\)', '')
+   $sha    = [Security.Cryptography.SHA256]::Create()
+   $result = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($text))) -replace '-', ''
+   return $result
+}
 
 function Update-DepStamps {
    param (
@@ -18,6 +31,10 @@ function Update-DepStamps {
    New-Item -ItemType Directory -Force -Path $StampDir | Out-Null
 
    $cmakeLists  = Get-Item (Join-Path $DepsSourceDir 'CMakeLists.txt')
+   $hashFile    = Join-Path $StampDir 'CMakeLists.hash'
+   $hash        = Get-DepCMakeHash $DepsSourceDir
+   $hashKnown   = Test-Path $hashFile
+   $hashChanged = $hashKnown -and ((Get-Content -Raw $hashFile).Trim() -ne $hash)
    $invalidated = New-Object 'System.Collections.Generic.List[string]'
 
    foreach ($dep in $Deps) {
@@ -46,8 +63,13 @@ function Update-DepStamps {
             $reason = 'recipe'
          }
       }
-      if (-not $reason -and $cmakeLists.LastWriteTimeUtc -gt $stampTime) {
-         $reason = 'CMakeLists'
+      if (-not $reason) {
+         if ($hashKnown) {
+            if ($hashChanged) { $reason = 'CMakeLists' }
+         }
+         elseif ($cmakeLists.LastWriteTimeUtc -gt $stampTime) {
+            $reason = 'CMakeLists'
+         }
       }
 
       if ($reason) {
@@ -59,4 +81,6 @@ function Update-DepStamps {
    if ($invalidated.Count -gt 0) {
       Write-Host "  Dep stamps cleared (newer CMake): $($invalidated -join ', ')"
    }
+
+   Set-Content -NoNewline -Path $hashFile -Value $hash
 }
