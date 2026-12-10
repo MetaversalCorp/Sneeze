@@ -2355,6 +2355,197 @@ static void TestSceneCameraMorph ()
    Check (bOk  &&  model.aMesh.size () == 1  &&  model.aMesh[0].aPrimitive.size () == 1  &&  model.aMesh[0].aPrimitive[0].aMorph.empty ()  &&  !model.aMesh[0].aPrimitive[0].bFlatNormal  &&  !model.aMesh[0].aPrimitive[0].aNormal.empty (), "Targets at rest everywhere are dropped and flat normals made at load");
 }
 
+static const char* s_szTriangleAccessor =
+   "{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"max\":[1.0,1.0,0.0],\"min\":[0.0,0.0,0.0]}";
+
+static void Triangle_Bin (std::vector<uint8_t>& aBin)
+{
+   const float aPos[9] = { 0.0f, 0.0f, 0.0f,  1.0f, 0.0f, 0.0f,  0.0f, 1.0f, 0.0f };
+
+   for (float fValue : aPos)
+      Bin_Float (aBin, fValue);
+}
+
+static void TestGltf21Attributes ()
+{
+   std::printf ("\n[Test 32] glTF 2.1 non-sequential TEXCOORD and COLOR sets\n");
+
+   std::vector<uint8_t> aBin;
+   Triangle_Bin (aBin);
+   const float aUv0[6] = { 0.0f, 0.0f,  1.0f, 0.0f,  0.0f, 1.0f };
+   const float aUv3[6] = { 0.5f, 0.5f,  0.25f, 0.75f,  0.75f, 0.25f };
+   for (float fValue : aUv0) Bin_Float (aBin, fValue);
+   for (float fValue : aUv3) Bin_Float (aBin, fValue);
+   for (int nI = 0; nI < 12; nI++) Bin_Float (aBin, (nI % 4 == 3) ? 1.0f : 0.5f);
+
+   const char* szJson =
+      "{"
+      "\"asset\":{\"version\":\"2.1\"},"
+      "\"scene\":0,\"scenes\":[{\"nodes\":[0]}],"
+      "\"nodes\":[{\"mesh\":0}],"
+      "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"TEXCOORD_0\":1,\"TEXCOORD_3\":2,\"COLOR_1\":3}}]}],"
+      "\"accessors\":["
+      "{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"max\":[1.0,1.0,0.0],\"min\":[0.0,0.0,0.0]},"
+      "{\"bufferView\":1,\"componentType\":5126,\"count\":3,\"type\":\"VEC2\"},"
+      "{\"bufferView\":2,\"componentType\":5126,\"count\":3,\"type\":\"VEC2\"},"
+      "{\"bufferView\":3,\"componentType\":5126,\"count\":3,\"type\":\"VEC4\"}"
+      "],"
+      "\"bufferViews\":["
+      "{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},"
+      "{\"buffer\":0,\"byteOffset\":36,\"byteLength\":24},"
+      "{\"buffer\":0,\"byteOffset\":60,\"byteLength\":24},"
+      "{\"buffer\":0,\"byteOffset\":84,\"byteLength\":48}"
+      "],"
+      "\"buffers\":[{\"byteLength\":132}]"
+      "}";
+
+   SNEEZE::DEP::GLTF_MODEL model;
+   std::string             sError;
+   std::vector<uint8_t>    aGlb = Glb_Pack (szJson, aBin);
+   bool                    bOk  = SNEEZE::DEP::GLTF::Load (aGlb.data (), aGlb.size (), model, sError);
+
+   Check (bOk, "A 2.1 file with TEXCOORD_3 and COLOR_1 parses");
+   if (!bOk)
+      std::printf ("    error: %s\n", sError.c_str ());
+
+   if (bOk  &&  !model.aMesh.empty ()  &&  !model.aMesh[0].aPrimitive.empty ())
+   {
+      const SNEEZE::DEP::GLTF_PRIMITIVE& prim = model.aMesh[0].aPrimitive[0];
+
+      Check (prim.aTexCoord.size () == 6  &&  prim.aTexCoord[2] == 1.0f, "TEXCOORD_0 fills the first slot");
+      Check (prim.aTexCoord1.size () == 6  &&  prim.aTexCoord1[0] == 0.5f, "TEXCOORD_3 fills the second slot");
+      Check (prim.aColor.size () == 12  &&  prim.aColor[0] == 0.5f, "COLOR_1 is read when COLOR_0 is absent");
+   }
+   else
+      Check (false, "The primitive was mapped");
+}
+
+static void TestGltf21NodeVisibility ()
+{
+   std::printf ("\n[Test 33] KHR_node_visibility\n");
+
+   std::vector<uint8_t> aBin;
+   Triangle_Bin (aBin);
+
+   std::string sJson =
+      "{"
+      "\"asset\":{\"version\":\"2.1\"},"
+      "\"extensionsUsed\":[\"KHR_node_visibility\"],"
+      "\"extensionsRequired\":[\"KHR_node_visibility\"],"
+      "\"scene\":0,\"scenes\":[{\"nodes\":[0,1]}],"
+      "\"nodes\":[{\"mesh\":0},{\"mesh\":0,\"children\":[2],\"extensions\":{\"KHR_node_visibility\":{\"visible\":false}}},{\"mesh\":0}],"
+      "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}]}],"
+      "\"accessors\":[";
+   sJson += s_szTriangleAccessor;
+   sJson += "],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36}],\"buffers\":[{\"byteLength\":36}]}";
+
+   SNEEZE::DEP::GLTF_MODEL model;
+   std::string             sError;
+   std::vector<uint8_t>    aGlb = Glb_Pack (sJson, aBin);
+   bool                    bOk  = SNEEZE::DEP::GLTF::Load (aGlb.data (), aGlb.size (), model, sError);
+
+   Check (bOk, "A file requiring KHR_node_visibility loads");
+   if (!bOk)
+      std::printf ("    error: %s\n", sError.c_str ());
+
+   Check (bOk  &&  model.aNode.size () == 3  &&  model.aNode[0].bVisible  &&  !model.aNode[1].bVisible  &&  model.aNode[2].bVisible, "Only the node marked hidden is hidden");
+
+   SNEEZE::GLTF_RENDER_MODEL render;
+   MAT4                      matIdentity = Mat4_Identity ();
+   bool                      bBuilt      = bOk  &&  SNEEZE::Gltf_Render_Model_Build (std::move (model), matIdentity, render);
+
+   Check (bBuilt  &&  !render.aMesh.empty ()  &&  render.aMesh[0].uCount_Vertex == 3, "The hidden node and its child draw nothing");
+}
+
+static void TestGltf21Accessors ()
+{
+   std::printf ("\n[Test 34] glTF 2.1 accessor types\n");
+
+   std::vector<uint8_t> aBin;
+   const double aPos[9] = { 0.0, 0.0, 0.0,  1.0, 0.0, 0.0,  0.0, 1.0, 0.0 };
+   Bin_Append (aBin, aPos, sizeof (aPos));
+
+   const char* szDouble =
+      "{"
+      "\"asset\":{\"version\":\"2.1\"},"
+      "\"scene\":0,\"scenes\":[{\"nodes\":[0]}],"
+      "\"nodes\":[{\"mesh\":0}],"
+      "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}]}],"
+      "\"accessors\":[{\"bufferView\":0,\"componentType\":5130,\"count\":3,\"type\":\"VEC3\"}],"
+      "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":72}],"
+      "\"buffers\":[{\"byteLength\":72}]"
+      "}";
+
+   SNEEZE::DEP::GLTF_MODEL model;
+   std::string             sError;
+   std::vector<uint8_t>    aGlb = Glb_Pack (szDouble, aBin);
+   bool                    bOk  = SNEEZE::DEP::GLTF::Load (aGlb.data (), aGlb.size (), model, sError);
+
+   Check (bOk, "A DOUBLE position accessor loads");
+   if (!bOk)
+      std::printf ("    error: %s\n", sError.c_str ());
+   Check (bOk  &&  !model.aMesh.empty ()  &&  !model.aMesh[0].aPrimitive.empty ()
+       &&  model.aMesh[0].aPrimitive[0].aPosition.size () == 9  &&  model.aMesh[0].aPrimitive[0].aPosition[3] == 1.0f, "DOUBLE positions narrow to float");
+
+   std::vector<uint8_t> aBinF;
+   Triangle_Bin (aBinF);
+   Bin_Append (aBinF, aPos, 8);
+
+   const char* szHalf =
+      "{"
+      "\"asset\":{\"version\":\"2.1\"},"
+      "\"scene\":0,\"scenes\":[{\"nodes\":[0]}],"
+      "\"nodes\":[{\"mesh\":0}],"
+      "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}]}],"
+      "\"accessors\":["
+      "{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"max\":[1.0,1.0,0.0],\"min\":[0.0,0.0,0.0]},"
+      "{\"bufferView\":1,\"componentType\":5131,\"count\":4,\"type\":\"SCALAR\"},"
+      "{\"bufferView\":1,\"componentType\":5134,\"count\":1,\"type\":\"SCALAR\"}"
+      "],"
+      "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},{\"buffer\":0,\"byteOffset\":36,\"byteLength\":8}],"
+      "\"buffers\":[{\"byteLength\":44}]"
+      "}";
+
+   SNEEZE::DEP::GLTF_MODEL modelHalf;
+   std::vector<uint8_t>    aGlbHalf = Glb_Pack (szHalf, aBinF);
+   bOk = SNEEZE::DEP::GLTF::Load (aGlbHalf.data (), aGlbHalf.size (), modelHalf, sError);
+   Check (bOk, "Unused HALF_FLOAT and INT64 accessors do not stop the file loading");
+   if (!bOk)
+      std::printf ("    error: %s\n", sError.c_str ());
+}
+
+static void TestGltf21Ignored ()
+{
+   std::printf ("\n[Test 35] glTF 2.1 uids, thumbnails, promoted extensions, multiple scenes\n");
+
+   std::vector<uint8_t> aBin;
+   Triangle_Bin (aBin);
+
+   std::string sJson =
+      "{"
+      "\"asset\":{\"version\":\"2.1\",\"uid\":\"urn:uuid:00000000-0000-0000-0000-000000000001\"},"
+      "\"thumbnails\":[{\"uri\":\"thumb.png\"}],"
+      "\"extensionsUsed\":[\"EXT_texture_webp\",\"KHR_materials_emissive_strength\",\"KHR_mesh_quantization\"],"
+      "\"extensionsRequired\":[\"EXT_texture_webp\",\"KHR_materials_emissive_strength\",\"KHR_mesh_quantization\"],"
+      "\"scene\":1,\"scenes\":[{\"nodes\":[0],\"uid\":\"a\"},{\"nodes\":[1],\"uid\":\"b\"}],"
+      "\"nodes\":[{\"mesh\":0,\"uid\":\"n0\"},{\"mesh\":0,\"uid\":\"n1\"}],"
+      "\"materials\":[{\"emissiveFactor\":[1.0,1.0,1.0],\"extensions\":{\"KHR_materials_emissive_strength\":{\"emissiveStrength\":4.0}}}],"
+      "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"material\":0}]}],"
+      "\"accessors\":[";
+   sJson += s_szTriangleAccessor;
+   sJson += "],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36}],\"buffers\":[{\"byteLength\":36}]}";
+
+   SNEEZE::DEP::GLTF_MODEL model;
+   std::string             sError;
+   std::vector<uint8_t>    aGlb = Glb_Pack (sJson, aBin);
+   bool                    bOk  = SNEEZE::DEP::GLTF::Load (aGlb.data (), aGlb.size (), model, sError);
+
+   Check (bOk, "uids, thumbnails and the promoted extensions load");
+   if (!bOk)
+      std::printf ("    error: %s\n", sError.c_str ());
+   Check (bOk  &&  model.aRoot.size () == 1  &&  model.aRoot[0] == 1, "The default scene is the one drawn");
+}
+
 int RunGltfTests (int /*nArgc*/, char** /*aArgv*/)
 {
    std::printf ("=== glTF Loader Test Suite ===\n");
@@ -2388,6 +2579,10 @@ int RunGltfTests (int /*nArgc*/, char** /*aArgv*/)
    TestLinePrimitives ();
    TestGltfCore ();
    TestSceneCameraMorph ();
+   TestGltf21Attributes ();
+   TestGltf21NodeVisibility ();
+   TestGltf21Accessors ();
+   TestGltf21Ignored ();
 
    std::printf ("\n=== Results: %d passed, %d failed ===\n", nPassed, nFailed);
 
