@@ -569,7 +569,9 @@ namespace
          if (Sel.adEye != nullptr)
             dDist = std::max (0.0, Vec_Distance (Sel.adEye, adCenter) - dRadius);
 
-         dError = Tile.dGeometricError * Mat4_MaxScale (mVolume);
+         dError = Tile.dGeometricError;
+         if (!Tileset.bError_Metres)
+            dError *= Mat4_MaxScale (mVolume);
          if (dError > 0.0  &&  Sel.adEye != nullptr)
             dSse = dError * Sel.dPixelPerRad / std::max (dDist, 1.0e-7);
 
@@ -584,6 +586,565 @@ namespace
    }
 }
 
+static MAT4 Mat4_Identity ()
+{
+   MAT4 m = {};
+
+   m.d[0] = m.d[5] = m.d[10] = m.d[15] = 1.0;
+
+   return m;
+}
+
+// Rx(+90): glTF (x, y, z) -> Sneeze (x, -z, y), or its inverse.
+static MAT4 Mat4_YUp (bool bInverse)
+{
+   MAT4 m = {};
+
+   m.d[0]  = 1.0;
+   m.d[6]  = bInverse ? -1.0 : 1.0;
+   m.d[9]  = bInverse ? 1.0 : -1.0;
+   m.d[15] = 1.0;
+
+   return m;
+}
+
+static MAT4 Mat4_TRS (const double* aT, const double* aR, const double* aS)
+{
+   const double x = aR[0];
+   const double y = aR[1];
+   const double z = aR[2];
+   const double w = aR[3];
+   MAT4         m = {};
+
+   m.d[0]  = (1.0 - 2.0 * (y * y + z * z)) * aS[0];
+   m.d[1]  = (2.0 * (x * y + w * z)) * aS[0];
+   m.d[2]  = (2.0 * (x * z - w * y)) * aS[0];
+   m.d[4]  = (2.0 * (x * y - w * z)) * aS[1];
+   m.d[5]  = (1.0 - 2.0 * (x * x + z * z)) * aS[1];
+   m.d[6]  = (2.0 * (y * z + w * x)) * aS[1];
+   m.d[8]  = (2.0 * (x * z + w * y)) * aS[2];
+   m.d[9]  = (2.0 * (y * z - w * x)) * aS[2];
+   m.d[10] = (1.0 - 2.0 * (x * x + y * y)) * aS[2];
+   m.d[12] = aT[0];
+   m.d[13] = aT[1];
+   m.d[14] = aT[2];
+   m.d[15] = 1.0;
+
+   return m;
+}
+
+static bool Json_Number_Array (const json& jValue, int nCount, double* adOut)
+{
+   bool bOk = jValue.is_array ()  &&  static_cast<int> (jValue.size ()) >= nCount;
+
+   for (int nI = 0; bOk  &&  nI < nCount; nI++)
+      bOk = jValue[nI].is_number ();
+
+   if (bOk)
+   {
+      for (int nI = 0; nI < nCount; nI++)
+         adOut[nI] = jValue[nI].get<double> ();
+   }
+
+   return bOk;
+}
+
+static bool Extension_Named (const json& jDoc, const char* szList, const char* szName)
+{
+   bool bFound = false;
+
+   if (jDoc.contains (szList)  &&  jDoc[szList].is_array ())
+   {
+      for (const json& jItem : jDoc[szList])
+      {
+         if (jItem.is_string ()  &&  jItem.get<std::string> () == szName)
+            bFound = true;
+      }
+   }
+
+   return bFound;
+}
+
+static bool Document_Json (const uint8_t* pData, size_t nLen, json& jDoc)
+{
+   bool           bOk   = false;
+   const uint8_t* pByte = pData;
+   size_t         nByte = nLen;
+
+   jDoc = json ();
+
+   if (pByte != nullptr  &&  nByte >= 3  &&  pByte[0] == 0xEF  &&  pByte[1] == 0xBB  &&  pByte[2] == 0xBF)
+   {
+      pByte += 3;
+      nByte -= 3;
+   }
+
+   if (pByte != nullptr  &&  nByte >= 12
+    &&  pByte[0] == 'g'  &&  pByte[1] == 'l'  &&  pByte[2] == 'T'  &&  pByte[3] == 'F')
+   {
+      const uint32_t nVersion = Read_U32_Le (pByte + 4);
+      const uint8_t* pJson    = nullptr;
+      uint64_t       nJson    = 0;
+
+      if (nVersion == 2  &&  nByte >= 20  &&  Read_U32_Le (pByte + 16) == 0x4E4F534A)
+      {
+         nJson = Read_U32_Le (pByte + 12);
+         pJson = pByte + 20;
+      }
+      else if (nVersion == 3  &&  nByte >= 32  &&  Read_U32_Le (pByte + 16) == 0x4E4F534A  &&  Read_U32_Le (pByte + 20) == 0)
+      {
+         nJson = static_cast<uint64_t> (Read_U32_Le (pByte + 24)) | (static_cast<uint64_t> (Read_U32_Le (pByte + 28)) << 32);
+         pJson = pByte + 32;
+      }
+
+      if (pJson != nullptr  &&  nJson <= nByte  &&  static_cast<uint64_t> (pJson - pByte) + nJson <= nByte)
+      {
+         static const char szMark[] = "3DTILES_tileset";
+         const uint8_t*    pEnd     = pJson + static_cast<size_t> (nJson);
+
+         // A content GLB without the extension is not a tileset; skip parsing it.
+         if (std::search (pJson, pEnd, szMark, szMark + sizeof (szMark) - 1) != pEnd)
+         {
+            jDoc = json::parse (pJson, pEnd, nullptr, false);
+            bOk  = !jDoc.is_discarded ()  &&  jDoc.is_object ();
+         }
+      }
+   }
+   else if (pByte != nullptr  &&  nByte > 0)
+   {
+      jDoc = json::parse (pByte, pByte + nByte, nullptr, false);
+      bOk  = !jDoc.is_discarded ()  &&  jDoc.is_object ();
+   }
+
+   return bOk;
+}
+
+// A box or a sphere, reduced to one sphere in the node's local space.
+static bool Volume_20 (const json& jShapes, const json& jVolume, double adCenter[3], double& dRadius, std::string& sError)
+{
+   bool bOk = false;
+
+   adCenter[0] = adCenter[1] = adCenter[2] = 0.0;
+   dRadius = 0.0;
+
+   if (!jVolume.is_object ()  ||  !jVolume.contains ("shape")  ||  !jVolume["shape"].is_number ()  ||  !jShapes.is_array ())
+      sError = "3D Tiles 2.0 tile has no bounding volume";
+   else
+   {
+      const int nShape = jVolume["shape"].get<int> ();
+
+      if (nShape < 0  ||  nShape >= static_cast<int> (jShapes.size ())  ||  !jShapes[nShape].is_object ()
+       ||  !jShapes[nShape].contains ("type")  ||  !jShapes[nShape]["type"].is_string ())
+         sError = "3D Tiles 2.0 bounding volume shape is out of range";
+      else
+      {
+         const json&       jShape = jShapes[nShape];
+         const std::string sType  = jShape["type"].get<std::string> ();
+         double            aT[3]  = { 0.0, 0.0, 0.0 };
+         double            aR[4]  = { 0.0, 0.0, 0.0, 1.0 };
+         double            aS[3]  = { 1.0, 1.0, 1.0 };
+         bool              bRead  = true;
+
+         if (jVolume.contains ("translation"))
+            bRead = Json_Number_Array (jVolume["translation"], 3, aT);
+         if (bRead  &&  jVolume.contains ("rotation"))
+            bRead = Json_Number_Array (jVolume["rotation"], 4, aR);
+         if (bRead  &&  jVolume.contains ("scale"))
+            bRead = Json_Number_Array (jVolume["scale"], 3, aS);
+
+         if (!bRead)
+            sError = "3D Tiles 2.0 bounding volume transform is not numeric";
+         else if (sType == "sphere")
+         {
+            const json&  jBody  = jShape.contains ("sphere")  &&  jShape["sphere"].is_object () ? jShape["sphere"] : jShape;
+            const MAT4   m       = Mat4_TRS (aT, aR, aS);
+            const double dScale  = Mat4_MaxScale (m);
+            double       adOrigin[3] = { 0.0, 0.0, 0.0 };
+
+            dRadius = jBody.contains ("radius")  &&  jBody["radius"].is_number () ? jBody["radius"].get<double> () : 0.5;
+            Mat4_Point (m, adOrigin, adCenter);
+            dRadius *= dScale;
+            bOk = dRadius >= 0.0;
+            if (!bOk)
+               sError = "3D Tiles 2.0 sphere radius is negative";
+         }
+         else if (sType == "box")
+         {
+            const json& jBody = jShape.contains ("box")  &&  jShape["box"].is_object () ? jShape["box"] : jShape;
+            double      aSize[3] = { 1.0, 1.0, 1.0 };
+            double      dMin[3] = { 1.0e300, 1.0e300, 1.0e300 };
+            double      dMax[3] = { -1.0e300, -1.0e300, -1.0e300 };
+            const MAT4  m = Mat4_TRS (aT, aR, aS);
+
+            if (jBody.contains ("size")  &&  !Json_Number_Array (jBody["size"], 3, aSize))
+               sError = "3D Tiles 2.0 box size is not numeric";
+            else
+            {
+               for (int nCorner = 0; nCorner < 8; nCorner++)
+               {
+                  double adIn[3];
+                  double adOut[3];
+
+                  adIn[0] = ((nCorner & 1) ? 0.5 : -0.5) * aSize[0];
+                  adIn[1] = ((nCorner & 2) ? 0.5 : -0.5) * aSize[1];
+                  adIn[2] = ((nCorner & 4) ? 0.5 : -0.5) * aSize[2];
+                  Mat4_Point (m, adIn, adOut);
+
+                  for (int nAxis = 0; nAxis < 3; nAxis++)
+                  {
+                     if (adOut[nAxis] < dMin[nAxis]) dMin[nAxis] = adOut[nAxis];
+                     if (adOut[nAxis] > dMax[nAxis]) dMax[nAxis] = adOut[nAxis];
+                  }
+               }
+
+               adCenter[0] = 0.5 * (dMin[0] + dMax[0]);
+               adCenter[1] = 0.5 * (dMin[1] + dMax[1]);
+               adCenter[2] = 0.5 * (dMin[2] + dMax[2]);
+               dRadius = 0.5 * std::sqrt ((dMax[0] - dMin[0]) * (dMax[0] - dMin[0]) + (dMax[1] - dMin[1]) * (dMax[1] - dMin[1]) + (dMax[2] - dMin[2]) * (dMax[2] - dMin[2]));
+               bOk = true;
+            }
+         }
+         else
+            sError = "3D Tiles 2.0 bounding volume must be a box or a sphere";
+      }
+   }
+
+   return bOk;
+}
+
+static bool Node_Matrix (const json& jNode, MAT4& mOut, std::string& sError)
+{
+   bool bOk = true;
+
+   mOut = Mat4_Identity ();
+
+   if (jNode.contains ("matrix"))
+   {
+      double adM[16];
+
+      bOk = Json_Number_Array (jNode["matrix"], 16, adM);
+      if (bOk)
+      {
+         for (int nI = 0; nI < 16; nI++)
+            mOut.d[nI] = adM[nI];
+      }
+      else
+         sError = "3D Tiles 2.0 node matrix is not 16 numbers";
+   }
+   else
+   {
+      double aT[3] = { 0.0, 0.0, 0.0 };
+      double aR[4] = { 0.0, 0.0, 0.0, 1.0 };
+      double aS[3] = { 1.0, 1.0, 1.0 };
+
+      if (jNode.contains ("translation"))
+         bOk = Json_Number_Array (jNode["translation"], 3, aT);
+      if (bOk  &&  jNode.contains ("rotation"))
+         bOk = Json_Number_Array (jNode["rotation"], 4, aR);
+      if (bOk  &&  jNode.contains ("scale"))
+         bOk = Json_Number_Array (jNode["scale"], 3, aS);
+
+      if (bOk)
+         mOut = Mat4_TRS (aT, aR, aS);
+      else
+         sError = "3D Tiles 2.0 node transform is not numeric";
+   }
+
+   return bOk;
+}
+
+static bool Content_20 (const json& jDoc, const json& jNode, const std::string& sBase, std::string& sUrl, std::string& sError)
+{
+   bool bOk = true;
+
+   sUrl.clear ();
+
+   if (jNode.contains ("externalAsset"))
+   {
+      if (!jNode["externalAsset"].is_number ()  ||  !jDoc.contains ("externalAssets")  ||  !jDoc["externalAssets"].is_array ())
+      {
+         sError = "3D Tiles 2.0 external asset is out of range";
+         bOk    = false;
+      }
+      else
+      {
+         const int nAsset = jNode["externalAsset"].get<int> ();
+
+         if (nAsset < 0  ||  nAsset >= static_cast<int> (jDoc["externalAssets"].size ())  ||  !jDoc["externalAssets"][nAsset].is_object ()
+          ||  !jDoc["externalAssets"][nAsset].contains ("file")  ||  !jDoc["externalAssets"][nAsset]["file"].is_number ()
+          ||  !jDoc.contains ("files")  ||  !jDoc["files"].is_array ())
+         {
+            sError = "3D Tiles 2.0 external asset is out of range";
+            bOk    = false;
+         }
+         else
+         {
+            const int nFile = jDoc["externalAssets"][nAsset]["file"].get<int> ();
+
+            if (nFile < 0  ||  nFile >= static_cast<int> (jDoc["files"].size ())  ||  !jDoc["files"][nFile].is_object ())
+            {
+               sError = "3D Tiles 2.0 external asset file is out of range";
+               bOk    = false;
+            }
+            else if (!jDoc["files"][nFile].contains ("uri")  ||  !jDoc["files"][nFile]["uri"].is_string ())
+            {
+               sError = "3D Tiles 2.0 content packaged in the tileset is not loaded";
+               bOk    = false;
+            }
+            else
+               sUrl = UrlResolve::Resolve (sBase, jDoc["files"][nFile]["uri"].get<std::string> ());
+         }
+      }
+   }
+
+   return bOk;
+}
+
+static bool Inherit_20 (TILESET& Tileset, std::vector<int8_t>& aSet, int nNode, bool bParent, bool bHaveParent, int nDepth, std::string& sError)
+{
+   bool bOk = nNode >= 0  &&  nNode < static_cast<int> (Tileset.aTile.size ());
+
+   if (!bOk)
+      sError = "3D Tiles 2.0 child is out of range";
+   else if (nDepth > 64)
+   {
+      sError = "3D Tiles 2.0 tree is too deep";
+      bOk    = false;
+   }
+   else if (aSet[static_cast<size_t> (nNode)] == 2)
+      bOk = true;
+   else
+   {
+      TILE& Tile = Tileset.aTile[static_cast<size_t> (nNode)];
+
+      if (aSet[static_cast<size_t> (nNode)] == 0)
+      {
+         if (!bHaveParent)
+         {
+            sError = "3D Tiles 2.0 root tile has no refine";
+            bOk    = false;
+         }
+         else
+            Tile.bAdditive = bParent;
+      }
+
+      aSet[static_cast<size_t> (nNode)] = 2;
+
+      for (size_t nChild = 0; bOk  &&  nChild < Tile.aChild.size (); nChild++)
+         bOk = Inherit_20 (Tileset, aSet, Tile.aChild[nChild], Tile.bAdditive, true, nDepth + 1, sError);
+   }
+
+   return bOk;
+}
+
+// A glTF 2.1 document carrying 3DTILES_tileset. NOT when it is not one.
+static eTILESET_PARSE Tileset_Load_20 (const json& jDoc, const std::string& sBaseUrl, TILESET& Tileset, std::string& sError)
+{
+   eTILESET_PARSE eResult = kTILESET_PARSE_NOT;
+
+   if (Extension_Named (jDoc, "extensionsUsed", "3DTILES_tileset")  ||  Extension_Named (jDoc, "extensionsRequired", "3DTILES_tileset"))
+   {
+      bool bOk = true;
+
+      eResult = kTILESET_PARSE_ERROR;
+      Tileset = TILESET ();
+      Tileset.bError_Metres = true;
+
+      if (jDoc.contains ("extensionsRequired")  &&  jDoc["extensionsRequired"].is_array ())
+      {
+         for (const json& jItem : jDoc["extensionsRequired"])
+         {
+            if (bOk  &&  jItem.is_string ()  &&  jItem.get<std::string> () != "3DTILES_tileset")
+            {
+               sError = "3D Tiles 2.0 requires " + jItem.get<std::string> () + ", which is not loaded";
+               bOk    = false;
+            }
+         }
+      }
+
+      if (bOk  &&  jDoc.contains ("extensions")  &&  jDoc["extensions"].is_object ()  &&  jDoc["extensions"].contains ("EXT_geospatial_crs"))
+      {
+         sError = "a geocentric 3D Tiles 2.0 tileset is not placed";
+         bOk    = false;
+      }
+
+      if (bOk  &&  jDoc.contains ("extensions")  &&  jDoc["extensions"].is_object ()
+       &&  jDoc["extensions"].contains ("3DTILES_tileset")  &&  jDoc["extensions"]["3DTILES_tileset"].is_object ()
+       &&  jDoc["extensions"]["3DTILES_tileset"].contains ("geometricError"))
+      {
+         const json& jError = jDoc["extensions"]["3DTILES_tileset"]["geometricError"];
+
+         if (!jError.is_number ()  ||  jError.get<double> () < 0.0)
+         {
+            sError = "3D Tiles 2.0 tileset geometricError is not a positive length";
+            bOk    = false;
+         }
+         else
+            Tileset.dGeometricError = jError.get<double> ();
+      }
+
+      int nRoot = -1;
+
+      if (bOk)
+      {
+         if (!jDoc.contains ("scene")  ||  !jDoc["scene"].is_number ()  ||  !jDoc.contains ("scenes")  ||  !jDoc["scenes"].is_array ())
+         {
+            sError = "3D Tiles 2.0 document has no scene";
+            bOk    = false;
+         }
+         else
+         {
+            const int nScene = jDoc["scene"].get<int> ();
+
+            if (nScene < 0  ||  nScene >= static_cast<int> (jDoc["scenes"].size ())  ||  !jDoc["scenes"][nScene].is_object ()
+             ||  !jDoc["scenes"][nScene].contains ("nodes")  ||  !jDoc["scenes"][nScene]["nodes"].is_array ()
+             ||  jDoc["scenes"][nScene]["nodes"].size () != 1  ||  !jDoc["scenes"][nScene]["nodes"][0].is_number ())
+            {
+               sError = "3D Tiles 2.0 scene must have one root node";
+               bOk    = false;
+            }
+            else
+               nRoot = jDoc["scenes"][nScene]["nodes"][0].get<int> ();
+         }
+      }
+
+      const json  jEmpty = json::array ();
+      const json  jNull;
+      const json& aNode  = (bOk  &&  jDoc.contains ("nodes")  &&  jDoc["nodes"].is_array ()) ? jDoc["nodes"] : jEmpty;
+      std::vector<int8_t> aRefine;
+
+      if (bOk  &&  (nRoot < 0  ||  nRoot >= static_cast<int> (aNode.size ())))
+      {
+         sError = "3D Tiles 2.0 scene must have one root node";
+         bOk    = false;
+      }
+
+      for (size_t nI = 0; bOk  &&  nI < aNode.size (); nI++)
+      {
+         TILE  Tile;
+         json  jExt = json::object ();
+
+         if (!aNode[nI].is_object ())
+         {
+            sError = "3D Tiles 2.0 node is not an object";
+            bOk    = false;
+         }
+         else if (aNode[nI].contains ("mesh"))
+         {
+            sError = "3D Tiles 2.0 tile must not embed a mesh";
+            bOk    = false;
+         }
+         else if (!aNode[nI].contains ("extensions")  ||  !aNode[nI]["extensions"].is_object ()
+               ||  !aNode[nI]["extensions"].contains ("3DTILES_tileset")  ||  !aNode[nI]["extensions"]["3DTILES_tileset"].is_object ())
+         {
+            sError = "3D Tiles 2.0 node has no 3DTILES_tileset extension";
+            bOk    = false;
+         }
+         else if (aNode[nI]["extensions"].contains ("EXT_georeference"))
+         {
+            sError = "a geocentric 3D Tiles 2.0 tileset is not placed";
+            bOk    = false;
+         }
+         else
+         {
+            std::string sUrl;
+            int8_t      nSet = 0;
+
+            jExt = aNode[nI]["extensions"]["3DTILES_tileset"];
+
+            if (!jExt.contains ("geometricError")  ||  !jExt["geometricError"].is_number ()  ||  jExt["geometricError"].get<double> () < 0.0)
+            {
+               sError = "3D Tiles 2.0 tile has no geometricError";
+               bOk    = false;
+            }
+            else
+               Tile.dGeometricError = jExt["geometricError"].get<double> ();
+
+            if (bOk  &&  jExt.contains ("refine"))
+            {
+               if (!jExt["refine"].is_string ())
+               {
+                  sError = "3D Tiles 2.0 refine is not ADD or REPLACE";
+                  bOk    = false;
+               }
+               else
+               {
+                  const std::string sRefine = jExt["refine"].get<std::string> ();
+
+                  if (sRefine != "ADD"  &&  sRefine != "REPLACE")
+                  {
+                     sError = "3D Tiles 2.0 refine is not ADD or REPLACE";
+                     bOk    = false;
+                  }
+                  else
+                  {
+                     Tile.bAdditive = (sRefine == "ADD");
+                     nSet = 1;
+                  }
+               }
+            }
+
+            if (bOk  &&  aNode[nI]["extensions"].contains ("3DTILES_implicit_tiling"))
+               Tileset.bImplicit = true;
+
+            if (bOk  &&  !Node_Matrix (aNode[nI], Tile.mTransform, sError))
+               bOk = false;
+
+            if (bOk  &&  !Volume_20 (jDoc.contains ("shapes") ? jDoc["shapes"] : jEmpty, aNode[nI].contains ("boundingVolume") ? aNode[nI]["boundingVolume"] : jNull, Tile.adCenter, Tile.dRadius, sError))
+               bOk = false;
+
+            // The document is glTF Y-up: conjugate each tile into Sneeze's Z-up.
+            if (bOk)
+            {
+               double adLocal[3] = { Tile.adCenter[0], Tile.adCenter[1], Tile.adCenter[2] };
+
+               Mat4_Point (Mat4_YUp (false), adLocal, Tile.adCenter);
+               Tile.mTransform = Mat4_Multiply (Mat4_Multiply (Mat4_YUp (false), Tile.mTransform), Mat4_YUp (true));
+            }
+
+            if (bOk  &&  !Content_20 (jDoc, aNode[nI], sBaseUrl, sUrl, sError))
+               bOk = false;
+
+            if (bOk  &&  !sUrl.empty ())
+               Tile.aContent.push_back (sUrl);
+
+            if (bOk  &&  aNode[nI].contains ("children")  &&  aNode[nI]["children"].is_array ())
+            {
+               for (const json& jChild : aNode[nI]["children"])
+               {
+                  if (!jChild.is_number ())
+                  {
+                     sError = "3D Tiles 2.0 child is out of range";
+                     bOk    = false;
+                  }
+                  else
+                     Tile.aChild.push_back (jChild.get<int> ());
+               }
+            }
+
+            if (bOk)
+            {
+               Tileset.aTile.push_back (std::move (Tile));
+               aRefine.push_back (nSet);
+            }
+         }
+      }
+
+      if (bOk)
+         bOk = Inherit_20 (Tileset, aRefine, nRoot, false, false, 0, sError);
+
+      if (bOk)
+      {
+         Tileset.nRoot = nRoot;
+         eResult = kTILESET_PARSE_OK;
+      }
+      else
+         Tileset = TILESET ();
+   }
+
+   return eResult;
+}
+
 eTILESET_PARSE SNEEZE::Tileset_Load (const uint8_t* pData, size_t nLen, const std::string& sBaseUrl, TILESET& Tileset, std::string& sError)
 {
    eTILESET_PARSE eResult = kTILESET_PARSE_NOT;
@@ -593,54 +1154,52 @@ eTILESET_PARSE SNEEZE::Tileset_Load (const uint8_t* pData, size_t nLen, const st
 
    if (pData != nullptr  &&  nLen > 0)
    {
-      const uint8_t* pByte = pData;
-      size_t         nByte = nLen;
+      json jDoc;
 
-      if (nByte >= 3  &&  pByte[0] == 0xEF  &&  pByte[1] == 0xBB  &&  pByte[2] == 0xBF)
+      try
       {
-         pByte += 3;
-         nByte -= 3;
+         if (Document_Json (pData, nLen, jDoc))
+         {
+            eResult = Tileset_Load_20 (jDoc, sBaseUrl, Tileset, sError);
+
+            if (eResult == kTILESET_PARSE_NOT  &&  jDoc.contains ("root")  &&  jDoc["root"].is_object ()  &&  jDoc["root"].contains ("boundingVolume")  &&  jDoc["root"]["boundingVolume"].is_object ())
+            {
+               eResult = kTILESET_PARSE_ERROR;
+
+               if (jDoc.contains ("asset")  &&  jDoc["asset"].is_object ())
+               {
+                  const json& jAsset = jDoc["asset"];
+
+                  if (jAsset.contains ("gltfUpAxis")  &&  jAsset["gltfUpAxis"].is_string ())
+                     Tileset.bContentZUp = (jAsset["gltfUpAxis"].get<std::string> () == "Z");
+               }
+
+               int nRoot = Parse_Tile (jDoc["root"], sBaseUrl, false, Tileset);
+
+               if (nRoot >= 0)
+               {
+                  Tileset.nRoot = nRoot;
+                  eResult = kTILESET_PARSE_OK;
+               }
+               else
+               {
+                  sError = "tileset root could not be read";
+                  Tileset = TILESET ();
+               }
+            }
+         }
       }
-
-      json jDoc = json::parse (pByte, pByte + nByte, nullptr, false);
-
-      if (!jDoc.is_discarded ()  &&  jDoc.is_object ()  &&  jDoc.contains ("root")  &&  jDoc["root"].is_object ()  &&  jDoc["root"].contains ("boundingVolume")  &&  jDoc["root"]["boundingVolume"].is_object ())
+      catch (const std::exception& Ex)
       {
+         sError = Ex.what ();
+         Tileset = TILESET ();
          eResult = kTILESET_PARSE_ERROR;
-
-         try
-         {
-            if (jDoc.contains ("asset")  &&  jDoc["asset"].is_object ())
-            {
-               const json& jAsset = jDoc["asset"];
-
-               if (jAsset.contains ("gltfUpAxis")  &&  jAsset["gltfUpAxis"].is_string ())
-                  Tileset.bContentZUp = (jAsset["gltfUpAxis"].get<std::string> () == "Z");
-            }
-
-            int nRoot = Parse_Tile (jDoc["root"], sBaseUrl, false, Tileset);
-
-            if (nRoot >= 0)
-            {
-               Tileset.nRoot = nRoot;
-               eResult = kTILESET_PARSE_OK;
-            }
-            else
-            {
-               sError = "tileset root could not be read";
-               Tileset = TILESET ();
-            }
-         }
-         catch (const std::exception& Ex)
-         {
-            sError = Ex.what ();
-            Tileset = TILESET ();
-         }
-         catch (...)
-         {
-            sError = "tileset parse failed";
-            Tileset = TILESET ();
-         }
+      }
+      catch (...)
+      {
+         sError = "tileset parse failed";
+         Tileset = TILESET ();
+         eResult = kTILESET_PARSE_ERROR;
       }
    }
 
@@ -665,15 +1224,29 @@ void SNEEZE::Tileset_Select (const TILESET& Tileset, const MAT4& mNode, const do
       if (pdReach)
          *pdReach = std::sqrt (adCenter[0] * adCenter[0] + adCenter[1] * adCenter[1] + adCenter[2] * adCenter[2]) + dRadius;
 
-      Sel.adEye        = adEye;
-      Sel.dPixelPerRad = dPixelPerRad;
-      Sel.pmNode       = &mNode;
-      Sel.pFrustum     = pFrustum;
-      Sel.fnContent    = fnContent;
-      Sel.fnHeld       = fnHeld;
-      Sel.pUser        = pUser;
-      Sel.paDraw       = &aDraw;
-      Visit (Sel, Tileset, Tileset.nRoot, mNode, 0);
+      // A 2.0 tileset error is the decision to consider the tree at all.
+      bool bHide = false;
+
+      if (Tileset.bError_Metres  &&  Tileset.dGeometricError >= 0.0  &&  adEye != nullptr)
+      {
+         const double dDist = std::max (0.0, Vec_Distance (adEye, adCenter) - dRadius);
+         const double dSse  = Tileset.dGeometricError * dPixelPerRad / std::max (dDist, 1.0e-7);
+
+         bHide = dSse <= TILESET_SSE_MAX;
+      }
+
+      if (!bHide)
+      {
+         Sel.adEye        = adEye;
+         Sel.dPixelPerRad = dPixelPerRad;
+         Sel.pmNode       = &mNode;
+         Sel.pFrustum     = pFrustum;
+         Sel.fnContent    = fnContent;
+         Sel.fnHeld       = fnHeld;
+         Sel.pUser        = pUser;
+         Sel.paDraw       = &aDraw;
+         Visit (Sel, Tileset, Tileset.nRoot, mNode, 0);
+      }
    }
 }
 

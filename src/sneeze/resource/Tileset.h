@@ -22,14 +22,26 @@
 
 #include "Types.h"
 
-// OGC 3D Tiles (1.0 / 1.1) tileset JSON, and the level-of-detail test Cesium
-// uses for it. A tileset is a tree of tiles. Each tile has a bounding volume,
-// a geometric error in metres, an optional content URL (a GLB, or another
-// tileset JSON), and children. 3D Tiles space is right-handed Z-up, the same
-// as Sneeze. glTF content is Y-up and is converted by the glTF loader; the
-// tile transform is applied outside that conversion, as Cesium does
-// (tileTransform * yUpToZUp * glTF). asset.gltfUpAxis "Z" means the content
-// is already Z-up, so that conversion is cancelled.
+// OGC 3D Tiles, and the level-of-detail test Cesium uses for it. A tileset is
+// a tree of tiles. Each tile has a bounding volume, a geometric error in
+// metres, an optional content URL (a GLB, a glTF, or another tileset), and
+// children.
+//
+// 1.0 and 1.1 are a tileset JSON document. That space is right-handed Z-up,
+// the same as Sneeze. glTF content is Y-up and is converted by the glTF
+// loader; the tile transform is applied outside that conversion, as Cesium
+// does (tileTransform * yUpToZUp * glTF). asset.gltfUpAxis "Z" means the
+// content is already Z-up, so that conversion is cancelled. The tile
+// transform scales the geometric error.
+//
+// 2.0 (draft) is a glTF 2.1 document with the 3DTILES_tileset extension,
+// .tileset.gltf or .tileset.glb. Tiles are the node tree. A local tileset is
+// glTF Y-up; every tile transform is conjugated by Rx(+90) and every tile
+// volume centre rotated by it, so the tree arrives in Z-up.
+// Geometric error is metres and is not scaled. The tileset's own geometric
+// error, on the document extension, hides the whole tree while its screen-space
+// error is at or under TILESET_SSE_MAX. A geocentric tileset
+// (EXT_geospatial_crs) is refused. Implicit tiling is not walked.
 //
 // Selection is Cesium's base traversal. A tile refines when
 // geometricError * pixelsPerRadian / distance exceeds TILESET_SSE_MAX (16,
@@ -76,9 +88,11 @@ namespace SNEEZE
    struct TILESET
    {
       std::vector<TILE> aTile;
-      int               nRoot        = -1;
-      bool              bContentZUp  = false;   // asset.gltfUpAxis "Z"
-      bool              bImplicit    = false;   // a tile carries implicitTiling, which is not walked
+      int               nRoot            = -1;
+      bool              bContentZUp      = false;   // asset.gltfUpAxis "Z"
+      bool              bImplicit        = false;   // a tile uses implicit tiling, which is not walked
+      bool              bError_Metres    = false;   // 2.0: geometric error is not scaled by the tile transform
+      double            dGeometricError  = -1.0;    // 2.0 tileset error, metres; < 0 when the document has none
    };
 
    enum eTILESET_PARSE
@@ -98,8 +112,9 @@ namespace SNEEZE
       kTILESET_CONTENT_OTHER   = 3,
    };
 
-   // Reads a tileset JSON document. Content URIs are resolved against sBaseUrl.
-   // On anything but OK, Tileset is left empty.
+   // Reads a 1.0 or 1.1 tileset JSON document, or a 2.0 tileset glTF (JSON or
+   // GLB). Content URIs are resolved against sBaseUrl. On anything but OK,
+   // Tileset is left empty. NOT means the bytes are some other document.
    eTILESET_PARSE Tileset_Load (const uint8_t* pData, size_t nLen, const std::string& sBaseUrl, TILESET& Tileset, std::string& sError);
 
    // World-space bounding sphere of a tile volume after mToWorld. For a region

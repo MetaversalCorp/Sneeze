@@ -648,7 +648,9 @@ is already in the model's draws.
 `Tileset_Emit` walks it with `Tileset_Select` instead of drawing one model.
 The test is Cesium's base screen-space error: geometric error, scaled into
 world metres, times `dPixelPerRad`, divided by the eye's distance to the
-tile's bounding volume. Above `TILESET_SSE_MAX` (16) the tile refines. A
+tile's bounding volume. A 2.0 tileset's geometric error is already metres and
+is not scaled, and the tileset's own error hides the whole tree while it is
+at or under 16 pixels. Above `TILESET_SSE_MAX` (16) the tile refines. A
 finer level that is already loaded stays until the error falls under half of
 that (`TILESET_SSE_HYSTERESIS`), and it stays on screen until the coarser
 model is loaded again, so the threshold does not blank and reload every frame.

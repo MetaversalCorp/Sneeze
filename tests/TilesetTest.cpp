@@ -513,6 +513,154 @@ static void Test_B3dm ()
    Check (!SNEEZE::Tileset_B3dm (aGlb, 4, pGlb, nGlb, mPlacement), "a GLB is not a b3dm");
 }
 
+static std::vector<uint8_t> Glb_Json (const std::string& sJson)
+{
+   std::string sPad = sJson;
+
+   while ((sPad.size () % 4) != 0)
+      sPad.push_back (' ');
+
+   const uint32_t nJson = static_cast<uint32_t> (sPad.size ());
+   const uint32_t nTotal = 12u + 8u + nJson;
+   std::vector<uint8_t> aOut;
+
+   auto Push = [&aOut] (uint32_t nValue)
+   {
+      aOut.push_back (static_cast<uint8_t> (nValue));
+      aOut.push_back (static_cast<uint8_t> (nValue >> 8));
+      aOut.push_back (static_cast<uint8_t> (nValue >> 16));
+      aOut.push_back (static_cast<uint8_t> (nValue >> 24));
+   };
+
+   aOut.push_back ('g');
+   aOut.push_back ('l');
+   aOut.push_back ('T');
+   aOut.push_back ('F');
+   Push (2);
+   Push (nTotal);
+   Push (nJson);
+   Push (0x4E4F534A);
+   aOut.insert (aOut.end (), sPad.begin (), sPad.end ());
+
+   return aOut;
+}
+
+static void Test_20 ()
+{
+   SNEEZE::TILESET Tileset;
+   std::string     sError;
+   const char*     szBase = "https://cdn.example/city/root.tileset.gltf";
+   const char*     szJson =
+      "{"
+      "\"asset\":{\"version\":\"2.1\"},"
+      "\"extensionsUsed\":[\"3DTILES_tileset\"],"
+      "\"extensionsRequired\":[\"3DTILES_tileset\"],"
+      "\"extensions\":{\"3DTILES_tileset\":{\"geometricError\":240}},"
+      "\"scene\":0,\"scenes\":[{\"nodes\":[0]}],"
+      "\"shapes\":["
+      "{\"type\":\"sphere\",\"sphere\":{\"radius\":1}},"
+      "{\"type\":\"box\",\"box\":{\"size\":[2,2,2]}}"
+      "],"
+      "\"files\":[{\"uri\":\"a.glb\",\"mimeType\":\"model/gltf-binary\"}],"
+      "\"externalAssets\":[{\"file\":0}],"
+      "\"nodes\":["
+      "{"
+      "\"translation\":[0,2,0],"
+      "\"boundingVolume\":{\"shape\":1},"
+      "\"externalAsset\":0,"
+      "\"children\":[1],"
+      "\"extensions\":{\"3DTILES_tileset\":{\"geometricError\":70,\"refine\":\"ADD\"}}"
+      "},"
+      "{"
+      "\"translation\":[0,3,0],"
+      "\"boundingVolume\":{\"shape\":0},"
+      "\"extensions\":{\"3DTILES_tileset\":{\"geometricError\":0}}"
+      "}"
+      "]"
+      "}";
+
+   std::printf ("\n--- 3D Tiles 2.0 ---\n");
+   Check (Load (szJson, szBase, Tileset, sError) == SNEEZE::kTILESET_PARSE_OK, "2.0 tileset glTF parses");
+   if (!sError.empty ()  &&  Tileset.nRoot < 0)
+      std::printf ("    error: %s\n", sError.c_str ());
+   Check (Tileset.bError_Metres  &&  Near (Tileset.dGeometricError, 240.0, 1.0e-9), "tileset geometric error is metres");
+   Check (Tileset.aTile.size () == 2  &&  Tileset.nRoot == 0, "two tiles, scene root first");
+   Check (Tileset.aTile.size () == 2  &&  Tileset.aTile[0].bAdditive  &&  Tileset.aTile[1].bAdditive, "refine ADD is inherited");
+   Check (Tileset.aTile.size () == 2  &&  Tileset.aTile[0].aContent.size () == 1  &&  Tileset.aTile[0].aContent[0] == "https://cdn.example/city/a.glb", "content uri resolves against the tileset");
+   Check (Tileset.aTile.size () == 2  &&  Near (Tileset.aTile[0].mTransform.d[12], 0.0, 1.0e-9)  &&  Near (Tileset.aTile[0].mTransform.d[13], 0.0, 1.0e-9)  &&  Near (Tileset.aTile[0].mTransform.d[14], 2.0, 1.0e-9), "root Y-up translation becomes Z-up");
+   Check (Tileset.aTile.size () == 2  &&  Near (Tileset.aTile[1].mTransform.d[12], 0.0, 1.0e-9)  &&  Near (Tileset.aTile[1].mTransform.d[13], 0.0, 1.0e-9)  &&  Near (Tileset.aTile[1].mTransform.d[14], 3.0, 1.0e-9), "child Y-up translation becomes Z-up");
+   Check (Tileset.aTile.size () == 2  &&  Near (Tileset.aTile[0].dRadius, std::sqrt (3.0), 1.0e-6), "a box volume is its bounding sphere");
+
+   std::vector<uint8_t> aGlb = Glb_Json (szJson);
+   Check (SNEEZE::Tileset_Load (aGlb.data (), aGlb.size (), szBase, Tileset, sError) == SNEEZE::kTILESET_PARSE_OK  &&  Tileset.aTile.size () == 2, "2.0 tileset GLB parses");
+
+   {
+      std::string sPad = szJson;
+
+      while ((sPad.size () % 8) != 0)
+         sPad.push_back (' ');
+
+      std::vector<uint8_t> aV3;
+      auto Push32 = [&aV3] (uint32_t nValue)
+      {
+         for (int nShift = 0; nShift < 32; nShift += 8)
+            aV3.push_back (static_cast<uint8_t> (nValue >> nShift));
+      };
+      const uint32_t nTotal = 16u + 16u + static_cast<uint32_t> (sPad.size ());
+
+      aV3.push_back ('g'); aV3.push_back ('l'); aV3.push_back ('T'); aV3.push_back ('F');
+      Push32 (3);
+      Push32 (nTotal); Push32 (0);
+      Push32 (0x4E4F534A); Push32 (0);
+      Push32 (static_cast<uint32_t> (sPad.size ())); Push32 (0);
+      aV3.insert (aV3.end (), sPad.begin (), sPad.end ());
+      Check (SNEEZE::Tileset_Load (aV3.data (), aV3.size (), szBase, Tileset, sError) == SNEEZE::kTILESET_PARSE_OK  &&  Tileset.aTile.size () == 2, "2.0 tileset GLB version 3 parses");
+   }
+
+   {
+      std::string sDeep = "{\"asset\":{\"version\":\"2.1\"},\"extensionsUsed\":[\"3DTILES_tileset\"],\"scene\":0,\"scenes\":[{\"nodes\":[0]}],\"shapes\":[{\"type\":\"sphere\",\"sphere\":{\"radius\":1}}],\"nodes\":[";
+
+      for (int nI = 0; nI < 100; nI++)
+      {
+         sDeep += std::string (nI > 0 ? "," : "") + "{\"boundingVolume\":{\"shape\":0},\"children\":[" + std::to_string (nI + 1) + "],\"extensions\":{\"3DTILES_tileset\":{\"geometricError\":0,\"refine\":\"ADD\"}}}";
+      }
+
+      sDeep += ",{\"boundingVolume\":{\"shape\":0},\"extensions\":{\"3DTILES_tileset\":{\"geometricError\":0,\"refine\":\"ADD\"}}}]}";
+      Check (Load (sDeep.c_str (), szBase, Tileset, sError) == SNEEZE::kTILESET_PARSE_ERROR, "a tree deeper than 64 levels fails");
+   }
+
+   const char* szPlain = "{\"asset\":{\"version\":\"2.0\"},\"scene\":0,\"scenes\":[{\"nodes\":[0]}],\"nodes\":[{}]}";
+   Check (Load (szPlain, szBase, Tileset, sError) == SNEEZE::kTILESET_PARSE_NOT, "a glTF without the extension is not a tileset");
+
+   const char* szRefine =
+      "{\"asset\":{\"version\":\"2.1\"},\"extensionsUsed\":[\"3DTILES_tileset\"],\"extensionsRequired\":[\"3DTILES_tileset\"],"
+      "\"scene\":0,\"scenes\":[{\"nodes\":[0]}],\"shapes\":[{\"type\":\"sphere\",\"sphere\":{\"radius\":1}}],"
+      "\"nodes\":[{\"boundingVolume\":{\"shape\":0},\"extensions\":{\"3DTILES_tileset\":{\"geometricError\":0}}}]}";
+   Check (Load (szRefine, szBase, Tileset, sError) == SNEEZE::kTILESET_PARSE_ERROR  &&  Tileset.aTile.empty (), "a root without refine fails");
+
+   const char* szExtra =
+      "{\"asset\":{\"version\":\"2.1\"},\"extensionsUsed\":[\"3DTILES_tileset\"],\"extensionsRequired\":[\"3DTILES_tileset\",\"EXT_other\"],"
+      "\"scene\":0,\"scenes\":[{\"nodes\":[0]}],\"shapes\":[{\"type\":\"sphere\",\"sphere\":{\"radius\":1}}],"
+      "\"nodes\":[{\"boundingVolume\":{\"shape\":0},\"extensions\":{\"3DTILES_tileset\":{\"geometricError\":0,\"refine\":\"REPLACE\"}}}]}";
+   Check (Load (szExtra, szBase, Tileset, sError) == SNEEZE::kTILESET_PARSE_ERROR, "an unknown required extension fails");
+
+   Check (Load (szJson, szBase, Tileset, sError) == SNEEZE::kTILESET_PARSE_OK, "2.0 tileset reloads");
+   READY Ready;
+   std::vector<SNEEZE::TILESET_DRAW> aDraw;
+   double adFar[3]  = { 0.0, 0.0, 100.0 };
+   double adNear[3] = { 0.0, 0.0, 2.0 };
+   const std::string sContent = "https://cdn.example/city/a.glb";
+
+   Ready.aModel.push_back (sContent);
+   Tileset.dGeometricError = 1.0;
+   Select (Tileset, adFar, Ready, aDraw);
+   Check (aDraw.empty ()  &&  Ready.aAsked.empty (), "a small tileset error hides the tree");
+
+   Tileset.dGeometricError = 100000.0;
+   Select (Tileset, adNear, Ready, aDraw);
+   Check (Has_Draw (aDraw, sContent), "a large tileset error draws the root content");
+}
+
 int RunTilesetTests (int /*nArgc*/, char** /*aArgv*/)
 {
    std::printf ("\n========================================\n");
@@ -526,6 +674,7 @@ int RunTilesetTests (int /*nArgc*/, char** /*aArgv*/)
     Test_Cull_And_Priority ();
    Test_Add_And_Nested ();
    Test_B3dm ();
+   Test_20 ();
 
    std::printf ("\n========================================\n");
    std::printf ("Tileset Tests: %d/%d passed\n", g_nPassed, g_nTests);

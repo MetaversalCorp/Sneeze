@@ -104,17 +104,26 @@ holds.
 ## 3D Tiles
 
 A tileset is not one model. `Tileset_Load` (`Tileset.h`) reads an OGC 3D Tiles
-1.0 or 1.1 tileset JSON into a `TILESET`: each `TILE` keeps its transform,
-geometric error, refine mode, resolved content URLs, and children. Content
-URIs are resolved against the tileset file. A `box` or `sphere` is in the
-tile's local Z-up frame. A `region` is WGS84 and is stored as an ECEF sphere
-(`bAbsolute`), which the tile transform does not move. `asset.gltfUpAxis`
-`"Z"` is recorded so the compositor can cancel the glTF loader's Y-up
-conversion; the default, and 3D Tiles 1.1, is Y-up content in a Z-up tileset.
-`b3dm` is unwrapped (`Tileset_B3dm`) to the GLB it contains. `RTC_CENTER` is
-in the tile's Z-up space, applied after the GLB's Y-up conversion, so it
-becomes the loader's placement translation unchanged. `i3dm`, `pnts`, `cmpt`, and implicit
-tiling are not walked.
+1.0 or 1.1 tileset JSON, or a 2.0 tileset glTF, into a `TILESET`: each `TILE`
+keeps its transform, geometric error, refine mode, resolved content URLs, and
+children. Content URIs are resolved against the tileset file. A 1.1 `box` or
+`sphere` is in the tile's local Z-up frame. A `region` is WGS84 and is stored
+as an ECEF sphere (`bAbsolute`), which the tile transform does not move.
+`asset.gltfUpAxis` `"Z"` is recorded so the compositor can cancel the glTF
+loader's Y-up conversion; the default, and 3D Tiles 1.1, is Y-up content in a
+Z-up tileset. A 2.0 tileset is a glTF 2.1 document (JSON or GLB) with
+`3DTILES_tileset` on the document and on every node. Tiles are the node tree:
+`boundingVolume` is a box or sphere shape, `externalAsset` is the content, and
+`geometricError` and `refine` sit on the node extension. The document is Y-up;
+every tile transform and volume centre is turned to Z-up on load. Implicit
+tiling (`3DTILES_implicit_tiling`) is flagged, not walked. Its geometric error is metres and
+is not scaled by the tile transform. The tileset extension's own
+`geometricError` hides the whole tree while that error is at or under 16
+pixels. `EXT_geospatial_crs` and `EXT_georeference` are refused. Any other
+required extension is refused. `b3dm` is unwrapped (`Tileset_B3dm`) to the GLB
+it contains. `RTC_CENTER` is in the tile's Z-up space, applied after the GLB's
+Y-up conversion, so it becomes the loader's placement translation unchanged.
+`i3dm`, `pnts`, `cmpt`, and implicit tiling are not walked.
 
 Which of those URLs to draw is decided each frame by the compositor
 (`Tileset_Select`, see "3D Tiles" in `Control.md`), not here. The manager only

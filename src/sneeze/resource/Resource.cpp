@@ -1216,7 +1216,30 @@ private:
             m_pEngine->Log (IENGINE::kLOGLEVEL_Error, "TILESET", "tileset parse failed (" + std::to_string (aData.size ()) + " bytes): " + sError + " " + sUrl);
       }
       else if (Magic_Is (aData, 'g', 'l', 'T', 'F'))
-         pResource = Build_Gltf (m_pEngine, aData.data (), aData.size (), Mat4_Identity (), sUrl, pExternal, paNeed);
+      {
+         TILESET*       pTileset = new TILESET ();
+         eTILESET_PARSE eGlb     = Tileset_Load (aData.data (), aData.size (), sUrl, *pTileset, sError);
+
+         if (eGlb == kTILESET_PARSE_OK)
+         {
+            pResource = new RESOURCE ();
+
+            pResource->eKind    = kRESOURCE_KIND_TILESET;
+            pResource->pTileset = pTileset;
+            pResource->nBytes   = aData.size ();
+            pTileset = nullptr;
+
+            m_pEngine->Log (IENGINE::kLOGLEVEL_Info, "TILESET", "loaded " + std::to_string (pResource->pTileset->aTile.size ()) + " tiles (" + std::to_string (aData.size ()) + " bytes) " + sUrl);
+            if (pResource->pTileset->bImplicit)
+               m_pEngine->Log (IENGINE::kLOGLEVEL_Warning, "TILESET", "implicit tiling is not walked; only explicit children are used " + sUrl);
+         }
+         else if (eGlb == kTILESET_PARSE_ERROR)
+            m_pEngine->Log (IENGINE::kLOGLEVEL_Error, "TILESET", "tileset parse failed (" + std::to_string (aData.size ()) + " bytes): " + sError + " " + sUrl);
+         else
+            pResource = Build_Gltf (m_pEngine, aData.data (), aData.size (), Mat4_Identity (), sUrl, pExternal, paNeed);
+
+         delete pTileset;
+      }
       else
       {
          int      nW        = 0;
