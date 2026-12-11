@@ -33,25 +33,25 @@ using namespace ECLIPS3;
 #define SCENE_DEFAULT_TIMESCALE    1.0f
 #define SCENE_DEFAULT_TRAILLENGTH  (1.0f / 3.0f)
 
-// Default colour ("RRGGBB" hex) for a scene-global light whose "fColor" is
+// Default colour ("RRGGBB" hex) for a scene-global light whose "rgbColor" is
 // omitted -- neutral white, so an unlit-colour light does not tint the scene.
 #define SCENE_DEFAULT_LIGHT_COLOR "FFFFFF"
 
 // JSON keys for the primary fabric's "Primary" presentation block. Keys that
-// share a spelling across sub-objects (Rotation, fBrightness, fColor) are kept
+// share a spelling across sub-objects (dq4Rotation, fBrightness, rgbColor) are kept
 // as separate constants per context, so each can change independently later.
 #define PRIMARY_KEY_BLOCK                            "Primary"
 #define PRIMARY_KEY_CAMERA                           "Camera"
-#define PRIMARY_KEY_CAMERA_POSITION                  "Position"
-#define PRIMARY_KEY_CAMERA_ROTATION                  "Rotation"
+#define PRIMARY_KEY_CAMERA_POSITION                  "dp3Position"
+#define PRIMARY_KEY_CAMERA_ROTATION                  "dq4Rotation"
 #define PRIMARY_KEY_BACKGROUND                       "rgbBackground"
 #define PRIMARY_KEY_AMBIENT                          "Ambient"
 #define PRIMARY_KEY_AMBIENT_BRIGHTNESS               "fBrightness"
-#define PRIMARY_KEY_AMBIENT_COLOR                    "fColor"
+#define PRIMARY_KEY_AMBIENT_COLOR                    "rgbColor"
 #define PRIMARY_KEY_DIRECTIONAL                      "Directional"
 #define PRIMARY_KEY_DIRECTIONAL_BRIGHTNESS           "fBrightness"
-#define PRIMARY_KEY_DIRECTIONAL_COLOR                "fColor"
-#define PRIMARY_KEY_DIRECTIONAL_ROTATION             "Rotation"
+#define PRIMARY_KEY_DIRECTIONAL_COLOR                "rgbColor"
+#define PRIMARY_KEY_DIRECTIONAL_ROTATION             "dq4Rotation"
 #define PRIMARY_KEY_CELESTIAL                        "Celestial"
 #define PRIMARY_KEY_CELESTIAL_SPREAD                 "fSpread"
 #define PRIMARY_KEY_CELESTIAL_TIMESCALE              "fTimeScale"
@@ -64,11 +64,11 @@ using namespace ECLIPS3;
 // keys mirror the SOM node schema (kept as their own constants per the
 // per-context key convention); the page is sized by aspect only (Bound)
 // and carries a constant RML document.
-#define ERROR_KEY_HEAD          "Head"
-#define ERROR_KEY_HEAD_SELF     "Self"
-#define ERROR_KEY_NAME          "Name"
-#define ERROR_KEY_BOUND         "Bound"
+#define ERROR_KEY_TYPE          "sType"
+#define ERROR_KEY_NAME          "wsName"
+#define ERROR_KEY_BOUND         "dd3Bound"
 
+#define ERROR_PAGE_TYPE         "panel"
 #define ERROR_PAGE_NAME         "Error"
 #define ERROR_PAGE_ASPECT_W     1.6
 #define ERROR_PAGE_ASPECT_H     0.9
@@ -451,12 +451,11 @@ public:
             pViewport->Time_Reset ();
       }
 
-      // Data.Camera and the opening URL's query. A query key wins over the
-      // same Data key. Position / Rotation overlay the Primary camera when
-      // either was authored. The tree walk is not involved.
+      // The opening URL's query: Position / Rotation overlay the Primary
+      // camera when either was given. The tree walk is not involved.
       CAMERA_FRAME Frame;
 
-      CameraFrame_Read (Frame, jPayload.dump (), sUrl);
+      CameraFrame_Read (Frame, sUrl);
 
       if (Frame.bPosition  ||  Frame.bRotation)
       {
@@ -502,14 +501,26 @@ public:
 
          if (pMsf->Parse (sMsf, sUrl))
          {
+            // SCHEDULED FOR DELETION ON OR AFTER MARCH 31, 2027 (see the top of
+            // msf/MsfConvert.cpp): Report, jPayload, the Msf_Convert call and its warning below.
+            MSF_CONVERT_REPORT     Report = {};
+            nlohmann::ordered_json jPayload;
+            bool                   bOlder;
+
             pMsf->Signature_Verify ();
             pMsf->Chain_Verify ();
+
+            if ((bOlder = Msf_Convert (nlohmann::ordered_json (pMsf->Payload ()), jPayload, Report)))
+               pMsf->Payload (nlohmann::json (jPayload));
 
             if ((pFabric = Fabric_Open (pNode_Attach, pMsf, sUrl)) != nullptr)
             {
                std::string sMsg = "Loaded MSF: " + pFabric->Container ()->Identity ()->DisplayName () + " (trust: " + std::to_string (pFabric->Container ()->Identity ()->eTrust) + ")";
                m_pContext->Engine ()->Log (IENGINE::kLOGLEVEL_Info, "SCENE", sMsg);
                m_pFabric_Root->Container ()->Stream ()->Info (sMsg, true);
+
+               if (bOlder)
+                  pFabric->Container ()->Stream ()->Warn ("This fabric is in an older format (" + std::to_string (Report.nNode) + " nodes, " + std::to_string (Report.nKey) + " other keys, " + std::to_string (Report.aNote.size ()) + " conversion notes). Rewrite it with --convert-msf.");
 
                // Only the primary fabric drives page-wide presentation (initial camera pose, background colour).
                if (pNode_Attach == m_pNode_Primary)
@@ -575,13 +586,13 @@ public:
 
          if (pFabric_Error)
          {
-            // make a json tree: one PANEL node at the origin, sized to a 16:9
-            // aspect (Bound carries only the quad's aspect). Head.Self is the
-            // composed PANEL objectix with the "assign me an index" sentinel.
+            // make a json tree: one panel node at the origin, sized to a 16:9
+            // aspect (dd3Bound carries only the quad's aspect). With no
+            // twObjectIx, the container assigns the next free index.
             nlohmann::json jBranch;
-            jBranch[ERROR_KEY_HEAD][ERROR_KEY_HEAD_SELF] = OBJECTIX_COMPOSE (RMAP::MAP::MAP_OBJECT_CLASS_PANEL, OBJECTIX_IDENTITY);
-            jBranch[ERROR_KEY_NAME]                      = ERROR_PAGE_NAME;
-            jBranch[ERROR_KEY_BOUND]                     = { ERROR_PAGE_ASPECT_W, ERROR_PAGE_ASPECT_H, 0.0 };
+            jBranch[ERROR_KEY_TYPE]  = ERROR_PAGE_TYPE;
+            jBranch[ERROR_KEY_NAME]  = ERROR_PAGE_NAME;
+            jBranch[ERROR_KEY_BOUND] = { ERROR_PAGE_ASPECT_W, ERROR_PAGE_ASPECT_H, 0.0 };
 
             uint64_t twPanelIx = pFabric_Error->Container ()->Branch_Add (pFabric_Error->FabricIx (), jBranch);
 

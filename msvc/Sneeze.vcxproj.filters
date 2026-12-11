@@ -244,6 +244,9 @@
     <ClCompile Include="..\src\context\msf\MsfFile.cpp">
       <Filter>src\context\msf</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\context\msf\MsfConvert.cpp">
+      <Filter>src\context\msf</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\persona\Persona.cpp">
       <Filter>src\persona</Filter>
     </ClCompile>

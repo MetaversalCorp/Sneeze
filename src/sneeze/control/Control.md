@@ -250,7 +250,7 @@ about 6e-6 of the altitude, far below a pixel on the nearest surface.
 
 **Camera placement.** Once `VIEWPORT::IsPrimaryResolved()` is true and the
 scene has real extent, the compositor places the camera once per scene: an
-authored pose (`Data.Camera` `Position`/`Rotation`, or the URL query; see
+authored pose (`Primary.Camera` `dp3Position`/`dq4Rotation`, or the URL query; see
 `CameraFrame.h`) sets the eye and facing there, against the world origin with
 no root body, and the next frame re-roots it; with no pose it frames the whole
 scene. A pose is in true world metres; `Spread_Point` maps it into the spread

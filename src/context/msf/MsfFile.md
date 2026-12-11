@@ -119,10 +119,29 @@ Static utilities (no MSF instance needed):
 
 RS256, RS384, RS512, ES256, ES384, ES512.
 
+## Older formats
+
+`Msf_Convert (jPayload, jOut, Report)` (declared in `Msf.h`) brings a payload
+up to the current format and returns true if anything changed:
+
+- every node tree in the older format (an object with a `Head.Self`) is
+  rewritten in the current node format;
+- `Services` as an array becomes an object (`{}`);
+- `Primary.Camera` `Position`/`Rotation` become `dp3Position`/`dq4Rotation`;
+- `Primary.Ambient` `fColor` becomes `rgbColor`, and `Primary.Directional`
+  `Rotation`/`fColor` become `dq4Rotation`/`rgbColor` (colours as `"RRGGBB"`).
+
+`MSF_CONVERT_REPORT` counts the trees, nodes and other keys converted and lists
+anything worth a look (`MSF_CONVERT_NOTE`: what, how many, the first node or
+key). SCENE runs it on every loaded payload (`OnMsfReady`, after verification),
+and the apps' `--convert-msf` writes the result to a file. It is temporary,
+removed on or after March 31, 2027.
+
 ## Files
 
 | File | Contents |
 |------|----------|
-| `include/Msf.h` | MSF class, MODULE, CERT, CHAIN |
+| `include/Msf.h` | MSF class, MODULE, CERT, CHAIN; `Msf_Convert` |
 | `MsfFile.cpp` | MSF implementation (parse, sign, verify, payload access) |
 | `Chain.cpp` | CHAIN implementation (X509_STORE, fingerprint, cert utilities) |
+| `MsfConvert.cpp` | Temporary: `Msf_Convert`, which brings an older payload up to the current format |

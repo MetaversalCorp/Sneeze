@@ -570,6 +570,7 @@ RENDERER::ANARI::ANARI (ENGINE* pEngine, const std::string& sLibrary) :
    m_bUnitBoxReady      (false),
    m_pSceneState        (new SCENE_STATE ()),
    m_bSceneDirty        (false),
+   m_bLightingDirty     (false),
    m_bBoundingBoxOverlay (false),
    m_dLoadElapsed        (0.0),
    m_dLastDisplaySeconds (0.0),
@@ -926,8 +927,12 @@ void RENDERER::ANARI::SetSceneLighting (const SCENE_LIGHT& Ambient, const SCENE_
    bChanged |= (Directional.rgbColor.fR != m_Directional.rgbColor.fR  ||  Directional.rgbColor.fG != m_Directional.rgbColor.fG  ||  Directional.rgbColor.fB != m_Directional.rgbColor.fB  ||  Directional.fIntensity != m_Directional.fIntensity);
    bChanged |= (Directional.dv3Direction.dX != m_Directional.dv3Direction.dX  ||  Directional.dv3Direction.dY != m_Directional.dv3Direction.dY  ||  Directional.dv3Direction.dZ != m_Directional.dv3Direction.dZ);
 
-   if (bChanged)
+   // A value change is patched in place by UpdateScene. Only the directional
+   // light appearing or disappearing changes the light array, which rebuilds.
+   if ((Directional.fIntensity > 0.0f) != (m_Directional.fIntensity > 0.0f))
       m_bSceneDirty = true;
+   else if (bChanged)
+      m_bLightingDirty = true;
 
    m_Ambient     = Ambient;
    m_Directional = Directional;
@@ -3538,7 +3543,8 @@ void RENDERER::ANARI::EndFrame ()
       ReleaseScene ();
       BuildScene (m_aBox_Data, m_aPanel_Data, m_aMesh_Data);
 
-      m_bSceneDirty = false;
+      m_bSceneDirty    = false;
+      m_bLightingDirty = false;
       bGpuCreate    = (m_nAdmitCreatesLast > 0);
    }
    else
@@ -4104,6 +4110,31 @@ void RENDERER::ANARI::UpdateScene (const std::vector<BOX_DATA>& aBox_Data, const
    // order), so the positional block starts at base = |aLight| - |m_aLight|
    // (m_aLight is point/spot only).
    bool bLightDirty = false;
+
+   // Scene-global ambient and directional values (SetSceneLighting). The
+   // directional, when present, is S.aLight[0].
+   if (m_bLightingDirty)
+   {
+      RGB   rgbAmbient       = m_Ambient.rgbColor;
+      float fAmbientRadiance = m_Ambient.fIntensity;
+      anariSetParameter (m_pDevice, m_pRenderer, "ambientColor", ANARI_FLOAT32_VEC3, &rgbAmbient);
+      anariSetParameter (m_pDevice, m_pRenderer, "ambientRadiance", ANARI_FLOAT32, &fAmbientRadiance);
+      anariCommitParameters (m_pDevice, m_pRenderer);
+
+      if (m_Directional.fIntensity > 0.0f  &&  S.aLight.size () > m_aLight.size ()  &&  S.aLight[0])
+      {
+         float afDirection[3] = { static_cast<float> (m_Directional.dv3Direction.dX), static_cast<float> (m_Directional.dv3Direction.dY), static_cast<float> (m_Directional.dv3Direction.dZ) };
+         float fIrradiance    = m_Directional.fIntensity;
+         anariSetParameter (m_pDevice, S.aLight[0], "direction", ANARI_FLOAT32_VEC3, afDirection);
+         anariSetParameter (m_pDevice, S.aLight[0], "color", ANARI_FLOAT32_VEC3, &m_Directional.rgbColor);
+         anariSetParameter (m_pDevice, S.aLight[0], "irradiance", ANARI_FLOAT32, &fIrradiance);
+         anariCommitParameters (m_pDevice, S.aLight[0]);
+         bLightDirty = true;
+      }
+
+      m_bLightingDirty = false;
+   }
+
    if (S.aLight.size () >= m_aLight.size ())
    {
       size_t nBase = S.aLight.size () - m_aLight.size ();

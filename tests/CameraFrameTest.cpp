@@ -33,11 +33,11 @@ static void Check (bool bPass, const char* sName)
       printf ("  FAIL: %s\n", sName);
 }
 
-static SNEEZE::CAMERA_FRAME Read (const char* sPayload, const char* sUrl)
+static SNEEZE::CAMERA_FRAME Read (const char* sUrl)
 {
    SNEEZE::CAMERA_FRAME Frame;
 
-   SNEEZE::CameraFrame_Read (Frame, sPayload ? sPayload : "", sUrl ? sUrl : "");
+   SNEEZE::CameraFrame_Read (Frame, sUrl);
 
    return Frame;
 }
@@ -52,53 +52,27 @@ int RunCameraFrameTests (int nArgc, char** aArgv)
    printf ("========================================\n");
 
    {
-      SNEEZE::CAMERA_FRAME Frame = Read ("{}", "");
+      SNEEZE::CAMERA_FRAME Frame = Read ("https://h.com/atc.msf");
 
       Check (!Frame.bPosition && !Frame.bRotation, "default pose is unset");
    }
 
    {
-      const char* sPayload =
-         "{"
-         "\"Data\":{"
-         "\"Camera\":{"
-         "\"Position\":[1,2,3],"
-         "\"Rotation\":[0,0,0,1]"
-         "}"
-         "}"
-         "}";
+      SNEEZE::CAMERA_FRAME Frame = Read ("https://h.com/atc.msf?Position=4,5,6&Rotation=0,0,0,1");
 
-      SNEEZE::CAMERA_FRAME Frame = Read (sPayload, "https://h.com/atc.msf");
-
-      Check (Frame.bPosition && Frame.aPosition[0] == 1.0 && Frame.aPosition[1] == 2.0 && Frame.aPosition[2] == 3.0, "Data position");
-      Check (Frame.bRotation && Frame.aRotation[3] == 1.0, "Data rotation");
-   }
-
-   {
-      const char* sPayload =
-         "{"
-         "\"Data\":{"
-         "\"camera\":{"
-         "\"Position\":[9,9,9]"
-         "}"
-         "}"
-         "}";
-
-      SNEEZE::CAMERA_FRAME Frame = Read (sPayload, "https://h.com/atc.msf?Position=4,5,6&Rotation=0,0,0,1");
-
-      Check (Frame.bPosition && Frame.aPosition[0] == 4.0 && Frame.aPosition[1] == 5.0 && Frame.aPosition[2] == 6.0, "query position overrides Data");
+      Check (Frame.bPosition && Frame.aPosition[0] == 4.0 && Frame.aPosition[1] == 5.0 && Frame.aPosition[2] == 6.0, "query position");
       Check (Frame.bRotation && Frame.aRotation[3] == 1.0, "query rotation");
    }
 
    {
-      SNEEZE::CAMERA_FRAME Frame = Read ("{\"Data\":{\"Camera\":{\"Position\":\"1, 2, 3\"}}}", "");
+      SNEEZE::CAMERA_FRAME Frame = Read ("https://h.com/atc.msf?position=1,2,3");
 
-      Check (Frame.bPosition && Frame.aPosition[2] == 3.0, "position string");
+      Check (Frame.bPosition && Frame.aPosition[2] == 3.0, "lower-case name");
       Check (!Frame.bRotation, "rotation stays unset");
    }
 
    {
-      SNEEZE::CAMERA_FRAME Frame = Read ("{\"Data\":{\"Camera\":{\"Position\":[1,2]}}}", "https://h.com/atc.msf?Rotation=1,2,3");
+      SNEEZE::CAMERA_FRAME Frame = Read ("https://h.com/atc.msf?Position=1,2&Rotation=1,2,3");
 
       Check (!Frame.bPosition, "short position is ignored");
       Check (!Frame.bRotation, "short rotation is ignored");

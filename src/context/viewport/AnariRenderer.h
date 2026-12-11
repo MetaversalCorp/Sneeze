@@ -123,6 +123,7 @@ namespace SNEEZE
       SCENE_STATE* m_pSceneState;
 
       bool m_bSceneDirty;
+      bool m_bLightingDirty;
       bool m_bBoundingBoxOverlay;
 
       std::vector<LIGHT_DATA> m_aLight;

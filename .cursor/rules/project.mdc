@@ -16,6 +16,13 @@ All `*.md` files (this one and per-module docs) describe **what the system is ri
 - **No revision history.** Do not record what was deleted, what used to exist, what was refactored, or the history of decisions. The doc describes the current state only.
 - **Watch for the drift pattern.** The natural tendency is to append context after each change until the doc becomes an archaeological record. Resist this. After making code changes, re-read the `.md` and ask: "Does every line describe something that exists right now?" Delete everything that doesn't.
 
+## SCHEDULED DELETIONS (check the date at the start of every session)
+
+- **On or after March 31, 2027: delete the older-format MSF conversion** (Dean). It goes as one piece, in both engines and both apps:
+  - engine: `src/context/msf/MsfConvert.cpp` (`SNEEZE::Msf_Convert`), its declaration with `MSF_CONVERT_NOTE` and `MSF_CONVERT_REPORT` in `include/Msf.h`, the `Msf_Convert` call and its warning in `SCENE`'s `OnMsfReady` (`src/context/scene/Scene.cpp`), its lines in `src/CMakeLists.txt` and `msvc/Sneeze.vcxproj(.filters)`, the "Older fabrics" paragraph and the `aSupplementary` single-key note in `src/context/scene/Scene.md`, and the "Older formats" section and the `MsfConvert.cpp` row in `src/context/msf/MsfFile.md`;
+  - apps (Rubidium, Artemis): `src/cli/MsfConvert.h/.cpp` (`MSF_CONVERT`), the `--convert-msf` option, usage line and Convert mode in `src/cli/MsfCli.cpp/.h`, and the files' build entries.
+  - Each of those places carries a `SCHEDULED FOR DELETION ON OR AFTER MARCH 31, 2027` comment. Remind Dean when the date has passed; delete only when he says so.
+
 ## Overview
 
 **OMBI** (Open Metaverse Browser Initiative) is an organizational unit under the Metaverse Standards Forum. Its mission is to define and build a reference implementation of the Open Metaverse Browser (OMB).
@@ -1718,8 +1725,8 @@ Gezundheit carries all of Sneeze's Phase 2 work; both apps run and look right.
 
 - **One placement rule.** The compositor places the camera once per `SCENE*`
   (`COMPOSITOR_STATE::m_bFramed`), once `IsPrimaryResolved ()` and the scene has
-  real reach: an authored pose (`Data.Camera` `Position`/`Rotation`, or the URL
-  query) sets the eye and facing (+X forward, roll discarded); otherwise it frames
+  real reach: an authored pose (`Primary.Camera` `dp3Position`/`dq4Rotation`,
+  or the URL query; never `Data`) sets the eye and facing (+X forward, roll discarded); otherwise it frames
   the whole scene at `dReach / tan (fovy / 2) * 1.15`. `Scene_Invalidate` does
   not re-arm it. In Sneeze a pose is set against the world origin with no root
   and the next frame re-roots it; in Gezundheit it re-roots onto the body

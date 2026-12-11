@@ -206,6 +206,7 @@
     <ClCompile Include="..\src\deps\compute\ComputeDispatch.cpp" />
     <!-- msf -->
     <ClCompile Include="..\src\context\msf\MsfFile.cpp" />
+    <ClCompile Include="..\src\context\msf\MsfConvert.cpp" />
     <ClCompile Include="..\src\context\msf\Chain.cpp" />
     <!-- stb -->
     <ClCompile Include="..\src\deps\stb\stb_image_impl.cpp" />

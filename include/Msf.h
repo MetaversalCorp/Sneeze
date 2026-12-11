@@ -168,5 +168,44 @@ namespace SNEEZE
       CHAIN                      m_certChain;
       ENGINE*                    m_pEngine;
    };
+
+   // ---------------------------------------------------------------------------
+   // SCHEDULED FOR DELETION ON OR AFTER MARCH 31, 2027, with everything listed
+   // at the top of src/context/msf/MsfConvert.cpp.
+   //
+   // Msf_Convert -- brings a fabric document (an MSF payload) up to the current
+   // format:
+   //   - every node tree in the older node format (Head.Self, Type, Transform,
+   //     Properties, aChildren) is rewritten in the current one (SneezeDoc
+   //     spec/msf-node-tree.md, Appendix A);
+   //   - a Services list becomes an object;
+   //   - Primary.Camera Position / Rotation become dp3Position / dq4Rotation,
+   //     Primary.Directional Rotation becomes dq4Rotation, and the fColor of
+   //     Primary.Ambient and Primary.Directional becomes rgbColor ("RRGGBB").
+   // The engine passes every fabric it loads through it, so the readers know
+   // only the current format, and the apps' --convert-msf writes its output.
+   //
+   // Each note is something dropped or guessed, with how many nodes or keys it
+   // affected and the first of them; a note already in aNote is counted again
+   // rather than added. Returns true when anything changed; jOut is the
+   // document either way.
+   // ---------------------------------------------------------------------------
+
+   struct MSF_CONVERT_NOTE
+   {
+      std::string        sText;
+      size_t             nCount;
+      std::string        sLabel;
+   };
+
+   struct MSF_CONVERT_REPORT
+   {
+      size_t                          nTree;     // older node trees rewritten
+      size_t                          nNode;     // nodes in them
+      size_t                          nKey;      // other keys rewritten
+      std::vector<MSF_CONVERT_NOTE>   aNote;
+   };
+
+   bool Msf_Convert (const nlohmann::ordered_json& jPayload, nlohmann::ordered_json& jOut, MSF_CONVERT_REPORT& Report);
 }
 #endif // SNEEZE_MSF_H

@@ -22,11 +22,9 @@ namespace SNEEZE
    class VIEWPORT;
 
    // -----------------------------------------------------------------------
-   // The camera pose the primary fabric authored.
-   //
-   // The same keys are read from the primary fabric's Data.Camera object and
-   // from the query string of the URL that opened it. A query key overrides
-   // the same Data key. Names are case-insensitive.
+   // The camera pose given in the query string of the URL that opened the
+   // primary fabric. It overrides the fabric's Primary.Camera. Names are
+   // case-insensitive.
    //
    //   Position  x,y,z               camera position in world metres.
    //   Rotation  x,y,z,w             camera orientation quaternion. Identity
@@ -44,9 +42,9 @@ namespace SNEEZE
       double aRotation[4] = { 0.0, 0.0, 0.0, 1.0 };
    };
 
-   // sPayload is the primary fabric's JSON payload. sUrl is the URL that
-   // opened it, query included. Starts from Frame as given and overlays keys.
-   void CameraFrame_Read (CAMERA_FRAME& Frame, const std::string& sPayload, const std::string& sUrl);
+   // sUrl is the URL that opened the primary fabric, query included. Starts
+   // from Frame as given and overlays keys.
+   void CameraFrame_Read (CAMERA_FRAME& Frame, const std::string& sUrl);
 
    // Overlay Position / Rotation onto the viewport camera when either was set.
    void CameraFrame_Bind (const CAMERA_FRAME& Frame, VIEWPORT* pViewport);

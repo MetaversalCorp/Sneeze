@@ -135,15 +135,6 @@ namespace
          ApplyVector (Frame, jValue, 4, false);
    }
 
-   void ApplyObject (CAMERA_FRAME& Frame, const nlohmann::json& jObject)
-   {
-      if (jObject.is_object ())
-      {
-         for (auto it = jObject.begin (); it != jObject.end (); ++it)
-            ApplyKey (Frame, it.key (), it.value ());
-      }
-   }
-
    void ApplyQuery (CAMERA_FRAME& Frame, const std::string& sQuery)
    {
       size_t nStart = 0;
@@ -170,50 +161,10 @@ namespace
             nStart = nEnd + 1;
       }
    }
-
-   const nlohmann::json* FindObject (const nlohmann::json& jObject, const char* sName)
-   {
-      const nlohmann::json* pFound = nullptr;
-
-      if (jObject.is_object ())
-      {
-         for (auto it = jObject.begin (); pFound == nullptr  &&  it != jObject.end (); ++it)
-         {
-            if (Lower (it.key ()) == sName  &&  it.value ().is_object ())
-               pFound = &it.value ();
-         }
-      }
-
-      return pFound;
-   }
 }
 
-void SNEEZE::CameraFrame_Read (CAMERA_FRAME& Frame, const std::string& sPayload, const std::string& sUrl)
+void SNEEZE::CameraFrame_Read (CAMERA_FRAME& Frame, const std::string& sUrl)
 {
-   nlohmann::json jPayload = nlohmann::json::object ();
-   bool           bParsed  = false;
-
-   if (!sPayload.empty ())
-   {
-      try
-      {
-         jPayload = nlohmann::json::parse (sPayload);
-         bParsed  = true;
-      }
-      catch (const nlohmann::json::exception&)
-      {
-      }
-   }
-
-   if (bParsed)
-   {
-      const nlohmann::json* pData   = FindObject (jPayload, "data");
-      const nlohmann::json* pCamera = pData ? FindObject (*pData, "camera") : nullptr;
-
-      if (pCamera)
-         ApplyObject (Frame, *pCamera);
-   }
-
    UrlResolve::PARTS Parts = UrlResolve::Parse (sUrl);
 
    if (Parts.bQuery)

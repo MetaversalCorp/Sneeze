@@ -110,16 +110,19 @@ Only the **primary** fabric drives page-wide presentation. When
 (`pNode_Attach == m_pNode_Primary`), SCENE calls `Primary_Apply(pMsf)`, which
 reads an optional `"Primary"` block from the MSF payload:
 
-- `Primary.Camera.Position` (3-element array) and `Primary.Camera.Rotation`
-  (4-element quaternion) set the viewport's initial camera pose via
-  `VIEWPORT::Camera`.
+- `Primary.Camera.dp3Position` (3-element array) and
+  `Primary.Camera.dq4Rotation` (4-element quaternion) set the viewport's
+  initial camera pose via `VIEWPORT::Camera`. The opening URL's query
+  (`Position`/`Rotation`, see `CameraFrame.h`) overrides them. The browser
+  never reads a camera from `Data`, which belongs to the fabric's modules.
 - `Primary.rgbBackground` (an `"RRGGBB"` hex string) sets the backdrop via
   `Background()`.
 - `Primary.Ambient` and `Primary.Directional` (objects with `fBrightness` and
-  `fColor`, and — for the directional — a `Rotation` 4-element quaternion) set the
+  `rgbColor` (`"RRGGBB"`), and, for the directional, a `dq4Rotation` 4-element
+  quaternion) set the
   scene-global ambient and directional ("sun") light via `Ambient()` /
   `Directional()`. The directional is aimed exactly like a spot node: its
-  `Rotation` rotates the identity forward (+X) to give the direction the light
+  `dq4Rotation` rotates the identity forward (+X) to give the direction the light
   travels (absent a rotation it defaults to +X). These are scene properties, not
   nodes, so a local object cannot alter global illumination. When neither is
   authored the scene defaults the ambient to white at the default ambient
@@ -261,8 +264,9 @@ empty.
 
 Optional extra files sit in fabric JSON as `Resource.aSupplementary`, an array
 of key/value pairs that do **not** enter the 128-byte `sReference` wire field.
-Each element is either `{ "sKey": "vrma", "sReference": "idle.vrma" }` or a
-single-key object `{ "vrma": "idle.vrma" }`. `CONTAINER::Branch_Add` stores
+Each element is `{ "sKey": "vrma", "sReference": "idle.vrma" }` (an older
+fabric's single-key `{ "vrma": "idle.vrma" }` is converted to this form when it
+is loaded). `CONTAINER::Branch_Add` stores
 them on the NODE (`Resource_Supplementary(sKey)` / setter). Values are fabric-
 relative URLs, same rules as `sReference`. Once the primary resource has been
 built as a glTF/VRM model, the compositor asks the resource manager for a
@@ -430,29 +434,53 @@ directly on a `PLANET` or `MOON` body: a flat annulus in that body's equatorial
 plane from `Orbit.dB` (inner) to `Orbit.dA` (outer), in metres, textured by its
 own resource, a radial strip with u = 0 at the inner edge.
 
-In a fabric's node tree (read by `MOCelestial_FromJson`, `RmcObject.cpp`), the
-fields that mean different things by type are written under keys that say what
-they hold, and the reader packs them into the shared fields above:
+A fabric's node tree is read by `MOCelestial_FromJson` (`RmcObject.cpp`). The
+node format and every key are defined by the MSF node-tree spec (SneezeDoc
+`spec/msf-node-tree.md`). The fields that mean different things by type are
+written under keys that say what they hold, and the reader packs them into the
+shared Map fields above:
 
 | Fabric key | Written for | Map field |
 |---|---|---|
-| `Transform.Position` | a real offset: a system without an orbit, a star system, anything not celestial | `Transform.Position` |
-| `Transform.Rotation` | the object's fixed rotation in its parent's axes: an orbit's orientation at J2000.0, a body's natural tilt | `Transform.Rotation` |
+| `dp3Position` `[x, y, z]` | a real offset: a system without an orbit, a spin, a star system, anything not celestial | `Transform.Position` |
+| `dq4Rotation` `[x, y, z, w]` | the object's fixed rotation in its parent's axes: an orbit's orientation at J2000.0, a body's natural tilt | `Transform.Rotation` |
 | `Orbit` `{ dA, dB, dtxPeriod, dtxOrigin }` | a system's orbit | `Orbit` |
-| `Orbit.Precession` `[x, y, z]` | the orbit's node, inclination and argument-of-periapsis rates, rad/tick | `Transform.Position` |
-| `Orbit.Axis` `[x, y]` | the pole the orbit precesses about (z implied, >= 0); omitted for +Z | `fBrightness`, `fReflectivity` |
-| `Tilt.Precession` `[x, y, z]` | a body's axial precession, an angular velocity in rad/tick | `Transform.Position` |
-| `Spin` `{ dtxPeriod, dtxOrigin }` | a surface's spin | `Orbit.dtxPeriod`, `Orbit.dtxOrigin` |
+| `Orbit.d3Precession` `[x, y, z]` | the orbit's node, inclination and argument-of-periapsis rates, rad/tick | `Transform.Position` |
+| `Orbit.dv3Axis` `[x, y, z]` | the pole the orbit precesses about; omitted for +Z | `fBrightness`, `fReflectivity` (x, y) |
+| `dv3Precession` `[x, y, z]` | a body's axial precession, an angular velocity in rad/tick | `Transform.Position` |
+| `Spin` `{ dtxPeriod, dtxOrigin }` | a spin (a surface, or anything else that turns in place) | `Orbit.dtxPeriod`, `Orbit.dtxOrigin` |
 | `Ring` `{ dInner, dOuter }` | a ring, metres | `Orbit.dB`, `Orbit.dA` |
-| `Bound` `[x, y, z]` | any node | `Bound.d3Max` |
-| `Properties.fTemperature` | a star, kelvin | `fColor` (the integer in its bits) |
+| `dd3Bound` `[x, y, z]` | any node | `Bound.d3Max` |
+| `fTemperature` | a star, kelvin | `fColor` (the integer in its bits) |
+| `rgbColor` `"RRGGBB"` | anything but a star | `fColor` (the integer in its bits) |
 
-An orbiting system never uses its `Position` (the ellipse places it) and a body
-sits at its parent's origin, so their precession can share the field. Keys are
-read as written, whatever the type; where two share a field, the later wins:
-`Orbit.Precession`, then `Tilt.Precession`, over `Position`; `Spin` and `Ring`
-over `Orbit`; `fTemperature` over `fColor`; `Axis` over `fBrightness` /
-`fReflectivity`.
+The type decides which keys are read, so nothing is overwritten by accident:
+- `Transform.Position` takes `dv3Precession` on a body (star, planet, moon,
+  debris, satellite), `Orbit.d3Precession` on a node whose `Orbit` is read, and
+  `dp3Position` on anything else.
+- `Orbit` is read unless the node is a surface that also has a `Spin`; `Spin` is
+  read only when `Orbit` is not. `Ring` is read after both and replaces `dA` and
+  `dB`.
+- `fTemperature` is read only on a star, `rgbColor` only on anything else.
+- `Orbit.dv3Axis` is taken only if it is a unit vector (within 1e-6) with z of 0
+  or more, and it replaces `fBrightness` and `fReflectivity`.
+- Every array must have exactly its count of numbers, or it is ignored.
+
+The type is `sType` (a name, spec section 4.1) and the subtype `sSubtype` (a
+name, section 4.4). A nestable type whose subtype is not written takes its depth
+in a run of nodes of the same class and type (the parent's subtype plus one);
+debris types are not nested. `sAttachment` (a fabric's URL) makes the node an
+attachment point: subtype 255, with the URL as `Resource.sReference`.
+`twObjectIx`, when absent, asks the container for the next index
+(`OBJECTIX_IDENTITY`). The children are in `aChild`.
+
+**Older fabrics.** A fabric in an older format (node trees whose nodes have a
+`Head`, `Services` as an array, or the older `Primary` keys) is still read:
+`OnMsfReady` converts the whole payload with `Msf_Convert`
+(`../msf/MsfConvert.cpp`, declared in `Msf.h`) before the fabric opens, and
+posts one warning to the fabric's System Console asking for the file to be
+rewritten with the apps' `--convert-msf`, which calls the same function.
+`Msf_Convert` is temporary, removed once older fabrics are gone.
 
 The celestial type is `m_POD.Type.bType`, valued from
 `MAP_OBJECT_CELESTIAL::eTYPE` (STARSYSTEM 9, STAR 10, PLANETSYSTEM 11, PLANET 12,
@@ -467,12 +495,14 @@ the class-tagged `Properties.Light` member (see the class-tagged Properties note
 below): the **colour** is packed into `Properties.Light.fColor` as `0xRRGGBB`, the
 **intensity** into `Properties.Light.fBrightness`, and — for a spot — the cone into
 `fOpeningAngle` / `fFalloffAngle` (degrees). The **kind** is the node's
-`Type.bType`, valued from `MAP_OBJECT_TYPE_TYPE_LIGHT_*`:
+`Type.bType`, valued from `MAP_OBJECT_TYPE_TYPE_LIGHT_*`. In a fabric's node
+tree, `sType` `"point-light"` or `"spot-light"` gives 1 or 2, and the light's
+keys are `rgbColor`, `fBrightness`, `fAngleOpening` and `fAngleFalloff`.
 
 A light node is a **placed** light only — point or spot. Ambient and directional
 lighting are scene-global properties set via the primary fabric, never nodes. The
-values mirror `LIGHT_DATA::eTYPE`; `3`/`4` remain accepted because existing fabrics
-authored point/spot there.
+values mirror `LIGHT_DATA::eTYPE`; `3`/`4` remain accepted because older content
+(the wire, older fabrics before conversion) carries point/spot there.
 
 | Subtype | Value | ANARI light | Uses |
 |---------|-------|-------------|------|
@@ -508,17 +538,21 @@ WASM modules create a panel node in one call via the `Scene` host function
 an `RMCOBJECT` (forcing its class to `MAP_OBJECT_CLASS_PANEL`), creates the child
 node under `twParentIx`, then sets the panel's source from the second
 pointer/length pair. The source string is passed separately because RML+CSS far
-exceeds the 128-byte `Resource.sReference` wire field. JSON authors the class as
-`Head.Self` `"N-?"` (the letter `N`; `?` asks the container for the next index).
+exceeds the 128-byte `Resource.sReference` wire field. In a fabric's node tree a
+panel is `sType` `"panel"`, usually with no `twObjectIx` (the container assigns
+the next index).
 
 The 32-byte `Properties` region is `PANEL_PROPERTIES`. Zero is the default for
-every field. JSON `Properties` on a panel writes these keys (numbers, not strings):
+every field. In a fabric's node tree the panel's keys sit on the node:
+`nWidth`, `nHeight` and `bDensity` are numbers; `sScale` (`"fov"` 0, `"node"`
+1), `sBillboard` (`"world"` 0, `"camera"` 1, `"off"` 2) and `sFilter`
+(`"mipmap"` 0, `"nearest"` 1, `"linear"` 2) are names. The fields:
 
 | Field | Meaning |
 |-------|---------|
 | `nWidth`, `nHeight` | Raster size in CSS pixels. `0` on an axis follows the quad aspect. Both `0` uses a reference height of 512 and a width of `512 * aspect`. One axis set: the other follows aspect. Both set is exact, and the image stretches when that aspect differs from the quad. Each axis is capped at 4096, and `bDensity` is lowered until the raster (CSS size times density) also fits in 4096 on each axis. |
 | `bDensity` | `0` or `1` is 1x. `2`..`4` multiplies the raster and sets RmlUi's dp ratio. CSS `dp` keeps its layout and gains texels. CSS `px` is one texture pixel, so a `px` document does not get larger type from density; raise `nHeight` and the font size together, or author fonts in `dp`. |
-| `bScale` | `0` (default) is FOV size: height is `0.26` times this frame's scene reach in metres, width follows `Bound.x / Bound.y`. `Transform.Scale` is ignored. `1` is node size: metres are `Bound.xy` times the accumulated world-matrix column lengths (this node's scale composed with its ancestors). `Bound` stays the intrinsic size; scale multiplies it. Scale defaults to 1, so `bScale: 1` makes the panel `Bound` metres. Both modes need `Bound.x` and `Bound.y` > 0. The quad is then placed submit-relative with the rest of the scene. |
+| `bScale` | `0` (default) is FOV size: height is `0.26` times this frame's scene reach in metres, width follows `Bound.x / Bound.y`. `Transform.Scale` is ignored. `1` is node size: metres are `Bound.xy` times the accumulated world-matrix column lengths (this node's scale composed with its ancestors). `Bound` stays the intrinsic size; scale multiplies it. Scale defaults to 1, so `sScale: "node"` makes the panel `Bound` metres. Both modes need `Bound.x` and `Bound.y` > 0. The quad is then placed submit-relative with the rest of the scene. |
 | `bBillboard` | `0` (default) looks at the eye with world up `(0,0,1)`. `1` looks at the eye and rolls so panel up matches the camera's screen up (the view-plane up, not world up). A look direction parallel to that up hint falls back to world up. `2` turns billboarding off and honors the node's world rotation. Position is the world translation in metres. |
 | `bFilter` | `0` (default) samples linearly across a mip chain, so a panel drawn smaller than its raster reads from a lower mip (steady glyphs while moving and at a distance). `1` is nearest, with no mips (texel-exact, blocky when enlarged, aliased when small). `2` samples linearly from the full-size level only (crisp at about one texel per screen pixel, swims when small); it uses Halogen's `mipmap` sampler extension, and other devices keep mipmaps. Other values are treated as `0`. A change on a live node rebuilds the panel's renderer entry. |
 
@@ -695,9 +729,9 @@ their caller.
 |------|----------|
 | `Scene.cpp` | SCENE + Impl (pimpl, fabric map, root fabric + primary node, MSF_FETCH, Fabric_Spawn/Open/Close/Find, Url/Reload). `Fabric_Root_Create` drives the root node/primary attach node through `m_pFabric_Root->Container()`. |
 | `Fabric.cpp` | FABRIC + Impl (WASM module lifecycle, node linkage, child fabrics; closes its root node via `Container()->Node_Close`) |
-| `Node.cpp` | NODE + Impl (tree ops; resource fetch via IFILE with content-sniff dispatch to texture/glTF load; delegates fabric ops to SCENE; closes child nodes via `Container()->Node_Close`) |
-| `../Container.cpp` | CONTAINER + Impl — owns the per-container node handle table and the `Node_Root/Open/Close/Find` + private `Node_Create` operations |
-| `RmcObject.h/cpp` | JSON fabric node -> RMCOBJECT POD (`MOCelestial_FromJson`); optional `Resource.aSupplementary` pairs |
+| `Node.cpp` | NODE + Impl (tree ops; records the resolved `Resource_Url` and binds models the compositor hands it, never opening a file; delegates fabric ops to SCENE; closes child nodes via `Container()->Node_Close`) |
+| `../Container.cpp` | CONTAINER + Impl - owns the per-container node handle table and the `Node_Root/Open/Close/Find` + private `Node_Create` operations; `Branch_Add` walks a fabric's node tree (`aChild`) |
+| `RmcObject.h/cpp` | Fabric node (MSF node-tree format) -> RMCOBJECT POD (`MOCelestial_FromJson`), with the type, subtype and panel-choice name tables (`Node_Type`, `Node_Subtype`, `Node_Type_Name`, `Node_Subtype_Name`, `Node_IsBody`, `Node_IsNestable`); optional `Resource.aSupplementary` pairs |
 | `Map_Object.h` | MAP_OBJECT hierarchy, ORBIT_POSITION struct, MAP_OBJECT_CLASS enum, celestial type enum, OBJECTIX (+ OBJECTIX_COMPOSE), RMCOBJECT wire structs |
 | `Map_Object.cpp` | MAP_OBJECT methods (incl. texture accessors), SolveKepler, QuatMultiply, RotateByQuat |
 | `MapSvc.h/cpp` | MAPSVC + Impl — map-managed fabric driver: connects to the map service, opens the root model, and streams node tiers via `Node_Open`. Proximity-driven lazy loading (`Expand`, registry `m_mpRMObject` keyed by composed handle + `RMX -> handle` reverse index, `onReadyState` deferred expansion). Load-only. Registry guarded by `m_mxRegistry`. |

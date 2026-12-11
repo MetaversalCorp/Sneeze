@@ -1,6 +1,6 @@
 {
    "Container": "panel-test",
-   "Services": [],
+   "Services": {},
    "Modules":
    [
       {

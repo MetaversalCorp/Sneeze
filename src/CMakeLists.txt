@@ -797,6 +797,7 @@ set (COMPUTE_HEADERS deps/compute/EmbeddedKernels.h deps/compute/ComputeDispatch
 
 set (MSF_SOURCES
    context/msf/MsfFile.cpp
+   context/msf/MsfConvert.cpp
    context/msf/Chain.cpp)
 set (MSF_HEADERS)
 

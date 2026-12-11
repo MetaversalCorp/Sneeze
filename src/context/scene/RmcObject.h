@@ -83,12 +83,33 @@ namespace SNEEZE
 
    static_assert (sizeof (PANEL_PROPERTIES) == 32, "panel properties must fill the 32-byte map-object properties region");
 
-   // Fills a wire RMCOBJECT from one node object of a fabric's JSON node tree.
-   // The "aChildren" array is the caller's responsibility -- it is not part of
-   // the flat wire object. Omitted transform fields decode to identity.
-   // Optional Resource.aSupplementary pairs are written to aSupplementary
-   // (cleared first); they never enter the POD.
-   void MOCelestial_FromJson (const nlohmann::json& j, uint16_t& wClass, uint64_t& twObjectIx, RMAP::MAP::MAP_OBJECT_POD& pMap_Object_Celestial, std::vector<RESOURCE_SUPPLEMENT>& aSupplementary);
+   // Node types by name (SneezeDoc spec/msf-node-tree.md section 4).
+   // Node_Type_Name gives the sType of a class and Map type number: "" for a
+   // physical object or a number with no name. Node_Type is the reverse: false
+   // for a name not listed, which is a physical object.
+   const char* Node_Type_Name    (uint16_t wClass, uint8_t bType);
+   bool        Node_Type         (const std::string& sType, uint16_t& wClass, uint8_t& bType);
+
+   // A type's subtypes by name (section 4.4): "" for a number with no name.
+   const char* Node_Subtype_Name (uint16_t wClass, uint8_t bType, uint8_t bSubtype);
+   bool        Node_Subtype      (uint16_t wClass, uint8_t bType, const std::string& sSubtype, uint8_t& bSubtype);
+
+   // A body sits at its system's centre; its Transform.Position is its tilt's
+   // angular velocity.
+   bool        Node_IsBody       (uint16_t wClass, uint8_t bType);
+
+   // May sit inside a node of the same type, whose subtype is then its nesting
+   // depth (section 4.3).
+   bool        Node_IsNestable   (uint16_t wClass, uint8_t bType);
+
+   // Fills a wire RMCOBJECT from one node object of a fabric's JSON node tree
+   // (section 3). The "aChild" array is the caller's responsibility -- it is
+   // not part of the flat wire object. wClass_Parent and Type_Parent are the
+   // parent's (wClass 0 for a top node), for the nesting depth. Omitted
+   // transform fields decode to identity. Optional Resource.aSupplementary
+   // pairs are written to aSupplementary (cleared first); they never enter the
+   // POD.
+   void MOCelestial_FromJson (const nlohmann::json& j, uint16_t wClass_Parent, const RMAP::MAP::MAP_OBJECT_TYPE& Type_Parent, uint16_t& wClass, uint64_t& twObjectIx, RMAP::MAP::MAP_OBJECT_POD& Map_Object_Pod, std::vector<RESOURCE_SUPPLEMENT>& aSupplementary);
 }
 
 #endif // SNEEZE_SCENE_RMCOBJECT_H
