@@ -37,6 +37,23 @@ static void Check (const char* sBase, const char* sRef, const char* sExpect)
    }
 }
 
+static void CheckTile (const char* sBase, const char* sRef, const char* sExpect)
+{
+   std::string sGot = SNEEZE::UrlResolve::Resolve_Tile (sBase, sRef);
+
+   g_nTests++;
+
+   if (sGot == sExpect)
+   {
+      g_nPassed++;
+      printf ("  PASS: [%s] + [%s] -> %s\n", sBase, sRef, sGot.c_str ());
+   }
+   else
+   {
+      printf ("  FAIL: [%s] + [%s] -> %s (expected %s)\n", sBase, sRef, sGot.c_str (), sExpect);
+   }
+}
+
 int RunUrlTests (int nArgc, char** aArgv)
 {
    (void) nArgc;
@@ -84,21 +101,25 @@ int RunUrlTests (int nArgc, char** aArgv)
    Check (sBase, "d.msf?#",        "https://h.com/a/b/d.msf?#");
 
    printf ("\n--- API key stays on same-origin tile URLs ---\n");
-   Check ("https://tile.googleapis.com/v1/3dtiles/root.json?key=K",
+   CheckTile ("https://tile.googleapis.com/v1/3dtiles/root.json?key=K",
           "/v1/3dtiles/datasets/a.glb?session=S",
           "https://tile.googleapis.com/v1/3dtiles/datasets/a.glb?session=S&key=K");
-   Check ("https://tile.googleapis.com/v1/3dtiles/root.json?key=K",
+   CheckTile ("https://tile.googleapis.com/v1/3dtiles/root.json?key=K",
           "https://tile.googleapis.com/v1/3dtiles/datasets/a.glb?session=S",
           "https://tile.googleapis.com/v1/3dtiles/datasets/a.glb?session=S&key=K");
-   Check ("https://tile.googleapis.com/v1/3dtiles/root.json?key=K",
+   CheckTile ("https://tile.googleapis.com/v1/3dtiles/root.json?key=K",
           "https://other.example/a.glb?session=S",
           "https://other.example/a.glb?session=S");
-   Check ("https://tile.googleapis.com/v1/3dtiles/root.json?key=K",
+   CheckTile ("https://tile.googleapis.com/v1/3dtiles/root.json?key=K",
           "/v1/a.glb?key=OTHER",
           "https://tile.googleapis.com/v1/a.glb?key=OTHER");
-   Check ("https://tile.googleapis.com/v1/3dtiles/datasets/n.json?session=S&key=K",
+   CheckTile ("https://tile.googleapis.com/v1/3dtiles/datasets/n.json?session=S&key=K",
           "/v1/3dtiles/datasets/b.glb",
           "https://tile.googleapis.com/v1/3dtiles/datasets/b.glb?session=S&key=K");
+
+   Check ("https://tile.googleapis.com/v1/3dtiles/root.json?key=K",
+          "https://tile.googleapis.com/v1/3dtiles/datasets/a.glb?session=S",
+          "https://tile.googleapis.com/v1/3dtiles/datasets/a.glb?session=S");
 
    printf ("\n--- Named placeholders ---\n");
    Check (sBase, "d.msf?<x>",          "https://h.com/a/b/d.msf?x=1");

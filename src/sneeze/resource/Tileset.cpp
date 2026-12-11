@@ -172,7 +172,7 @@ static void Content_Add (const json& jContent, const std::string& sBase, std::ve
          sUri = jContent["url"].get<std::string> ();
 
       if (!sUri.empty ())
-         aContent.push_back (UrlResolve::Resolve (sBase, sUri));
+         aContent.push_back (UrlResolve::Resolve_Tile (sBase, sUri));
    }
 }
 
@@ -1280,11 +1280,13 @@ void SNEEZE::Tileset_Select (const TILESET& Tileset, const DMATRIX44& mNode, con
             Sel.adFromEarth[2] = adEye[2] - Sel.adEarth[2];
             Sel.dFromEarth = std::sqrt (Sel.adFromEarth[0] * Sel.adFromEarth[0] + Sel.adFromEarth[1] * Sel.adFromEarth[1] + Sel.adFromEarth[2] * Sel.adFromEarth[2]);
 
-            double dRadius = EARTH_RADIUS * Mat4_MaxScale (mNode);
+            double dEarth  = EARTH_RADIUS * Mat4_MaxScale (mNode);
+            double dOffset = std::sqrt ((adCenter[0] - Sel.adEarth[0]) * (adCenter[0] - Sel.adEarth[0]) + (adCenter[1] - Sel.adEarth[1]) * (adCenter[1] - Sel.adEarth[1]) + (adCenter[2] - Sel.adEarth[2]) * (adCenter[2] - Sel.adEarth[2]));
 
-            // Inside the Earth there is no horizon to cull against.
-            if (Sel.dFromEarth > dRadius)
-               Sel.dHorizon = dRadius * dRadius;
+            // Only a tileset whose root wraps the Earth is culled against its
+            // horizon. Inside the Earth there is no horizon either.
+            if (dRadius >= 0.9 * dEarth  &&  dOffset <= 0.1 * dEarth  &&  Sel.dFromEarth > dEarth)
+               Sel.dHorizon = dEarth * dEarth;
          }
          Sel.fnContent    = fnContent;
          Sel.fnHeld       = fnHeld;

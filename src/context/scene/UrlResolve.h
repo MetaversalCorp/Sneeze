@@ -35,13 +35,14 @@
 // reference names the parameters it wants as "<name>" tokens in its own query
 // (see Query_Fill). Only a reference that stays on the base document (empty
 // path and no query of its own) keeps the base query, since it is the same
-// document. One exception: a same-origin result keeps the base's "session"
-// and "key" parameters when it does not name them itself. Google
-// Photorealistic 3D Tiles put the API key on the root and a session on the
-// first level of links only, and reject a tile that arrives without either.
-// A base without "scheme://" is not
-// hierarchical, so the reference is returned as written (placeholders still
-// filled).
+// document. A base without "scheme://" is not hierarchical, so the reference
+// is returned as written (placeholders still filled).
+//
+// Resolve_Tile is Resolve for 3D Tiles links: a same-origin result also keeps
+// the base's "session" and "key" parameters when it does not name them
+// itself. Google Photorealistic 3D Tiles put the API key on the root and a
+// session on the first level of links only, and reject a tile that arrives
+// without either.
 // ---------------------------------------------------------------------------
 
 namespace SNEEZE
@@ -338,13 +339,28 @@ inline std::string Resolve (const std::string& sBase, const std::string& sRefere
          Target.bQuery = false;
    }
 
-   Keep_ApiKey (Base, Target);
-
    // Nothing to resolve or fill: the reference goes back out as written.
    if (!bRelative  &&  Target.sQuery == Ref.sQuery)
       return sReference;
 
    return Compose (Target);
+}
+
+// Resolve, then keep the base's "session" and "key" on a same-origin result
+// that does not name them. For 3D Tiles content and tileset links only.
+inline std::string Resolve_Tile (const std::string& sBase, const std::string& sReference)
+{
+   std::string sResolved = Resolve (sBase, sReference);
+   PARTS       Base      = Parse (sBase);
+   PARTS       Target    = Parse (sResolved);
+   std::string sResult   = sResolved;
+
+   Keep_ApiKey (Base, Target);
+
+   if (Target.sQuery != Parse (sResolved).sQuery)
+      sResult = Compose (Target);
+
+   return sResult;
 }
 
 }

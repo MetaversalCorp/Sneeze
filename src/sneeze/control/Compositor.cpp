@@ -2310,8 +2310,11 @@ static eTILESET_CONTENT Tile_Content (const std::string& sUrl, double dPriority,
       VIEWPORT::COMPOSITOR_STATE::TILE_HOLD& Tile      = it->second;
       const RESOURCE*                        pResource = Tile.Hold.pResource ? Tile.Hold.pResource : pQuery->pManager->Want (Tile.Hold, pQuery->pCache, sUrl, kRESOURCE_READ_CONTENT);
 
-      Tile.Hold.nFrame = pQuery->pState->m_nFrame;
-      Tile.tpAsked     = pQuery->tpNow;
+      // A prefetched sibling is kept loading but is not on screen, so it does
+      // not take one of this frame's load slots.
+      if (dPriority < TILESET_SIBLING_PRIORITY)
+         Tile.Hold.nFrame = pQuery->pState->m_nFrame;
+      Tile.tpAsked = pQuery->tpNow;
 
       if (pResource  &&  pResource->eKind == kRESOURCE_KIND_MODEL)
          eKind = kTILESET_CONTENT_MODEL;
@@ -2423,10 +2426,13 @@ static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset
          VIEWPORT::COMPOSITOR_STATE::TILE_HOLD& Tile = mapHold[Candidate.sUrl];
 
          pResource_Manager->Want (Tile.Hold, Query.pCache, Candidate.sUrl, kRESOURCE_READ_CONTENT);
-         Tile.Hold.nFrame = rState.m_nFrame;
-         Tile.tpAsked     = Query.tpNow;
-         if (Tile.Hold.pResource == nullptr)
-            nLoading++;
+         Tile.tpAsked = Query.tpNow;
+         if (Candidate.dPriority < TILESET_SIBLING_PRIORITY)
+         {
+            Tile.Hold.nFrame = rState.m_nFrame;
+            if (Tile.Hold.pResource == nullptr)
+               nLoading++;
+         }
       }
    }
 
@@ -2507,7 +2513,7 @@ static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset
          if (dDrop > TILESET_LINGER_DROP_MAX_M)
             dDrop = TILESET_LINGER_DROP_MAX_M;
 
-         const double dLower = 1.0 - dDrop / 6378137.0;
+         const double dLower = 1.0 - dDrop / (6378137.0 * Mat4_Scale (Model_Build.mWorld));
 
          for (int nCol = 0; nCol < 3; nCol++)
          {
