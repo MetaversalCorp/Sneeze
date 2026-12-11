@@ -659,10 +659,12 @@ A tile whose bounding sphere lies outside the view frustum (`Tile_Frustum`:
 the four sides and a near plane through the eye, widened by about 8 degrees
 so a tile starts loading before a turn brings it in) is skipped: it asks for
 nothing and counts as drawn, so its parent still refines to the children in
-view. A sphere wholly past the horizon of the Earth (radius 6378137 metres
-about the tileset origin) is skipped the same way, so a far-side sibling is
-not fetched and cannot keep a coarse shell on screen. The horizon test is
-off while the eye is inside that sphere.
+view. In a tileset whose root wraps the Earth (root sphere at least 90% of
+the Earth's radius, 6378137 metres times the node's scale, and centred within
+10% of the tileset origin), a sphere wholly past the horizon of the Earth is
+skipped the same way, so a far-side sibling is not fetched and cannot keep a
+coarse shell on screen. Any other tileset has no horizon test, and it is off
+while the eye is inside the Earth's sphere.
 `REPLACE` draws the children once every one of them can be drawn, and only
 this tile's content until then, never the parent together with part of its
 children: the level on screen stays until the next one has arrived. A child
@@ -670,6 +672,7 @@ just outside the view (but not past the horizon) has its own content asked
 for too, at `TILESET_SIBLING_PRIORITY` plus its distance so it loads after
 everything in view, and is not drawn: like 3DTilesRendererJS's
 `loadSiblings`, a turn then finds it loaded instead of uncovering a hole.
+A sibling is kept loading but takes none of the frame's load slots.
 This tile's content is asked for even while its children are drawn, so it
 stays loaded underneath them: a child that has not arrived falls back one
 level, not to a continent-sized ancestor. Google's coarsest tiles bulge up to
@@ -681,13 +684,17 @@ before it is on screen. A tile that was drawn and is no longer selected stays
 drawn for `TILESET_LINGER_FRAMES` (32) frames, lowered towards the tileset
 origin, the Earth's centre, by `TILESET_LINGER_DROP_FRAC` (0.001) of its own
 radius, and at least `TILESET_LINGER_DROP_MIN_M` (0.15 m) and at most
-`TILESET_LINGER_DROP_MAX_M` (1.5 m). Where its replacement has appeared that
-covers it, and the two surfaces are far enough apart not to flicker against
-each other. `ADD`
+`TILESET_LINGER_DROP_MAX_M` (1.5 m), in world units; the Earth's radius for
+the lowering is scaled by the node's scale. Where its replacement has
+appeared that covers it, and the two surfaces are far enough apart not to
+flicker against each other. `ADD`
 draws this tile as well. A tile with children and no
 content refines even when the error is already small, so an empty ancestor
 does not hide the GLBs under it. A content URL that is itself a tileset is
-walked the same way.
+walked the same way. Content URLs are resolved with `UrlResolve::Resolve_Tile`,
+which also keeps the base's `session` and `key` query parameters on a
+same-origin result that does not name them (Google's tiles reject a request
+without either); no other URL is changed this way.
 
 Holds live in `m_mapHold_Tile`, per node and then per URL, each with its
 meshes' renderer slots (`TILE_HOLD::aDrawIx`) and when the selection last
@@ -696,8 +703,8 @@ selected. Any other becomes a candidate with its priority (the eye's distance
 to the tile's volume); after the walk, candidates start nearest first while
 fewer than `TILESET_LOAD_MAX` (20) of the node's holds are loading for this
 frame (a failed load does not count, and neither does one the selection has
-turned away from; that one is still polled so it lands or is dropped on its
-own). A hold still loading that has not
+turned away from or a prefetched sibling; those are still polled so they land
+or are dropped on their own). A hold still loading that has not
 been asked for in `TILESET_HOLD_KEEP_SEC` (5) is released, which drops its
 load. Loaded holds the selection does not draw are kept, up to
 `TILESET_HOLD_SPARE` (2048) per node with the least recently asked released
