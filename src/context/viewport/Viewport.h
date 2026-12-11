@@ -517,14 +517,22 @@ namespace SNEEZE
       // frame is released at the end of that frame, after its last submit.
       // m_mapHold_Tile holds each 3D Tiles content URL of a tileset node,
       // with the renderer slot of each of its meshes and when the selection
-      // last asked for it. A loading one not asked for is released at the end
-      // of the frame; a loaded one TILESET_HOLD_KEEP_SEC later. Nodes are
+      // last asked for it, and when it was last drawn. A loading one not asked
+      // for is released TILESET_HOLD_KEEP_SEC later; loaded ones not drawn are kept up to
+      // TILESET_HOLD_SPARE per node, oldest released first. Nodes are
       // compared, never dereferenced.
+      // nFrameDrawn, mDrawn and dDrawnRadius are the last frame this tile was
+      // selected and its transform and radius then, so a replaced tile can
+      // stay up a few frames, lowered, while its replacement arrives.
       struct TILE_HOLD
       {
          RESOURCE_HOLD                         Hold;
          std::vector<uint32_t>                 aDrawIx;
          std::chrono::steady_clock::time_point tpAsked;
+         uint64_t                              nFrameDrawn  = 0;
+         ECLIPS3::DMATRIX44                    mDrawn       = {};
+         double                                dDrawnRadius = 0.0;
+         bool                                  bDrawnZUp    = false;
       };
 
       std::unordered_map<uint64_t, RESOURCE_HOLD>                                    m_mapHold;

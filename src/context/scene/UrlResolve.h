@@ -35,8 +35,13 @@
 // reference names the parameters it wants as "<name>" tokens in its own query
 // (see Query_Fill). Only a reference that stays on the base document (empty
 // path and no query of its own) keeps the base query, since it is the same
-// document. A base without "scheme://" is not hierarchical, so the reference
-// is returned as written (placeholders still filled).
+// document. One exception: a same-origin result keeps the base's "session"
+// and "key" parameters when it does not name them itself. Google
+// Photorealistic 3D Tiles put the API key on the root and a session on the
+// first level of links only, and reject a tile that arrives without either.
+// A base without "scheme://" is not
+// hierarchical, so the reference is returned as written (placeholders still
+// filled).
 // ---------------------------------------------------------------------------
 
 namespace SNEEZE
@@ -229,6 +234,36 @@ inline std::string Query_Fill (const std::string& sQuery, const std::string& sQu
    return sResult;
 }
 
+// Copy the base's sName parameter onto a same-origin target that does not already name one.
+inline void Keep_Param (const PARTS& Base, PARTS& Target, const char* sName)
+{
+   std::string sParam;
+
+   if (Base.bQuery && Base.bScheme && Target.bScheme && Base.bAuthority && Target.bAuthority
+       && Base.sScheme == Target.sScheme && Base.sAuthority == Target.sAuthority
+       && Query_Find (Base.sQuery, sName, sParam))
+   {
+      std::string sHave;
+
+      if (!(Target.bQuery && Query_Find (Target.sQuery, sName, sHave)))
+      {
+         if (!Target.bQuery || Target.sQuery.empty ())
+         {
+            Target.bQuery = true;
+            Target.sQuery = sParam;
+         }
+         else
+            Target.sQuery += "&" + sParam;
+      }
+   }
+}
+
+inline void Keep_ApiKey (const PARTS& Base, PARTS& Target)
+{
+   Keep_Param (Base, Target, "session");
+   Keep_Param (Base, Target, "key");
+}
+
 inline std::string Compose (const PARTS& Parts)
 {
    std::string sResult;
@@ -302,6 +337,8 @@ inline std::string Resolve (const std::string& sBase, const std::string& sRefere
       if (Target.sQuery.empty ())
          Target.bQuery = false;
    }
+
+   Keep_ApiKey (Base, Target);
 
    // Nothing to resolve or fill: the reference goes back out as written.
    if (!bRelative  &&  Target.sQuery == Ref.sQuery)

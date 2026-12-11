@@ -330,6 +330,10 @@ namespace
       double                                                       dPixelPerRad;
       const DMATRIX44*                                             pmNode;
       const TILESET_FRUSTUM*                                       pFrustum;
+      double                                                       adEarth[3];     // tileset origin, the Earth's centre
+      double                                                       adFromEarth[3]; // from the centre to the eye
+      double                                                       dFromEarth;     // its length
+      double                                                       dHorizon;       // Earth radius squared, or 0 when the test is off
       FN_TILESET_CONTENT                                           fnContent;
       FN_TILESET_HELD                                              fnHeld;
       void*                                                        pUser;
@@ -352,6 +356,27 @@ namespace
       }
 
       return bOutside;
+   }
+
+   // WGS84 semi-major axis, metres. The tileset origin is the Earth's centre.
+   static constexpr double EARTH_RADIUS = 6378137.0;
+
+   // True when the whole bounding sphere is on the far side of the horizon
+   // plane. A sphere that crosses the plane is kept.
+   static bool Past_Horizon (const SELECT& Sel, const double adCenter[3], double dRadius)
+   {
+      bool bPast = false;
+
+      if (Sel.dHorizon > 0.0)
+      {
+         double dSide = (adCenter[0] - Sel.adEarth[0]) * Sel.adFromEarth[0]
+                      + (adCenter[1] - Sel.adEarth[1]) * Sel.adFromEarth[1]
+                      + (adCenter[2] - Sel.adEarth[2]) * Sel.adFromEarth[2];
+
+         bPast = dSide + dRadius * Sel.dFromEarth < Sel.dHorizon;
+      }
+
+      return bPast;
    }
 
    // True when this tile, or anything under it, is already a loaded model.
@@ -404,7 +429,20 @@ namespace
       return eKind;
    }
 
-   static bool Draw (SELECT& Sel, const TILESET& Tileset, int nTile, const DMATRIX44& mLocal, double dPriority, int nDepth)
+   // Asks for a tile's content without drawing it, so it stays loaded.
+   static void Keep_Loaded (SELECT& Sel, const TILE& Tile, double dPriority)
+   {
+      for (const std::string& sUrl : Tile.aContent)
+      {
+         const TILESET* pNested = nullptr;
+
+         Content_Ask (Sel, sUrl, dPriority, &pNested);
+      }
+   }
+
+   // nAt is where this tile's own draws are inserted. The end draws them
+   // after everything already chosen; an earlier slot draws them behind.
+   static bool Draw (SELECT& Sel, const TILESET& Tileset, int nTile, const DMATRIX44& mLocal, double dPriority, size_t nAt, int nDepth)
    {
       bool        bReady = true;
       const TILE& Tile   = Tileset.aTile[static_cast<size_t> (nTile)];
@@ -424,7 +462,8 @@ namespace
             Draw.mWorld      = mLocal;
             Draw.sUrl        = sUrl;
             Draw.bContentZUp = Tileset.bContentZUp;
-            Sel.paDraw->push_back (Draw);
+            Sel.paDraw->insert (Sel.paDraw->begin () + static_cast<std::ptrdiff_t> (nAt), Draw);
+            nAt++;
          }
          else if (eKind == kTILESET_CONTENT_TILESET  &&  pNested != nullptr)
          {
@@ -439,8 +478,8 @@ namespace
    }
 
    // A tile that cannot be drawn leaves nothing in aDraw, so the ancestor
-   // that draws in its place is never on screen together with part of it.
-   static bool Refine (SELECT& Sel, const TILESET& Tileset, int nTile, const DMATRIX44& mLocal, double dSse, double dDist, size_t nMark, int nDepth)
+   // drawn in its place is never on screen together with part of it.
+   static bool Refine (SELECT& Sel, const TILESET& Tileset, int nTile, const DMATRIX44& mLocal, double dSse, double dDist, size_t& nMark, int nDepth)
    {
       bool        bResult = true;
       const TILE& Tile    = Tileset.aTile[static_cast<size_t> (nTile)];
@@ -467,7 +506,7 @@ namespace
          bool bChildren = true;
 
          if (!Tile.aContent.empty ())
-            bSelf = Draw (Sel, Tileset, nTile, mLocal, dDist, nDepth);
+            bSelf = Draw (Sel, Tileset, nTile, mLocal, dDist, Sel.paDraw->size (), nDepth);
 
          for (int nChild : Tile.aChild)
          {
@@ -481,32 +520,38 @@ namespace
       {
          bool bChildren = true;
 
-         // Ask for this tile's own model only if a child is not ready.
-         // Asking for it while the children are drawn would keep it loaded
-         // for nothing.
+         // The children are visited so they load, nearest first. They are
+         // drawn only once every one of them can be; until then this tile
+         // stays up on its own, so the level on screen never has a hole.
          for (int nChild : Tile.aChild)
          {
             if (!Visit (Sel, Tileset, nChild, mLocal, nDepth + 1))
                bChildren = false;
          }
 
-         // REPLACE: the children are drawn only when all of them can be,
-         // otherwise this tile is drawn alone.
          if (!bChildren)
          {
             Sel.paDraw->erase (Sel.paDraw->begin () + static_cast<std::ptrdiff_t> (nMark), Sel.paDraw->end ());
 
             if (!Tile.aContent.empty ())
-               bResult = Draw (Sel, Tileset, nTile, mLocal, dDist, nDepth);
+               bResult = Draw (Sel, Tileset, nTile, mLocal, dDist, Sel.paDraw->size (), nDepth);
             else
                bResult = false;
+         }
+         else
+         {
+            // The children are drawn, but this tile stays loaded underneath
+            // them. When a turn or a step brings in a child that has not
+            // arrived, the fallback is this tile, one level coarser, instead
+            // of an ancestor whose coarse surface can float above the eye.
+            Keep_Loaded (Sel, Tile, dDist);
          }
       }
       else if (Tile.aContent.empty ())
          bResult = Tile.aChild.empty ();
       else
       {
-         bResult = Draw (Sel, Tileset, nTile, mLocal, dDist, nDepth);
+         bResult = Draw (Sel, Tileset, nTile, mLocal, dDist, Sel.paDraw->size (), nDepth);
 
          // The coarser model is let go while the finer one is drawn. Keep
          // drawing the finer one until the coarser one is back, instead of
@@ -530,8 +575,11 @@ namespace
       return bResult;
    }
 
-   // A tile outside the view counts as drawn: it asks for nothing, and its
-   // parent may still refine to the children that are in view.
+   // A tile outside the view, or wholly past the horizon, counts as drawn,
+   // so its parent may still refine to the children that are in view. A
+   // child just outside the view still has its own content asked for, behind
+   // everything in view and without being drawn, so a turn finds it loaded.
+   // A tile past the horizon asks for nothing.
    static bool Visit (SELECT& Sel, const TILESET& Tileset, int nTile, const DMATRIX44& mParent, int nDepth)
    {
       bool   bResult = true;
@@ -558,8 +606,13 @@ namespace
          if (dError > 0.0  &&  Sel.adEye != nullptr)
             dSse = dError * Sel.dPixelPerRad / std::max (dDist, 1.0e-7);
 
-         if (!Sphere_Outside (Sel.pFrustum, adCenter, dRadius))
-            bResult = Refine (Sel, Tileset, nTile, mLocal, dSse, dDist, nMark, nDepth);
+         if (!Past_Horizon (Sel, adCenter, dRadius))
+         {
+            if (!Sphere_Outside (Sel.pFrustum, adCenter, dRadius))
+               bResult = Refine (Sel, Tileset, nTile, mLocal, dSse, dDist, nMark, nDepth);
+            else if (nDepth > 0)
+               Keep_Loaded (Sel, Tile, TILESET_SIBLING_PRIORITY + dDist);
+         }
       }
 
       if (!bResult)
@@ -1215,6 +1268,24 @@ void SNEEZE::Tileset_Select (const TILESET& Tileset, const DMATRIX44& mNode, con
          Sel.dPixelPerRad = dPixelPerRad;
          Sel.pmNode       = &mNode;
          Sel.pFrustum     = pFrustum;
+         Sel.adEarth[0]   = mNode.adElement[12];
+         Sel.adEarth[1]   = mNode.adElement[13];
+         Sel.adEarth[2]   = mNode.adElement[14];
+         Sel.dFromEarth   = 0.0;
+         Sel.dHorizon     = 0.0;
+         if (adEye != nullptr)
+         {
+            Sel.adFromEarth[0] = adEye[0] - Sel.adEarth[0];
+            Sel.adFromEarth[1] = adEye[1] - Sel.adEarth[1];
+            Sel.adFromEarth[2] = adEye[2] - Sel.adEarth[2];
+            Sel.dFromEarth = std::sqrt (Sel.adFromEarth[0] * Sel.adFromEarth[0] + Sel.adFromEarth[1] * Sel.adFromEarth[1] + Sel.adFromEarth[2] * Sel.adFromEarth[2]);
+
+            double dRadius = EARTH_RADIUS * Mat4_MaxScale (mNode);
+
+            // Inside the Earth there is no horizon to cull against.
+            if (Sel.dFromEarth > dRadius)
+               Sel.dHorizon = dRadius * dRadius;
+         }
          Sel.fnContent    = fnContent;
          Sel.fnHeld       = fnHeld;
          Sel.pUser        = pUser;

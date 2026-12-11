@@ -44,26 +44,50 @@
 // (EXT_geospatial_crs) is refused. Implicit tiling is not walked.
 //
 // Selection is Cesium's base traversal. A tile refines when
-// geometricError * pixelsPerRadian / distance exceeds TILESET_SSE_MAX (16,
-// Cesium's maximumScreenSpaceError). distance is the metres from the eye to
+// geometricError * pixelsPerRadian / distance exceeds TILESET_SSE_MAX (64,
+// four times Cesium's maximumScreenSpaceError of 16, so two levels coarser
+// and about a sixteenth of the tiles). distance is the metres from the eye to
 // the bounding volume, floored at 1e-7 when the eye is inside. REPLACE draws
-// the children once they can be drawn, and this tile until then. A loaded
+// the children once every one of them can be drawn, and only this tile until
+// then, so the level on screen stays until the next one has arrived. A child
+// just outside the view still loads (3DTilesRendererJS's loadSiblings),
+// behind everything in view, so a turn does not uncover a missing tile. A
+// replaced tile stays loaded under its children, so a child that has not
+// arrived falls back one level, not to a continent-sized ancestor whose
+// coarse surface can sit above the eye and show only its edges. A loaded
 // finer level stays until the error falls under TILESET_SSE_MAX times
 // TILESET_SSE_HYSTERESIS, and stays on screen until the coarser model is
 // back. ADD draws this tile as well as the children. A tile with children
 // but no content refines anyway, so an empty ancestor does not hide the GLBs
-// under it. A tile whose bounding sphere is outside the view frustum is
-// skipped and asks for nothing.
+// under it. A tile whose bounding sphere is outside the view frustum, or
+// wholly past the horizon of a sphere of radius 6378137 metres about the
+// tileset origin, is skipped and asks for nothing. The horizon test is off
+// while the eye is inside that sphere.
 //
 // The compositor keeps at most TILESET_LOAD_MAX content files loading at
 // once per tileset node (Cesium's maximumSimultaneousTileLoads), nearest
-// first, and keeps a loaded tile TILESET_HOLD_KEEP_SEC after the selection
-// last asked for it, so looking or stepping back does not reload it.
+// first. A load the selection stops asking for runs on for
+// TILESET_HOLD_KEEP_SEC, so a turn does not throw away a file half fetched.
+// Loaded tiles the selection no longer draws are kept, up to
+// TILESET_HOLD_SPARE per node, least recently asked let go first, so looking
+// or stepping back does not reload them.
 
-#define TILESET_SSE_MAX         16.0
+#define TILESET_SSE_MAX         64.0
+// Added to an out-of-view sibling's priority so it loads after every tile in view.
+#define TILESET_SIBLING_PRIORITY 1.0e15
 #define TILESET_SSE_HYSTERESIS  0.5
 #define TILESET_LOAD_MAX        20
 #define TILESET_HOLD_KEEP_SEC   5
+#define TILESET_HOLD_SPARE      2048
+// Frames a replaced tile stays drawn while the renderer admits the tiles that
+// replace it (a few new meshes a frame). It is lowered towards the Earth's
+// centre by a fraction of its own radius, between TILESET_LINGER_DROP_MIN_M
+// and TILESET_LINGER_DROP_MAX_M, so the new tile covers it without the two
+// surfaces fighting.
+#define TILESET_LINGER_FRAMES      32
+#define TILESET_LINGER_DROP_FRAC   0.001
+#define TILESET_LINGER_DROP_MIN_M  0.15
+#define TILESET_LINGER_DROP_MAX_M  1.5
 
 namespace SNEEZE
 {

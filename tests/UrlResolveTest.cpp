@@ -83,6 +83,23 @@ int RunUrlTests (int nArgc, char** aArgv)
    Check (sBase, "d.msf#",         "https://h.com/a/b/d.msf#");
    Check (sBase, "d.msf?#",        "https://h.com/a/b/d.msf?#");
 
+   printf ("\n--- API key stays on same-origin tile URLs ---\n");
+   Check ("https://tile.googleapis.com/v1/3dtiles/root.json?key=K",
+          "/v1/3dtiles/datasets/a.glb?session=S",
+          "https://tile.googleapis.com/v1/3dtiles/datasets/a.glb?session=S&key=K");
+   Check ("https://tile.googleapis.com/v1/3dtiles/root.json?key=K",
+          "https://tile.googleapis.com/v1/3dtiles/datasets/a.glb?session=S",
+          "https://tile.googleapis.com/v1/3dtiles/datasets/a.glb?session=S&key=K");
+   Check ("https://tile.googleapis.com/v1/3dtiles/root.json?key=K",
+          "https://other.example/a.glb?session=S",
+          "https://other.example/a.glb?session=S");
+   Check ("https://tile.googleapis.com/v1/3dtiles/root.json?key=K",
+          "/v1/a.glb?key=OTHER",
+          "https://tile.googleapis.com/v1/a.glb?key=OTHER");
+   Check ("https://tile.googleapis.com/v1/3dtiles/datasets/n.json?session=S&key=K",
+          "/v1/3dtiles/datasets/b.glb",
+          "https://tile.googleapis.com/v1/3dtiles/datasets/b.glb?session=S&key=K");
+
    printf ("\n--- Named placeholders ---\n");
    Check (sBase, "d.msf?<x>",          "https://h.com/a/b/d.msf?x=1");
    Check (sBase, "d.msf?<y>&<x>&k=v",  "https://h.com/a/b/d.msf?y=2&x=1&k=v");

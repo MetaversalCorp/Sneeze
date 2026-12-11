@@ -260,7 +260,7 @@ static void Test_Select ()
    // maximum, the tile refines while the eye is closer than 20 m.
    Select (Tileset, adNear, Ready, aDraw);
    Check (Has_Draw (aDraw, sChild)  &&  !Has_Draw (aDraw, sRoot), "near eye draws the child");
-   Check (!Has_Text (Ready.aAsked, sRoot), "replaced parent content is not asked for");
+   Check (Has_Text (Ready.aAsked, sRoot), "a replaced parent stays loaded underneath its children");
 
    Select (Tileset, adFar, Ready, aDraw);
    Check (Has_Draw (aDraw, sRoot)  &&  !Has_Draw (aDraw, sChild), "far eye keeps the parent");
@@ -325,6 +325,7 @@ static void Test_Replace_Partial ()
    Ready.aModel.push_back (sA);
    Select (Tileset, adNear, Ready, aDraw);
    Check (Has_Draw (aDraw, sRoot)  &&  !Has_Draw (aDraw, sA)  &&  !Has_Draw (aDraw, sB), "a parent with one child still loading is drawn alone");
+   Check (Has_Text (Ready.aAsked, sA)  &&  Has_Text (Ready.aAsked, sB), "the children are still fetched while the parent is shown");
 
    Ready.aModel.push_back (sB);
    Select (Tileset, adNear, Ready, aDraw);
@@ -388,12 +389,53 @@ static void Test_Cull_And_Priority ()
    Ready.aModel.push_back (sRight);
    Select (Tileset, adEye, Ready, aDraw);
    Check (Has_Draw (aDraw, sRight)  &&  !Has_Draw (aDraw, sRoot)  &&  !Has_Draw (aDraw, sLeft), "a child out of view does not hold back the refinement");
-   Check (!Has_Text (Ready.aAsked, sLeft), "a tile out of view is not asked for");
+   double dSibling = -1.0;
+   for (size_t i = 0; i < Ready.aAsked.size (); i++)
+   {
+      if (Ready.aAsked[i] == sLeft)
+         dSibling = Ready.aPriority[i];
+   }
+   Check (dSibling >= TILESET_SIBLING_PRIORITY, "a sibling out of view is still fetched, after everything in view");
 
    Frustum.adPlane[0][0] = -1.0;
    Frustum.adPlane[0][3] = -30.0;
    Select (Tileset, adEye, Ready, aDraw);
    Check (aDraw.empty ()  &&  Ready.aAsked.empty (), "a tileset out of view asks for nothing");
+}
+
+static void Test_Horizon ()
+{
+   SNEEZE::TILESET Tileset;
+   std::string     sError;
+   READY           Ready;
+   std::vector<SNEEZE::TILESET_DRAW> aDraw;
+   const char*     szJson =
+      "{"
+      "\"asset\":{\"version\":\"1.1\"},"
+      "\"root\":{"
+      "\"boundingVolume\":{\"sphere\":[0,0,0,7000000]},"
+      "\"geometricError\":10000000,"
+      "\"refine\":\"REPLACE\","
+      "\"content\":{\"uri\":\"globe.glb\"},"
+      "\"children\":["
+      "{\"boundingVolume\":{\"sphere\":[0,0,6371000,1000]},\"geometricError\":0,\"content\":{\"uri\":\"near.glb\"}},"
+      "{\"boundingVolume\":{\"sphere\":[0,0,-6371000,1000]},\"geometricError\":0,\"content\":{\"uri\":\"far.glb\"}}"
+      "]"
+      "}"
+      "}";
+   double adEye[3] = { 0.0, 0.0, 7000000.0, };
+   const std::string sNear = "https://cdn.example/tiles/near.glb";
+   const std::string sFar  = "https://cdn.example/tiles/far.glb";
+   const std::string sGlobe = "https://cdn.example/tiles/globe.glb";
+
+   std::printf ("\n--- Horizon ---\n");
+   Check (Load (szJson, "https://cdn.example/tiles/tileset.json", Tileset, sError) == SNEEZE::kTILESET_PARSE_OK, "globe tileset parses");
+
+   Ready.aModel.push_back (sNear);
+   Ready.aModel.push_back (sGlobe);
+   Select (Tileset, adEye, Ready, aDraw);
+   Check (Has_Draw (aDraw, sNear)  &&  !Has_Draw (aDraw, sFar)  &&  !Has_Draw (aDraw, sGlobe), "a far-side tile is not drawn and does not keep the coarse shell up");
+   Check (!Has_Text (Ready.aAsked, sFar), "a far-side tile is not fetched");
 }
 
 static void Test_Add_And_Nested ()
@@ -674,6 +716,7 @@ int RunTilesetTests (int /*nArgc*/, char** /*aArgv*/)
    Test_Select ();
     Test_Replace_Partial ();
     Test_Cull_And_Priority ();
+   Test_Horizon ();
    Test_Add_And_Nested ();
    Test_B3dm ();
    Test_20 ();

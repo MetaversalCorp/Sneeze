@@ -650,19 +650,41 @@ The test is Cesium's base screen-space error: geometric error, scaled into
 world metres, times `dPixelPerRad`, divided by the eye's distance to the
 tile's bounding volume. A 2.0 tileset's geometric error is already metres and
 is not scaled, and the tileset's own error hides the whole tree while it is
-at or under 16 pixels. Above `TILESET_SSE_MAX` (16) the tile refines. A
+at or under `TILESET_SSE_MAX`. Above `TILESET_SSE_MAX` (64, two levels
+coarser than Cesium's 16) the tile refines. A
 finer level that is already loaded stays until the error falls under half of
 that (`TILESET_SSE_HYSTERESIS`), and it stays on screen until the coarser
 model is loaded again, so the threshold does not blank and reload every frame.
 A tile whose bounding sphere lies outside the view frustum (`Tile_Frustum`:
-the four sides and a near plane through the eye) is skipped: it asks for
+the four sides and a near plane through the eye, widened by about 8 degrees
+so a tile starts loading before a turn brings it in) is skipped: it asks for
 nothing and counts as drawn, so its parent still refines to the children in
-view.
+view. A sphere wholly past the horizon of the Earth (radius 6378137 metres
+about the tileset origin) is skipped the same way, so a far-side sibling is
+not fetched and cannot keep a coarse shell on screen. The horizon test is
+off while the eye is inside that sphere.
 `REPLACE` draws the children once every one of them can be drawn, and only
 this tile's content until then, never the parent together with part of its
-children. A tile that cannot be drawn leaves no draws behind for the ancestor
-drawn in its place. This tile's content is asked for only while a child
-cannot be drawn. `ADD` draws this tile as well. A tile with children and no
+children: the level on screen stays until the next one has arrived. A child
+just outside the view (but not past the horizon) has its own content asked
+for too, at `TILESET_SIBLING_PRIORITY` plus its distance so it loads after
+everything in view, and is not drawn: like 3DTilesRendererJS's
+`loadSiblings`, a turn then finds it loaded instead of uncovering a hole.
+This tile's content is asked for even while its children are drawn, so it
+stays loaded underneath them: a child that has not arrived falls back one
+level, not to a continent-sized ancestor. Google's coarsest tiles bulge up to
+about 27 km above sea level, so from near the ground only their edges face
+the eye.
+
+The renderer admits only a few new meshes a frame, so a tile can be ready
+before it is on screen. A tile that was drawn and is no longer selected stays
+drawn for `TILESET_LINGER_FRAMES` (32) frames, lowered towards the tileset
+origin, the Earth's centre, by `TILESET_LINGER_DROP_FRAC` (0.001) of its own
+radius, and at least `TILESET_LINGER_DROP_MIN_M` (0.15 m) and at most
+`TILESET_LINGER_DROP_MAX_M` (1.5 m). Where its replacement has appeared that
+covers it, and the two surfaces are far enough apart not to flicker against
+each other. `ADD`
+draws this tile as well. A tile with children and no
 content refines even when the error is already small, so an empty ancestor
 does not hide the GLBs under it. A content URL that is itself a tileset is
 walked the same way.
@@ -672,11 +694,15 @@ meshes' renderer slots (`TILE_HOLD::aDrawIx`) and when the selection last
 asked for it. A URL the node already holds is asked again every frame it is
 selected. Any other becomes a candidate with its priority (the eye's distance
 to the tile's volume); after the walk, candidates start nearest first while
-fewer than `TILESET_LOAD_MAX` (20) of the node's holds are loading (a failed
-load does not count). At the end of the frame a hold that is still loading and
-was not asked for is released, which drops its load; a loaded one is kept
-`TILESET_HOLD_KEEP_SEC` (5) after it was last asked for, so turning or stepping
-back draws it again without reopening the file. A returned model
+fewer than `TILESET_LOAD_MAX` (20) of the node's holds are loading for this
+frame (a failed load does not count, and neither does one the selection has
+turned away from; that one is still polled so it lands or is dropped on its
+own). A hold still loading that has not
+been asked for in `TILESET_HOLD_KEEP_SEC` (5) is released, which drops its
+load. Loaded holds the selection does not draw are kept, up to
+`TILESET_HOLD_SPARE` (2048) per node with the least recently asked released
+first, so turning or stepping back draws them again without reopening the
+file. A returned model
 is drawn under the node's world frame times the tile's accumulated transform,
 with its own Y-up conversion still inside the model. `asset.gltfUpAxis` `"Z"`
 cancels that conversion. The tileset's root volume extends `dMaxReach` before

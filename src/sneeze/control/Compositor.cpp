@@ -2348,8 +2348,12 @@ static void Tile_Frustum (const DPOINT3& dp3Eye, const CAMERA_DATA& Camera, TILE
    DVECTOR3 dv3Forward = Vec3_Unit (Camera.dv3Direction, { 1.0, 0.0, 0.0 });
    DVECTOR3 dv3Up      = Camera_ScreenUp (Camera.dv3Direction, Camera.dv3Up);
    DVECTOR3 dv3Right   = Vec3_Unit (dv3Forward.Cross (dv3Up), { 0.0, 1.0, 0.0 });
-   double   dTanY    = std::tan (static_cast<double> (Camera.fFovY) * 0.5);
-   double   dTanX    = dTanY * static_cast<double> (Camera.fAspect);
+   // A few degrees past the screen, so a tile starts loading before a turn brings it in.
+   double   dPad    = 8.0 * 3.14159265358979323846 / 180.0;
+   double   dHalfY  = std::min (static_cast<double> (Camera.fFovY) * 0.5 + dPad, 1.5);
+   double   dHalfX  = std::atan (std::tan (static_cast<double> (Camera.fFovY) * 0.5) * static_cast<double> (Camera.fAspect)) + dPad;
+   double   dTanY   = std::tan (dHalfY);
+   double   dTanX   = std::tan (std::min (dHalfX, 1.5));
    DVECTOR3 adv3Normal[5] =
    {
       dv3Forward * dTanX + dv3Right * -1.0,
@@ -2399,7 +2403,14 @@ static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset
 
    for (std::pair<const std::string, VIEWPORT::COMPOSITOR_STATE::TILE_HOLD>& Entry : mapHold)
    {
-      if (Entry.second.Hold.nFrame == rState.m_nFrame  &&  Entry.second.Hold.pResource == nullptr  &&  !pResource_Manager->IsFailed (Entry.second.Hold))
+      RESOURCE_HOLD& Hold = Entry.second.Hold;
+
+      if (Hold.pResource == nullptr  &&  Hold.nFrame != rState.m_nFrame)
+         pResource_Manager->Want (Hold, Query.pCache, Entry.first, kRESOURCE_READ_CONTENT);
+      // A download the view has turned away from keeps going, but it does not
+      // take one of this frame's slots. Otherwise a turn waits behind tiles
+      // that are no longer on screen.
+      if (Hold.nFrame == rState.m_nFrame  &&  Hold.pResource == nullptr  &&  !pResource_Manager->IsFailed (Hold))
          nLoading++;
    }
 
@@ -2419,44 +2430,96 @@ static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset
       }
    }
 
+   auto Emit = [&] (VIEWPORT::COMPOSITOR_STATE::TILE_HOLD& Tile, const DMATRIX44& mTile)
+   {
+      const GLTF_RENDER_MODEL* pModel = Tile.Hold.pResource->pModel;
+      size_t                   nMesh  = 0;
+
+      while (Tile.aDrawIx.size () < pModel->aMesh.size ())
+      {
+         Tile.aDrawIx.push_back (rState.m_nTileDraw_Next++);
+         if (rState.m_nTileDraw_Next == 0)
+            rState.m_nTileDraw_Next = 1;
+      }
+
+      for (const MESH_DATA& draw : pModel->aMesh)
+      {
+         DMATRIX44 mLocal;
+
+         for (int j = 0; j < 16; j++)
+            mLocal.adElement[j] = draw.mWorld.afElement[j];
+
+         MESH_BUILD mb;
+         mb.mWorld         = mTile * mLocal;
+         mb.pSrc           = &draw;
+         mb.pInstanceOwner = (draw.nSkin >= 0) ? nullptr : pNode;
+         mb.nDrawIx        = Tile.aDrawIx[nMesh];
+         aMesh.push_back (mb);
+         nMesh++;
+      }
+
+      DPOINT3 dp3Center  = mTile * pModel->dp3Center;
+      double  dMeshReach = dp3Center.Vector ().Length () + pModel->dRadius * Mat4_Scale (mTile);
+      if (dMeshReach > dMaxReach)
+         dMaxReach = dMeshReach;
+   };
+
+   auto Loaded = [] (const VIEWPORT::COMPOSITOR_STATE::TILE_HOLD& Tile)
+   {
+      return Tile.Hold.pResource != nullptr  &&  Tile.Hold.pResource->eKind == kRESOURCE_KIND_MODEL  &&  Tile.Hold.pResource->pModel != nullptr;
+   };
+
    for (const TILESET_DRAW& Draw : aDraw)
    {
       TILE_HOLD_MAP::iterator it = mapHold.find (Draw.sUrl);
 
-      if (it != mapHold.end ()  &&  it->second.Hold.pResource != nullptr  &&  it->second.Hold.pResource->eKind == kRESOURCE_KIND_MODEL  &&  it->second.Hold.pResource->pModel != nullptr)
+      if (it != mapHold.end ()  &&  Loaded (it->second))
       {
-         VIEWPORT::COMPOSITOR_STATE::TILE_HOLD& Tile   = it->second;
-         const GLTF_RENDER_MODEL*               pModel = Tile.Hold.pResource->pModel;
-         DMATRIX44                              mTile  = Draw.bContentZUp ? (Draw.mWorld * Mat4_Gltf_ZUp_Inverse ()) : Draw.mWorld;
-         size_t                                 nMesh  = 0;
+         VIEWPORT::COMPOSITOR_STATE::TILE_HOLD& Tile  = it->second;
+         DMATRIX44                              mTile = Draw.bContentZUp ? (Draw.mWorld * Mat4_Gltf_ZUp_Inverse ()) : Draw.mWorld;
 
-         while (Tile.aDrawIx.size () < pModel->aMesh.size ())
+         Emit (Tile, mTile);
+         Tile.nFrameDrawn  = rState.m_nFrame;
+         Tile.mDrawn       = Draw.mWorld;
+         Tile.bDrawnZUp    = Draw.bContentZUp;
+         Tile.dDrawnRadius = Tile.Hold.pResource->pModel->dRadius * Mat4_Scale (mTile);
+      }
+   }
+
+   // A tile the selection has just replaced stays up a few frames, so the
+   // renderer can admit its replacement before the old one goes. It is
+   // lowered towards the Earth's centre (the tileset origin) by a fraction
+   // of its own radius, so the replacement covers it instead of the two
+   // surfaces shivering against each other.
+   const DPOINT3 dp3Earth = { Model_Build.mWorld.adElement[12], Model_Build.mWorld.adElement[13], Model_Build.mWorld.adElement[14] };
+
+   for (std::pair<const std::string, VIEWPORT::COMPOSITOR_STATE::TILE_HOLD>& Entry : mapHold)
+   {
+      VIEWPORT::COMPOSITOR_STATE::TILE_HOLD& Tile = Entry.second;
+
+      if (Tile.nFrameDrawn != 0  &&  Tile.nFrameDrawn != rState.m_nFrame  &&  rState.m_nFrame - Tile.nFrameDrawn <= TILESET_LINGER_FRAMES  &&  Loaded (Tile))
+      {
+         DMATRIX44 mTile = Tile.bDrawnZUp ? (Tile.mDrawn * Mat4_Gltf_ZUp_Inverse ()) : Tile.mDrawn;
+         double    dDrop = Tile.dDrawnRadius * TILESET_LINGER_DROP_FRAC;
+
+         if (dDrop < TILESET_LINGER_DROP_MIN_M)
+            dDrop = TILESET_LINGER_DROP_MIN_M;
+         if (dDrop > TILESET_LINGER_DROP_MAX_M)
+            dDrop = TILESET_LINGER_DROP_MAX_M;
+
+         const double dLower = 1.0 - dDrop / 6378137.0;
+
+         for (int nCol = 0; nCol < 3; nCol++)
          {
-            Tile.aDrawIx.push_back (rState.m_nTileDraw_Next++);
-            if (rState.m_nTileDraw_Next == 0)
-               rState.m_nTileDraw_Next = 1;
+            for (int nRow = 0; nRow < 3; nRow++)
+               mTile.adElement[nCol * 4 + nRow] *= dLower;
          }
+         mTile.adElement[12] = dp3Earth.dX + dLower * (mTile.adElement[12] - dp3Earth.dX);
+         mTile.adElement[13] = dp3Earth.dY + dLower * (mTile.adElement[13] - dp3Earth.dY);
+         mTile.adElement[14] = dp3Earth.dZ + dLower * (mTile.adElement[14] - dp3Earth.dZ);
 
-         for (const MESH_DATA& draw : pModel->aMesh)
-         {
-            DMATRIX44 mLocal;
-
-            for (int j = 0; j < 16; j++)
-               mLocal.adElement[j] = draw.mWorld.afElement[j];
-
-            MESH_BUILD mb;
-            mb.mWorld         = mTile * mLocal;
-            mb.pSrc           = &draw;
-            mb.pInstanceOwner = (draw.nSkin >= 0) ? nullptr : pNode;
-            mb.nDrawIx        = Tile.aDrawIx[nMesh];
-            aMesh.push_back (mb);
-            nMesh++;
-         }
-
-         DPOINT3 dp3Center  = mTile * pModel->dp3Center;
-         double  dMeshReach = dp3Center.Vector ().Length () + pModel->dRadius * Mat4_Scale (mTile);
-         if (dMeshReach > dMaxReach)
-            dMaxReach = dMeshReach;
+         Emit (Tile, mTile);
+         Tile.Hold.nFrame = rState.m_nFrame;
       }
    }
 }
@@ -5105,24 +5168,49 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
             ++it;
       }
 
-      // A tile still loading that the selection no longer wants is let go at
-      // once (its load is dropped); a loaded one is kept a while, so turning
-      // or stepping back draws it without opening the file again.
+      // A tile still loading that the selection no longer wants finishes if
+      // it is asked for again soon, and is let go otherwise. Loaded tiles not
+      // drawn this frame are kept up to TILESET_HOLD_SPARE per node, so
+      // turning or stepping back draws them without opening the file again.
       std::chrono::steady_clock::time_point tpTile_Now = std::chrono::steady_clock::now ();
+      std::vector<std::pair<std::chrono::steady_clock::time_point, std::string>> aSpare;
 
       for (auto itNode = rState.m_mapHold_Tile.begin (); itNode != rState.m_mapHold_Tile.end ();)
       {
+         aSpare.clear ();
+
          for (auto it = itNode->second.begin (); it != itNode->second.end ();)
          {
             VIEWPORT::COMPOSITOR_STATE::TILE_HOLD& Tile = it->second;
 
-            if (Tile.Hold.nFrame != rState.m_nFrame  &&  (Tile.Hold.pResource == nullptr  ||  tpTile_Now - Tile.tpAsked >= std::chrono::seconds (TILESET_HOLD_KEEP_SEC)))
+            if (Tile.Hold.nFrame == rState.m_nFrame)
+               ++it;
+            else if (Tile.Hold.pResource != nullptr)
+            {
+               aSpare.push_back ({ Tile.tpAsked, it->first });
+               ++it;
+            }
+            else if (tpTile_Now - Tile.tpAsked >= std::chrono::seconds (TILESET_HOLD_KEEP_SEC)  ||  pResource_Manager->IsFailed (Tile.Hold))
             {
                pResource_Manager->Release (Tile.Hold);
                it = itNode->second.erase (it);
             }
             else
                ++it;
+         }
+
+         if (aSpare.size () > TILESET_HOLD_SPARE)
+         {
+            size_t nDrop = aSpare.size () - TILESET_HOLD_SPARE;
+
+            std::nth_element (aSpare.begin (), aSpare.begin () + static_cast<std::ptrdiff_t> (nDrop), aSpare.end ());
+            for (size_t i = 0; i < nDrop; i++)
+            {
+               auto it = itNode->second.find (aSpare[i].second);
+
+               pResource_Manager->Release (it->second.Hold);
+               itNode->second.erase (it);
+            }
          }
 
          if (itNode->second.empty ())
