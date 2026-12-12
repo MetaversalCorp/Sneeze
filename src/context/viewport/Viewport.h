@@ -522,8 +522,10 @@ namespace SNEEZE
       // TILESET_HOLD_SPARE per node, oldest released first. Nodes are
       // compared, never dereferenced.
       // nFrameDrawn, mDrawn and dDrawnRadius are the last frame this tile was
-      // selected and its transform and radius then, so a replaced tile can
-      // stay up a few frames, lowered, while its replacement arrives.
+      // selected, its transform relative to the tileset node, and its radius
+      // then. A replaced tile stays up a few frames, lowered, and mDrawn is
+      // composed with the node's current world matrix so a turning parent
+      // does not leave it behind.
       struct TILE_HOLD
       {
          RESOURCE_HOLD                         Hold;

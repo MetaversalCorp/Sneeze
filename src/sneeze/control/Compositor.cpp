@@ -2486,7 +2486,10 @@ static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset
 
          Emit (Tile, mTile);
          Tile.nFrameDrawn  = rState.m_nFrame;
-         Tile.mDrawn       = Draw.mWorld;
+         // Relative to the tileset node. The node turns with its parent, and a
+         // world matrix saved from this frame would stay put while the Earth
+         // turned, so the tile would sweep off to the west.
+         Tile.mDrawn       = Mat4_Inverse (Model_Build.mWorld) * Draw.mWorld;
          Tile.bDrawnZUp    = Draw.bContentZUp;
          Tile.dDrawnRadius = Tile.Hold.pResource->pModel->dRadius * Mat4_Scale (mTile);
       }
@@ -2505,7 +2508,8 @@ static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset
 
       if (Tile.nFrameDrawn != 0  &&  Tile.nFrameDrawn != rState.m_nFrame  &&  rState.m_nFrame - Tile.nFrameDrawn <= TILESET_LINGER_FRAMES  &&  Loaded (Tile))
       {
-         DMATRIX44 mTile = Tile.bDrawnZUp ? (Tile.mDrawn * Mat4_Gltf_ZUp_Inverse ()) : Tile.mDrawn;
+         DMATRIX44 mHeld = Model_Build.mWorld * Tile.mDrawn;
+         DMATRIX44 mTile = Tile.bDrawnZUp ? (mHeld * Mat4_Gltf_ZUp_Inverse ()) : mHeld;
          double    dDrop = Tile.dDrawnRadius * TILESET_LINGER_DROP_FRAC;
 
          if (dDrop < TILESET_LINGER_DROP_MIN_M)

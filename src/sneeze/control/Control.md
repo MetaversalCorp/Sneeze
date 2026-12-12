@@ -682,7 +682,8 @@ the eye.
 
 The renderer admits only a few new meshes a frame, so a tile can be ready
 before it is on screen. A tile that was drawn and is no longer selected stays
-drawn for `TILESET_LINGER_FRAMES` (32) frames, lowered towards the tileset
+drawn for `TILESET_LINGER_FRAMES` (32) frames, on the tileset node's
+current transform so a turning parent carries it along, lowered towards the tileset
 origin, the Earth's centre, by `TILESET_LINGER_DROP_FRAC` (0.001) of its own
 radius, and at least `TILESET_LINGER_DROP_MIN_M` (0.15 m) and at most
 `TILESET_LINGER_DROP_MAX_M` (1.5 m), in world units; the Earth's radius for
