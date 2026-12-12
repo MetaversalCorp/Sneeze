@@ -17,6 +17,7 @@
 
 #include <atomic>
 #include <cmath>
+#include <unordered_map>
 
 using namespace SNEEZE;
 using namespace ECLIPS3;
@@ -35,6 +36,28 @@ static constexpr float PI_F = 3.14159265358979f;
 static constexpr double NAV_SURFACE_CRAWL_MPS = 2.0;    // fixed touchdown speed at the surface (ignores move-scale)
 static constexpr double NAV_SPEED_SLOPE       = 0.407;  // m/s per metre of altitude at move-scale 1.0
 static constexpr double NAV_TURBO_NOTCHES     = 10.0;   // Shift: keys travel as fast as this many wheel notches a second (ignores move-scale)
+
+// Radius of the surface ellipsoid along the ray from the body centre through
+// (dX, dY, dZ). adOrient is column-major: each column is a unit local axis in
+// world. 0 when the offset or a semi-axis is missing.
+static double Ellipsoid_Radius (double dX, double dY, double dZ, const double adSemi[3], const double adOrient[9])
+{
+   double dResult = 0.0;
+   double dLen    = std::sqrt (dX * dX + dY * dY + dZ * dZ);
+
+   if (dLen > 0.0  &&  adSemi[0] > 0.0  &&  adSemi[1] > 0.0  &&  adSemi[2] > 0.0)
+   {
+      double dLX = (dX * adOrient[0] + dY * adOrient[1] + dZ * adOrient[2]) / dLen;
+      double dLY = (dX * adOrient[3] + dY * adOrient[4] + dZ * adOrient[5]) / dLen;
+      double dLZ = (dX * adOrient[6] + dY * adOrient[7] + dZ * adOrient[8]) / dLen;
+      double dQ  = (dLX * dLX) / (adSemi[0] * adSemi[0]) + (dLY * dLY) / (adSemi[1] * adSemi[1]) + (dLZ * dLZ) / (adSemi[2] * adSemi[2]);
+
+      if (dQ > 0.0)
+         dResult = 1.0 / std::sqrt (dQ);
+   }
+
+   return dResult;
+}
 
 // ===========================================================================
 // Impl
@@ -430,6 +453,11 @@ public:
    CAMERA                  m_Camera;
    bool                    m_bCamera_Active = false;
 
+   // Fabric root world matrices, published by the compositor, read by a guest
+   // camera call. Keyed by fabric index.
+   std::mutex                              m_mxFabric;
+   std::unordered_map<uint64_t, DMATRIX44> m_mapFabric;
+
    // Presentation (set from any thread, read by the compositor). The clock
    // read m_ttBase at m_tpBase and advances at m_fTimeScale from there.
    mutable std::mutex                    m_mxPresent;
@@ -810,6 +838,19 @@ bool VIEWPORT::Reorient_Consume ()
    return m_pImpl->m_bReorient.exchange (false);
 }
 
+// Where the quaternion sends identity +X, the look direction.
+static void Quat_X (const double aRotation[4], double aForward[3])
+{
+   double dX = aRotation[0];
+   double dY = aRotation[1];
+   double dZ = aRotation[2];
+   double dW = aRotation[3];
+
+   aForward[0] = 1.0 - 2.0 * (dY * dY + dZ * dZ);
+   aForward[1] = 2.0 * (dW * dZ + dX * dY);
+   aForward[2] = 2.0 * (dX * dZ - dW * dY);
+}
+
 static void Quat_From_Forward (double dX, double dY, double dZ, double aRotation[4])
 {
    double dLen = std::sqrt (dX * dX + dY * dY + dZ * dZ);
@@ -846,6 +887,140 @@ static void Quat_From_Forward (double dX, double dY, double dZ, double aRotation
       aRotation[2] = dQz / dNorm;
       aRotation[3] = dW  / dNorm;
    }
+}
+
+void VIEWPORT::Fabric_Frames (const uint64_t* atwFabricIx, const DMATRIX44* amWorld, int nFrame)
+{
+   std::lock_guard<std::mutex> guard (m_pImpl->m_mxFabric);
+
+   m_pImpl->m_mapFabric.clear ();
+
+   for (int n = 0; n < nFrame; n++)
+      m_pImpl->m_mapFabric[atwFabricIx[n]] = amWorld[n];
+}
+
+// Rewrites a world pose into the fabric root's frame. False, and the pose left
+// alone, when that root's matrix is not published or cannot be inverted.
+static bool Pose_To_Fabric (const std::unordered_map<uint64_t, DMATRIX44>& mapFabric, std::mutex& mxFabric, uint64_t twFabricIx, double aPosition[3], double aRotation[4])
+{
+   DMATRIX44 mWorld;
+   bool      bFrame = false;
+
+   {
+      std::lock_guard<std::mutex> guard (mxFabric);
+      std::unordered_map<uint64_t, DMATRIX44>::const_iterator it = mapFabric.find (twFabricIx);
+
+      if (it != mapFabric.end ()  &&  it->second.Determinant () != 0.0)
+      {
+         mWorld = it->second;
+         bFrame = true;
+      }
+   }
+
+   if (bFrame)
+   {
+      DMATRIX44 mInv = mWorld.Inverse ();
+      double    aFwd[3];
+
+      Quat_X (aRotation, aFwd);
+
+      DPOINT3  pEye = mInv * DPOINT3 { aPosition[0], aPosition[1], aPosition[2] };
+      DVECTOR3 vFwd = mInv * DVECTOR3 { aFwd[0], aFwd[1], aFwd[2] };
+
+      aPosition[0] = pEye.dX;
+      aPosition[1] = pEye.dY;
+      aPosition[2] = pEye.dZ;
+      Quat_From_Forward (vFwd.dX, vFwd.dY, vFwd.dZ, aRotation);
+   }
+
+   return bFrame;
+}
+
+void VIEWPORT::Camera_Fabric (uint64_t twFabricIx, double aPosition[3], double aRotation[4]) const
+{
+   Camera_Live (aPosition, aRotation);
+   Pose_To_Fabric (m_pImpl->m_mapFabric, m_pImpl->m_mxFabric, twFabricIx, aPosition, aRotation);
+}
+
+void VIEWPORT::Camera_Overlay (uint64_t twFabricIx, CAMERA& Camera) const
+{
+   CAMERA Pending;
+   double aPosition[3];
+   double aRotation[4];
+   bool   bPending = false;
+
+   // A pose a guest has written and the compositor has not taken yet wins over
+   // the live eye. It may be in another fabric's frame (or the world's), so it
+   // goes through world metres on its way into this fabric's.
+   if (Camera_Active (Pending)  &&  Camera_World (Pending))
+   {
+      aPosition[0] = Pending.aPosition[0];
+      aPosition[1] = Pending.aPosition[1];
+      aPosition[2] = Pending.aPosition[2];
+      aRotation[0] = Pending.aRotation[0];
+      aRotation[1] = Pending.aRotation[1];
+      aRotation[2] = Pending.aRotation[2];
+      aRotation[3] = Pending.aRotation[3];
+      bPending     = true;
+   }
+
+   if (!bPending)
+      Camera_Live (aPosition, aRotation);
+
+   if (twFabricIx != 0)
+      Pose_To_Fabric (m_pImpl->m_mapFabric, m_pImpl->m_mxFabric, twFabricIx, aPosition, aRotation);
+
+   Camera.aPosition[0] = aPosition[0];
+   Camera.aPosition[1] = aPosition[1];
+   Camera.aPosition[2] = aPosition[2];
+   Camera.aRotation[0] = aRotation[0];
+   Camera.aRotation[1] = aRotation[1];
+   Camera.aRotation[2] = aRotation[2];
+   Camera.aRotation[3] = aRotation[3];
+   Camera.twFabricIx   = twFabricIx;
+}
+
+bool VIEWPORT::Camera_World (CAMERA& Camera) const
+{
+   bool bReady = true;
+
+   if (Camera.twFabricIx != 0)
+   {
+      DMATRIX44 mWorld;
+      bool      bFrame = false;
+
+      {
+         std::lock_guard<std::mutex> guard (m_pImpl->m_mxFabric);
+         std::unordered_map<uint64_t, DMATRIX44>::const_iterator it = m_pImpl->m_mapFabric.find (Camera.twFabricIx);
+
+         if (it != m_pImpl->m_mapFabric.end ())
+         {
+            mWorld = it->second;
+            bFrame = true;
+         }
+      }
+
+      if (bFrame)
+      {
+         double aFwd[3];
+
+         Quat_X (Camera.aRotation, aFwd);
+
+         DPOINT3  pEye = mWorld * DPOINT3 { Camera.aPosition[0], Camera.aPosition[1], Camera.aPosition[2] };
+         DVECTOR3 vFwd = mWorld * DVECTOR3 { aFwd[0], aFwd[1], aFwd[2] };
+
+         Camera.aPosition[0] = pEye.dX;
+         Camera.aPosition[1] = pEye.dY;
+         Camera.aPosition[2] = pEye.dZ;
+         Quat_From_Forward (vFwd.dX, vFwd.dY, vFwd.dZ, Camera.aRotation);
+      }
+      else
+      {
+         bReady = false;
+      }
+   }
+
+   return bReady;
 }
 
 void VIEWPORT::Camera_Live (double aPosition[3], double aRotation[4]) const
@@ -1286,20 +1461,26 @@ void VIEWPORT::VIEW::Update (int nDX, int nDY, float dScrollY, double dPointerX,
       }
    }
 
-   // Hard floor at the surface, with a skim: the eye may approach but never sink
-   // below the visible radius. If this frame's slide would cross in, strip the
-   // inward (radial) part of the step and keep its full magnitude as tangential
-   // travel, so the eye glides ALONG the surface at the navigation speed instead
-   // of stalling against it. The surface normal is the pre-move eye direction
-   // from the body's centre (the eye sat on or above the sphere before this
-   // frame's slide).
-   if (dSurface > 0.0)
+   // Hard floor on the surface ellipsoid. The stop distance is the ellipsoid
+   // radius along the ray from the body centre through the eye. If this frame's
+   // slide would cross in, strip the inward (radial) part of the step and keep
+   // its full magnitude as tangential travel, so the eye glides ALONG the
+   // surface at the navigation speed instead of stalling against it. The skim
+   // normal is the pre-move eye direction from the body's centre.
+   double dFloorEyeX = m_dv3Position.dX - m_dv3RootBody.dX;
+   double dFloorEyeY = m_dv3Position.dY - m_dv3RootBody.dY;
+   double dFloorEyeZ = m_dv3Position.dZ - m_dv3RootBody.dZ;
+   double dSurfaceEllip = Ellipsoid_Radius (dFloorEyeX, dFloorEyeY, dFloorEyeZ, m_adRootSurfaceSemi, m_adRootSurfaceOrient);
+   if (dSurfaceEllip <= 0.0)
+      dSurfaceEllip = dSurface;
+
+   if (dSurfaceEllip > 0.0)
    {
-      double dEyeX    = m_dv3Position.dX - m_dv3RootBody.dX;
-      double dEyeY    = m_dv3Position.dY - m_dv3RootBody.dY;
-      double dEyeZ    = m_dv3Position.dZ - m_dv3RootBody.dZ;
+      double dEyeX    = dFloorEyeX;
+      double dEyeY    = dFloorEyeY;
+      double dEyeZ    = dFloorEyeZ;
       double dEyeDist = std::sqrt (dEyeX * dEyeX + dEyeY * dEyeY + dEyeZ * dEyeZ);
-      if (dEyeDist > 0.0  &&  dEyeDist < dSurface)
+      if (dEyeDist > 0.0  &&  dEyeDist < dSurfaceEllip)
       {
          double dStartRelX   = dStartX - m_dv3RootBody.dX;
          double dStartRelY   = dStartY - m_dv3RootBody.dY;
@@ -1338,9 +1519,12 @@ void VIEWPORT::VIEW::Update (int nDX, int nDY, float dScrollY, double dPointerX,
          double dRelY      = m_dv3Position.dY - m_dv3RootBody.dY;
          double dRelZ      = m_dv3Position.dZ - m_dv3RootBody.dZ;
          double dLengthNow = std::sqrt (dRelX * dRelX + dRelY * dRelY + dRelZ * dRelZ);
+         double dPinRadius = Ellipsoid_Radius (dRelX, dRelY, dRelZ, m_adRootSurfaceSemi, m_adRootSurfaceOrient);
+         if (dPinRadius <= 0.0)
+            dPinRadius = dSurfaceEllip;
          if (dLengthNow > 0.0)
          {
-            double dPin    = dSurface / dLengthNow;
+            double dPin    = dPinRadius / dLengthNow;
             m_dv3Position.dX = m_dv3RootBody.dX + dRelX * dPin;
             m_dv3Position.dY = m_dv3RootBody.dY + dRelY * dPin;
             m_dv3Position.dZ = m_dv3RootBody.dZ + dRelZ * dPin;
@@ -1366,11 +1550,14 @@ void VIEWPORT::VIEW::Update (int nDX, int nDY, float dScrollY, double dPointerX,
    double dMovedDist  = std::sqrt (dMovedX * dMovedX + dMovedY * dMovedY + dMovedZ * dMovedZ);
 
    // alt-planet = above the ATMOSPHERE sphere (planet object's radius); alt-surface
-   // = above the SURFACE sphere (surface child's radius). Both radii and the eye
-   // distance are measured from the body's centre (m_vRootBody).
+   // = above the surface ellipsoid along this ray. Both are measured from the
+   // body's centre (m_dv3RootBody).
+   double dSurfaceNow = Ellipsoid_Radius (dNowX, dNowY, dNowZ, m_adRootSurfaceSemi, m_adRootSurfaceOrient);
+   if (dSurfaceNow <= 0.0)
+      dSurfaceNow = m_dRootSurfaceRadius;
    m_dDiag_SpeedMps   = (dDeltaSeconds > 0.0f) ? dMovedDist / static_cast<double> (dDeltaSeconds) : 0.0;
    m_dDiag_AltPlanet  = dEyeDistNow - m_dRootRadius;
-   m_dDiag_AltSurface = dEyeDistNow - m_dRootSurfaceRadius;
+   m_dDiag_AltSurface = dEyeDistNow - dSurfaceNow;
    m_dDiag_RootDist   = dEyeDistNow;
    m_bDiag_Moving   = (bKeyA  ||  bKeyS  ||  bKeyD  ||  bKeyW  ||  bKeySpace  ||  bKeyCtrl  ||  dScrollY != 0.0f);
 }

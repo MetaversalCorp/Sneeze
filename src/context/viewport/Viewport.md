@@ -499,13 +499,17 @@ The camera is a free-fly model. Its state is an eye position plus a facing:
 - `m_dv3RootBody` (the centre of Root's body as an offset from Root, world
   axes), `m_dRootDistance` (the eye's distance from it), `m_dRootRadius`
   (atmosphere = bounding sphere), `m_dRootSurfaceRadius` (surface sphere) --
-  fed by the compositor each frame; they govern the surface floor. Root's body
-  is Root when Root is a body, else the nearest body above it.
+  fed by the compositor each frame. The hard floor stops on the surface
+  ellipsoid `m_adRootSurfaceSemi` (local semi-axes) in `m_adRootSurfaceOrient`
+  (those axes in world), along the ray from the body centre through the eye.
+  Root's body is Root when Root is a body, else the nearest body above it;
+  `m_qwRootBody` is its view key.
 - `m_dAltitude` -- the eye's height above the nearest star, planet or moon
   surface, or above the bounding sphere of a celestial node whose contents have
   not streamed in (never more than above Root's surface), fed by the compositor
   each frame (`View_Altitude`); it governs key travel speed and the wheel step.
-  -1 until measured.
+  Root's own surface is the ellipsoid, so the equatorial sphere does not count
+  as the ground. Never negative once measured; -1 until then.
 - `m_dv3LookForward` / `m_dv3LookUp` -- the final look basis in world axes, written by
   `Update()`. The compositor builds the camera from these.
 
@@ -526,7 +530,7 @@ second (`2.0` and `0.407`); with Shift held it is at least `NAV_TURBO_NOTCHES`
 scale. Altitude is `m_dAltitude`, the height above the
 nearest body's surface or unloaded system's bounding sphere, so travel is fast in the gulfs between bodies and eases
 to a crawl at any surface, whatever the eye is anchored to. A
-hard floor stops the eye at the surface sphere of Root's body, keeping the
+hard floor stops the eye on the surface ellipsoid of Root's body, keeping the
 step's full length as travel along the surface. Forward and right come from
 yaw and pitch in the up frame; Space and Ctrl move along its +Z.
 `MOUSE_SENSITIVITY` is `0.002`.

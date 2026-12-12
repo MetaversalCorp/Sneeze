@@ -1248,6 +1248,79 @@ static int Node_CelestialType (NODE* pNode)
    return nType;
 }
 
+static bool Celestial_IsBody (int nType)
+{
+   return nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_STAR
+      ||  nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_PLANET
+      ||  nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_MOON
+      ||  nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_DEBRIS
+      ||  nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_SATELLITE
+      ||  nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_TRANSPORT;
+}
+
+// A sphere about the body's centre that lies wholly inside its ground, in
+// metres: the smallest semi-axis of the body's surface bound (the body's own
+// bound when it has no surface child), less TILESET_OCCLUDER_MARGIN. A body
+// is found by walking up from pNode, across the attachment point of a fabric
+// that hangs from another. 0 when pNode sits on no body, which turns the
+// horizon test of a tileset off.
+static double Body_Occluder (NODE* pNode)
+{
+   double dOccluder = 0.0;
+   NODE*  pBody     = pNode;
+
+   while (pBody  &&  !Celestial_IsBody (Node_CelestialType (pBody)))
+   {
+      NODE*   pUp     = pBody->Parent ();
+      FABRIC* pFabric = pBody->Fabric ();
+
+      if (pUp == nullptr  &&  pFabric  &&  pFabric->Node_Root () == pBody)
+         pUp = pFabric->Node_Attach ();
+
+      pBody = pUp;
+   }
+
+   RMAP::MAP::MAP_OBJECT* pBodyObj = pBody ? pBody->Map_Object () : nullptr;
+
+   if (pBodyObj)
+   {
+      RMAP::MAP::MAP_OBJECT_POD Pod;
+      pBodyObj->GetPOD (Pod);
+
+      double adBound[3] = { Pod.Bound.d3Max[0], Pod.Bound.d3Max[1], Pod.Bound.d3Max[2] };
+
+      for (int nChild = 0; nChild < pBody->Node_Count (); ++nChild)
+      {
+         NODE*                  pChild    = pBody->Child (nChild);
+         RMAP::MAP::MAP_OBJECT* pChildObj = pChild ? pChild->Map_Object () : nullptr;
+
+         if (pChildObj  &&  pChildObj->m_wClass == RMAP::MAP::MAP_OBJECT_CLASS_CELESTIAL)
+         {
+            RMAP::MAP::MAP_OBJECT_POD PodChild;
+            pChildObj->GetPOD (PodChild);
+
+            if (PodChild.Type.bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_SURFACE)
+            {
+               adBound[0] = PodChild.Bound.d3Max[0];
+               adBound[1] = PodChild.Bound.d3Max[1];
+               adBound[2] = PodChild.Bound.d3Max[2];
+               break;
+            }
+         }
+      }
+
+      for (int n = 0; n < 3; ++n)
+      {
+         if (adBound[n] > 0.0  &&  (dOccluder == 0.0  ||  adBound[n] < dOccluder))
+            dOccluder = adBound[n];
+      }
+
+      dOccluder *= TILESET_OCCLUDER_MARGIN;
+   }
+
+   return dOccluder;
+}
+
 // A region: a star system up to the universe, subtype 0 (or 255, an attachment
 // point). Any other subtype is a sub-object of a region (a star subsystem, for
 // one) and is not a region of its own.
@@ -2400,7 +2473,7 @@ static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset
    Query.pmapHold = &mapHold;
    Query.tpNow    = std::chrono::steady_clock::now ();
 
-   Tileset_Select (Tileset, Model_Build.mWorld, adEye, dPixelPerRad, pFrustum, Tile_Content, Tile_Held, &Query, aDraw, &dReach);
+   Tileset_Select (Tileset, Model_Build.mWorld, adEye, dPixelPerRad, Body_Occluder (pNode), pFrustum, Tile_Content, Tile_Held, &Query, aDraw, &dReach);
    if (dReach > dMaxReach)
       dMaxReach = dReach;
 
@@ -2491,16 +2564,16 @@ static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset
          // turned, so the tile would sweep off to the west.
          Tile.mDrawn       = Mat4_Inverse (Model_Build.mWorld) * Draw.mWorld;
          Tile.bDrawnZUp    = Draw.bContentZUp;
-         Tile.dDrawnRadius = Tile.Hold.pResource->pModel->dRadius * Mat4_Scale (mTile);
       }
    }
 
    // A tile the selection has just replaced stays up a few frames, so the
    // renderer can admit its replacement before the old one goes. It is
-   // lowered towards the Earth's centre (the tileset origin) by a fraction
-   // of its own radius, so the replacement covers it instead of the two
-   // surfaces shivering against each other.
-   const DPOINT3 dp3Earth = { Model_Build.mWorld.adElement[12], Model_Build.mWorld.adElement[13], Model_Build.mWorld.adElement[14] };
+   // lowered towards the tileset origin by a fraction of its own radius, so
+   // the replacement covers it instead of the two surfaces shivering against
+   // each other. The whole tile is scaled about the origin so that its centre
+   // moves by exactly the drop, whatever the body's size.
+   const DPOINT3 dp3Origin = { Model_Build.mWorld.adElement[12], Model_Build.mWorld.adElement[13], Model_Build.mWorld.adElement[14] };
 
    for (std::pair<const std::string, VIEWPORT::COMPOSITOR_STATE::TILE_HOLD>& Entry : mapHold)
    {
@@ -2510,23 +2583,25 @@ static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset
       {
          DMATRIX44 mHeld = Model_Build.mWorld * Tile.mDrawn;
          DMATRIX44 mTile = Tile.bDrawnZUp ? (mHeld * Mat4_Gltf_ZUp_Inverse ()) : mHeld;
-         double    dDrop = Tile.dDrawnRadius * TILESET_LINGER_DROP_FRAC;
+         double    dDrop = Tile.Hold.pResource->pModel->dRadius * Mat4_Scale (mTile) * TILESET_LINGER_DROP_FRAC;
 
          if (dDrop < TILESET_LINGER_DROP_MIN_M)
             dDrop = TILESET_LINGER_DROP_MIN_M;
          if (dDrop > TILESET_LINGER_DROP_MAX_M)
             dDrop = TILESET_LINGER_DROP_MAX_M;
 
-         const double dLower = 1.0 - dDrop / (6378137.0 * Mat4_Scale (Model_Build.mWorld));
+         // A tile within a couple of drops of the origin is left where it is.
+         const double dReach = (mTile * Tile.Hold.pResource->pModel->dp3Center).Distance (dp3Origin);
+         const double dLower = (dReach > 2.0 * dDrop) ? (1.0 - dDrop / dReach) : 1.0;
 
          for (int nCol = 0; nCol < 3; nCol++)
          {
             for (int nRow = 0; nRow < 3; nRow++)
                mTile.adElement[nCol * 4 + nRow] *= dLower;
          }
-         mTile.adElement[12] = dp3Earth.dX + dLower * (mTile.adElement[12] - dp3Earth.dX);
-         mTile.adElement[13] = dp3Earth.dY + dLower * (mTile.adElement[13] - dp3Earth.dY);
-         mTile.adElement[14] = dp3Earth.dZ + dLower * (mTile.adElement[14] - dp3Earth.dZ);
+         mTile.adElement[12] = dp3Origin.dX + dLower * (mTile.adElement[12] - dp3Origin.dX);
+         mTile.adElement[13] = dp3Origin.dY + dLower * (mTile.adElement[13] - dp3Origin.dY);
+         mTile.adElement[14] = dp3Origin.dZ + dLower * (mTile.adElement[14] - dp3Origin.dZ);
 
          Emit (Tile, mTile);
          Tile.Hold.nFrame = rState.m_nFrame;
@@ -2748,6 +2823,7 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
       DMATRIX44 mLocal = Node_LocalTRS (pNode, ttNow, dSpread);
 
       wfChild.mWorld = frame.mWorld * mLocal;
+      pNode->World (wfChild.mWorld);
       wfChild.nType  = nType;
       wfChild.dSize  = (nType >= 0) ? std::max (std::max (Pod.Bound.d3Max[0], Pod.Bound.d3Max[1]), Pod.Bound.d3Max[2]) : 0.0;
 
@@ -3456,16 +3532,6 @@ static double Root_Apparent (const SPHERE_BUILD& sb, const DPOINT3& dp3Eye)
    return sb.dRadiusM / std::max (sb.dp3Position.Distance (dp3Eye), sb.dRadiusM);
 }
 
-static bool Celestial_IsBody (int nType)
-{
-   return nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_STAR
-      ||  nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_PLANET
-      ||  nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_MOON
-      ||  nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_DEBRIS
-      ||  nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_SATELLITE
-      ||  nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_TRANSPORT;
-}
-
 // The gathered frame (see FRAME_BUILD) of the node a view key names, or null
 // when this frame's walk did not reach it.
 static const FRAME_BUILD* Frame_Find (const std::vector<FRAME_BUILD>& aFrameBuild, uint64_t qwKey)
@@ -3505,10 +3571,44 @@ static const FRAME_BUILD* Frame_Find (const std::vector<FRAME_BUILD>& aFrameBuil
 // satellite or transport, or no body, leaves both 0, which disables the
 // surface stop. A body with no surface child (a star, or a body whose surface
 // has not streamed in) uses its own radius as its surface.
+
+// Local-frame semi-axes of a bound, and the node's world axes (unit columns).
+// A missing Y or Z semi-axis copies X, so a one-radius bound stays a sphere.
+static void Surface_Ellipsoid (const double adBound[3], const DMATRIX44* pWorld, double adSemi[3], double adOrient[9])
+{
+   adSemi[0] = adBound[0];
+   adSemi[1] = (adBound[1] > 0.0) ? adBound[1] : adBound[0];
+   adSemi[2] = (adBound[2] > 0.0) ? adBound[2] : adBound[0];
+
+   adOrient[0] = 1.0; adOrient[1] = 0.0; adOrient[2] = 0.0;
+   adOrient[3] = 0.0; adOrient[4] = 1.0; adOrient[5] = 0.0;
+   adOrient[6] = 0.0; adOrient[7] = 0.0; adOrient[8] = 1.0;
+
+   if (pWorld  &&  adSemi[0] > 0.0)
+   {
+      for (int nCol = 0; nCol < 3; ++nCol)
+      {
+         double dX   = pWorld->adElement[nCol * 4];
+         double dY   = pWorld->adElement[nCol * 4 + 1];
+         double dZ   = pWorld->adElement[nCol * 4 + 2];
+         double dLen = std::sqrt (dX * dX + dY * dY + dZ * dZ);
+
+         if (dLen > 0.0)
+         {
+            adOrient[nCol * 3]     = dX / dLen;
+            adOrient[nCol * 3 + 1] = dY / dLen;
+            adOrient[nCol * 3 + 2] = dZ / dLen;
+         }
+      }
+   }
+}
+
 static void View_Root_Radii (VIEWPORT::VIEW& View, const std::vector<FRAME_BUILD>& aFrameBuild, const FRAME_BUILD* pRoot)
 {
    double   dRootRadius    = 0.0;                      // atmosphere (body bounding sphere)
    double   dSurfaceRadius = 0.0;                      // surface (surface-child bounding sphere)
+   double   adSemi[3]      = { 0.0, 0.0, 0.0 };
+   double   adOrient[9]    = { 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0 };
    DVECTOR3 dv3Body        = { 0.0, 0.0, 0.0 };
    NODE*    pBody          = pRoot ? pRoot->pNode : nullptr;
 
@@ -3536,7 +3636,13 @@ static void View_Root_Radii (VIEWPORT::VIEW& View, const std::vector<FRAME_BUILD
       ||  bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_MOON
       ||  bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_DEBRIS)
       {
+         double             adBound[3] = { Pod.Bound.d3Max[0], Pod.Bound.d3Max[1], Pod.Bound.d3Max[2] };
+         const DMATRIX44*   pOrient = nullptr;
+         const FRAME_BUILD* pBody_Orient = (pRoot  &&  pBody == pRoot->pNode) ? pRoot : Frame_Find (aFrameBuild, Node_Key (pBody, 0));
+
          dSurfaceRadius = static_cast<RMAP::MAP::MAP_OBJECT_CELESTIAL*> (pRootObj)->Radius ();
+         if (pBody_Orient)
+            pOrient = &pBody_Orient->mWorld;
 
          for (int nChild = 0; nChild < pBody->Node_Count (); ++nChild)
          {
@@ -3548,19 +3654,33 @@ static void View_Root_Radii (VIEWPORT::VIEW& View, const std::vector<FRAME_BUILD
                pChildObj->GetPOD (PodChild);
                if (PodChild.Type.bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_SURFACE)
                {
+                  const FRAME_BUILD* pSurface_Frame = Frame_Find (aFrameBuild, Node_Key (pChild, 0));
+
                   dSurfaceRadius = static_cast<RMAP::MAP::MAP_OBJECT_CELESTIAL*> (pChildObj)->Radius ();
+                  adBound[0]     = PodChild.Bound.d3Max[0];
+                  adBound[1]     = PodChild.Bound.d3Max[1];
+                  adBound[2]     = PodChild.Bound.d3Max[2];
+                  if (pSurface_Frame)
+                     pOrient = &pSurface_Frame->mWorld;
                   break;
                }
             }
          }
 
+         Surface_Ellipsoid (adBound, pOrient, adSemi, adOrient);
          dRootRadius = std::max (std::max (std::max (Pod.Bound.d3Max[0], Pod.Bound.d3Max[1]), Pod.Bound.d3Max[2]), dSurfaceRadius);
       }
    }
 
    View.m_dv3RootBody        = dv3Body;
+   View.m_qwRootBody         = (pBody  &&  pRootObj) ? Node_Key (pBody, 0) : 0;
    View.m_dRootRadius        = dRootRadius;
    View.m_dRootSurfaceRadius = dSurfaceRadius;
+   View.m_adRootSurfaceSemi[0] = adSemi[0];
+   View.m_adRootSurfaceSemi[1] = adSemi[1];
+   View.m_adRootSurfaceSemi[2] = adSemi[2];
+   for (int n = 0; n < 9; ++n)
+      View.m_adRootSurfaceOrient[n] = adOrient[n];
    View.m_dRootDistance      = (View.m_dv3Position - dv3Body).Length ();
 }
 
@@ -4050,6 +4170,29 @@ static void Up_Frame (const UP& Up, double adFrame[9])
    Mat4_Basis (mFrame, adFrame);
 }
 
+// Radius of the surface ellipsoid along the ray from the body centre through
+// (dX, dY, dZ). adOrient is column-major: each column is a unit local axis in
+// world. 0 when the offset or a semi-axis is missing. Same rule as the hard
+// floor in VIEW::Update.
+static double Ellipsoid_Radius (double dX, double dY, double dZ, const double adSemi[3], const double adOrient[9])
+{
+   double dResult = 0.0;
+   double dLen    = std::sqrt (dX * dX + dY * dY + dZ * dZ);
+
+   if (dLen > 0.0  &&  adSemi[0] > 0.0  &&  adSemi[1] > 0.0  &&  adSemi[2] > 0.0)
+   {
+      double dLX = (dX * adOrient[0] + dY * adOrient[1] + dZ * adOrient[2]) / dLen;
+      double dLY = (dX * adOrient[3] + dY * adOrient[4] + dZ * adOrient[5]) / dLen;
+      double dLZ = (dX * adOrient[6] + dY * adOrient[7] + dZ * adOrient[8]) / dLen;
+      double dQ  = (dLX * dLX) / (adSemi[0] * adSemi[0]) + (dLY * dLY) / (adSemi[1] * adSemi[1]) + (dLZ * dLZ) / (adSemi[2] * adSemi[2]);
+
+      if (dQ > 0.0)
+         dResult = 1.0 / std::sqrt (dQ);
+   }
+
+   return dResult;
+}
+
 // The eye's height above the nearest surface of any star, planet or moon this
 // frame walked, or above the bounding sphere of any celestial node whose
 // contents have not streamed in (when the eye is outside it), never more than
@@ -4058,15 +4201,37 @@ static void Up_Frame (const UP& Up, double adFrame[9])
 // body slows the eye whatever it is anchored to and before the body has even
 // loaded, and a change of root leaves the speed alone. dp3Eye is metres in the
 // frame the bodies were gathered in.
+//
+// The root surface is its ellipsoid (the three semi-axes), not the sphere of
+// its equatorial radius. That sphere is outside the ground at higher latitudes
+// (about 13 km at London, 17 km in Alaska), so treating "inside the sphere" as
+// the ground freezes travel while the eye is still in the air. The equator is
+// the one place the two meet.
 static double View_Altitude (const std::vector<SPHERE_BUILD>& aSphereBuild, const std::vector<BOUND_BUILD>& aBoundBuild, const VIEWPORT::VIEW& View, const DPOINT3& dp3Eye)
 {
-   double dAltitude = (View.m_dRootDistance >= 0.0) ? std::max (0.0, View.m_dRootDistance - View.m_dRootSurfaceRadius) : -1.0;
+   DPOINT3 dp3Body = { View.m_dp3Root.dX + View.m_dv3RootBody.dX, View.m_dp3Root.dY + View.m_dv3RootBody.dY, View.m_dp3Root.dZ + View.m_dv3RootBody.dZ };
+   double  dEllip  = Ellipsoid_Radius (dp3Eye.dX - dp3Body.dX, dp3Eye.dY - dp3Body.dY, dp3Eye.dZ - dp3Body.dZ, View.m_adRootSurfaceSemi, View.m_adRootSurfaceOrient);
+   double  dAltitude = -1.0;
+
+   // Never negative: a negative altitude is the "not measured" mark below, and
+   // an eye a hair under the ellipsoid (rounding, or riding the spin) would be
+   // overwritten by the next body's height.
+   if (dEllip > 0.0)
+      dAltitude = std::max (0.0, dp3Body.Distance (dp3Eye) - dEllip);
+   else if (View.m_dRootDistance >= 0.0)
+      dAltitude = std::max (0.0, View.m_dRootDistance - View.m_dRootSurfaceRadius);
 
    for (const SPHERE_BUILD& sb : aSphereBuild)
    {
       if (sb.bRoot)
       {
-         double dHeight = std::max (0.0, sb.dp3Position.Distance (dp3Eye) - sb.dRadiusM);
+         // The root body's own sphere uses the equatorial radius. Height above
+         // that body is the ellipsoid, or the sphere would report the ground
+         // while the eye is still kilometres up.
+         // Root can be a terrestrial object under the body, so the body is
+         // matched by its own key.
+         bool   bOwn    = View.m_qwRootBody != 0  &&  (sb.qwKey == View.m_qwRootBody  ||  (sb.pAnchor  &&  Node_Key (sb.pAnchor, 0) == View.m_qwRootBody));
+         double dHeight = std::max (0.0, sb.dp3Position.Distance (dp3Eye) - ((bOwn  &&  dEllip > 0.0) ? dEllip : sb.dRadiusM));
 
          if (dAltitude < 0.0  ||  dHeight < dAltitude)
             dAltitude = dHeight;
@@ -4084,16 +4249,43 @@ static double View_Altitude (const std::vector<SPHERE_BUILD>& aSphereBuild, cons
    return dAltitude;
 }
 
+// Fabric roots visited this walk, so a guest can read the camera in the
+// frame it builds its nodes in.
+static void Fabric_Frames_Collect (NODE* pNode, std::vector<uint64_t>& aIx, std::vector<DMATRIX44>& aWorld)
+{
+   if (pNode != nullptr)
+   {
+      FABRIC*            pFabric = pNode->Fabric ();
+      const DMATRIX44* pWorld = pNode->World ();
+
+      if (pFabric != nullptr  &&  pFabric->Node_Root () == pNode  &&  pWorld != nullptr)
+      {
+         aIx.push_back (pFabric->FabricIx ());
+         aWorld.push_back (*pWorld);
+      }
+
+      for (int nChild = 0; nChild < pNode->Node_Count (); nChild++)
+         Fabric_Frames_Collect (pNode->Child (nChild), aIx, aWorld);
+
+      FABRIC* pAttached = pNode->Fabric_Attachment ();
+
+      if (pAttached != nullptr)
+         Fabric_Frames_Collect (pAttached->Node_Root (), aIx, aWorld);
+   }
+}
+
 // Place the free-fly eye on an absolute pose (true world metres, quaternion
 // that turns +X onto the look). The eye is set against the world origin and
-// the next frame re-roots it. Roll is discarded.
+// the next frame re-roots it. Roll is discarded. A pose that came out of a
+// fabric's frame (twFabricIx not 0) is already in the spread world, because
+// that frame is the walk's own matrix, so it is not spread again.
 static void View_Pose_Apply (VIEWPORT::VIEW& View, const std::vector<FRAME_BUILD>& aFrameBuild, NODE* pSomRoot, int64_t ttNow, double dSpread, const VIEWPORT::CAMERA& Pose)
 {
    DPOINT3 dp3PosTrue = { Pose.aPosition[0], Pose.aPosition[1], Pose.aPosition[2] };
 
    View.m_qwRoot      = 0;
    View.m_dp3Root     = { 0.0, 0.0, 0.0 };
-   View.m_dv3Position = Spread_Point (pSomRoot, ttNow, dSpread, dp3PosTrue).Vector ();
+   View.m_dv3Position = (Pose.twFabricIx != 0) ? dp3PosTrue.Vector () : Spread_Point (pSomRoot, ttNow, dSpread, dp3PosTrue).Vector ();
    View_Root_Radii (View, aFrameBuild, nullptr);
 
    Mat4_Basis (DMATRIX44::Identity (), View.m_adFrame);
@@ -4249,6 +4441,10 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
 
          // The camera's root body belonged to the freed tree.
          View.m_qwRoot = 0;
+
+         // So did the fabric frames: the new scene numbers its fabrics from 1
+         // again, and a guest must not find an old scene's matrix under its index.
+         pViewport->Fabric_Frames (nullptr, nullptr, 0);
 
          // The regions the up came from are gone with the tree.
          rState.m_bUp_Known   = false;
@@ -4560,20 +4756,35 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       // settle (the eye is re-rooted onto its true home body as that body loads)
       // is invisible. After placement the camera is the user's. A later guest
       // write (the else branch) moves it once more, then releases it.
+      // A guest pose is in its fabric root's frame. It waits, still active,
+      // until that root has been walked and the matrix published.
+      {
+         std::vector<uint64_t>  aFabricIx;
+         std::vector<DMATRIX44> aFabricWorld;
+
+         Fabric_Frames_Collect (pSomRoot, aFabricIx, aFabricWorld);
+         pViewport->Fabric_Frames (aFabricIx.empty () ? nullptr : aFabricIx.data (), aFabricWorld.empty () ? nullptr : aFabricWorld.data (), static_cast<int> (aFabricIx.size ()));
+      }
+
       VIEWPORT::CAMERA Pose;
 
       if (!rState.m_bFramed  &&  pViewport->IsPrimaryResolved ()  &&  dReach > MIN_REACH)
       {
          if (pViewport->Camera_Active (Pose))
          {
-            // Rule 2 -- place exactly. The pose is in true world metres; mapped
-            // into the spread world, the eye is set against the world origin with
-            // no root, and the next frame re-roots it onto the body it rides with.
-            // Look direction = pose quaternion applied to identity-forward (+X).
-            // The next frame carries the look into the up there (see "Which way
-            // is up" below).
-            View_Pose_Apply (View, aFrameBuild, pSomRoot, ttNow, dSpread, Pose);
-            pViewport->Camera_Deactivate ();
+            if (pViewport->Camera_World (Pose))
+            {
+               // Rule 2 -- place exactly. The pose is in true world metres; mapped
+               // into the spread world, the eye is set against the world origin with
+               // no root, and the next frame re-roots it onto the body it rides with.
+               // Look direction = pose quaternion applied to identity-forward (+X).
+               // The next frame carries the look into the up there (see "Which way
+               // is up" below).
+               View_Pose_Apply (View, aFrameBuild, pSomRoot, ttNow, dSpread, Pose);
+               pViewport->Camera_Deactivate ();
+               rState.m_bFramed = true;
+               bPlaced          = true;
+            }
          }
          else
          {
@@ -4588,12 +4799,11 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
             View.m_dp3Root     = { 0.0, 0.0, 0.0 };
             View.m_dv3Position = { -dv3Fwd.dX * dDist, -dv3Fwd.dY * dDist, -dv3Fwd.dZ * dDist };
             View_Root_Radii (View, aFrameBuild, nullptr);
+            rState.m_bFramed = true;
+            bPlaced          = true;
          }
-
-         rState.m_bFramed = true;
-         bPlaced          = true;
       }
-      else if (rState.m_bFramed  &&  pViewport->Camera_Active (Pose))
+      else if (rState.m_bFramed  &&  pViewport->Camera_Active (Pose)  &&  pViewport->Camera_World (Pose))
       {
          // A guest write after placement (a panel button). One shot, same as the
          // authored pose: the free-fly camera takes it on the next frame, then
