@@ -3155,6 +3155,28 @@ namespace
          else
             ++it;
       }
+
+      // The colour cache is keyed by pixel address, and a freed texture's address
+      // can be handed to the next texture loaded, so an entry lives only while a
+      // textured sphere uses it.
+      if (bInstanceDirty)
+      {
+         std::unordered_set<const uint8_t*> setUsed;
+
+         for (const auto& Pair : S.mapSphere_Entry)
+         {
+            if (Pair.second.bTextured)
+               setUsed.insert (Pair.second.pTextureKey);
+         }
+
+         for (auto it = mapColorCache.begin (); it != mapColorCache.end ();)
+         {
+            if (setUsed.count (it->first) == 0)
+               it = mapColorCache.erase (it);
+            else
+               ++it;
+         }
+      }
    }
 
    // Unlit: a curve is an overlay, drawn in its own colour whatever the lights.
@@ -3705,6 +3727,7 @@ void RENDERER::ANARI::ReleaseScene ()
    for (auto& Pair : S.mapSphere_Entry)
       SphereEntry_Retire (S, Pair.second);
    S.mapSphere_Entry.clear ();
+   m_pColorCache.clear ();
 
    for (auto& Pair : S.mapCurve_Entry)
       CurveEntry_Retire (S, Pair.second);

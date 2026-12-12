@@ -351,10 +351,11 @@ populate at a normal viewing distance. A body (star, planet, moon, debris) uses
 `BODY_LOAD_ANGULAR_RATIO = 0.0009` / `BODY_UNLOAD_ANGULAR_RATIO = 0.0008`, and a
 planet, moon or debris system uses `BODY_SYSTEM_LOAD_ANGULAR_RATIO = 0.011` /
 `BODY_SYSTEM_UNLOAD_ANGULAR_RATIO = 0.01`, so a body appears and disappears at
-nearly the same distance. A **star** is always visible once resident and never
-unloads itself: its disk is its surface child, and its radius over any in-system
-distance sits far below the load ratio. Flying away still unloads it, because its
-parent system collapses. A visible map-managed node is recorded in `aExpand`; an
+nearly the same distance. A **star**, a **star system** and a star subsystem are
+always visible once resident and never unload themselves, so a system's stars
+stream in from any distance: a star is seen by its light long after a lit body
+its size would be too small to see, and its disk is its surface child. Flying
+away still unloads them, because their galaxy collapses. A visible map-managed node is recorded in `aExpand`; an
 unloading one with children is recorded in `aCollapse` and its subtree is
 skipped. Nodes the map service did not open (WASM-injected or static MSF) never
 stream in or out.

@@ -2868,11 +2868,14 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
          // ~0.03 AU, before it crosses 0.15), so the disk would never appear. So a
          // star is forced always-visible (and never self-unloads) whenever it is
          // resident -- i.e. whenever its parent system is expanded enough to have
-         // streamed it in. Flying away collapses the whole system (the parent
-         // unloads and Node_Closes the star with it), so this never pins a star
-         // resident forever.
+         // streamed it in. A star system (and a star subsystem) is treated the
+         // same way, so its stars stream in from any distance: a star is seen by
+         // its light long after a lit body its size would be too small to see.
+         // Flying away collapses the galaxy (which Node_Closes its systems and
+         // their stars with it), so this never pins a star resident forever.
          bool bIsStar = (pObj->m_wClass == RMAP::MAP::MAP_OBJECT_CLASS_CELESTIAL
-                     &&  Pod.Type.bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_STAR);
+                     && (Pod.Type.bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_STAR
+                     ||  Pod.Type.bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_STARSYSTEM));
 
          // Drawable leaf bodies (star / planet / moon / debris) and the systems
          // that hold them use the dedicated BODY_* thresholds; every other node
