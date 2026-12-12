@@ -125,7 +125,11 @@ RS256, RS384, RS512, ES256, ES384, ES512.
 up to the current format and returns true if anything changed:
 
 - every node tree in the older format (an object with a `Head.Self`) is
-  rewritten in the current node format;
+  rewritten in the current node format, including the older celestial type
+  numbers (125 to moon system, 13 to moon, 135 to debris system, 14 to debris,
+  15 to satellite, 16 to transport, 17 to surface) and `Orbit.tmPeriod` / `tmOrigin` read as
+  `dtxPeriod` / `dtxOrigin` (a surface period with `dA` and no `dB` becomes a
+  spin, and that `dA` is dropped);
 - `Services` as an array becomes an object (`{}`);
 - `Primary.Camera` `Position`/`Rotation` become `dp3Position`/`dq4Rotation`;
 - `Primary.Ambient` `fColor` becomes `rgbColor`, and `Primary.Directional`

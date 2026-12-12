@@ -480,6 +480,11 @@ attachment point: subtype 255, with the URL as `Resource.sReference`.
 (`../msf/MsfConvert.cpp`, declared in `Msf.h`) before the fabric opens, and
 posts one warning to the fabric's System Console asking for the file to be
 rewritten with the apps' `--convert-msf`, which calls the same function.
+Celestial type numbers from that format are brought up to the current enum:
+125 to moon system, 13 to moon, 135 to debris system, 14 to debris, 15 to
+satellite, 16 to transport, and 17 to surface. `Orbit.tmPeriod` and `tmOrigin` are read as
+`dtxPeriod` and `dtxOrigin`. A surface whose older orbit is a period plus
+`dA` and no `dB` becomes a spin; that `dA` was a phase term and is dropped.
 `Msf_Convert` is temporary, removed once older fabrics are gone.
 
 The celestial type is `m_POD.Type.bType`, valued from

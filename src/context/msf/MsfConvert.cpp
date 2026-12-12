@@ -214,6 +214,30 @@ namespace
       return Kind.wClass == RMAP::MAP::MAP_OBJECT_CLASS_CELESTIAL  &&  Kind.bType == bType;
    }
 
+   // Older celestial type numbers (Gezundheit's Map, before the phase2 renumber).
+   // This converter only sees older node trees, so 13 is a moon and 17 is a surface.
+   uint8_t Celestial_Type_Current (uint8_t bType)
+   {
+      uint8_t bResult = bType;
+
+      if (bType == 125)
+         bResult = RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_MOONSYSTEM;
+      else if (bType == 135)
+         bResult = RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_DEBRISSYSTEM;
+      else if (bType == 13)
+         bResult = RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_MOON;
+      else if (bType == 14)
+         bResult = RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_DEBRIS;
+      else if (bType == 15)
+         bResult = RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_SATELLITE;
+      else if (bType == 16)
+         bResult = RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_TRANSPORT;
+      else if (bType == 17)
+         bResult = RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_SURFACE;
+
+      return bResult;
+   }
+
    // Map's system: an orbit whose Transform.Position holds its element rates and whose node axis is fBrightness, fReflectivity.
    bool IsSystem (const KIND& Kind)
    {
@@ -604,6 +628,9 @@ namespace
 
       Kind.bType = static_cast<uint8_t> (Integer (jType, "bType"));
 
+      if (Self_Parse (jNode, Kind.wClass, twObjectIx)  &&  Kind.wClass == RMAP::MAP::MAP_OBJECT_CLASS_CELESTIAL)
+         Kind.bType = Celestial_Type_Current (Kind.bType);
+
       if (Self_Parse (jNode, Kind.wClass, twObjectIx)  &&  Kind.wClass == RMAP::MAP::MAP_OBJECT_CLASS_TERRESTRIAL  &&  Kind.bType == 0)
       {
          Kind.bType = IsHolding_Physical (jNode) ? RMAP::MAP::MAP_OBJECT_TERRESTRIAL::PARCEL : RMAP::MAP::MAP_OBJECT_TERRESTRIAL::SECTOR;
@@ -675,12 +702,22 @@ namespace
             pB = Member (jRing, "dInner");
          }
 
+         // tmPeriod / tmOrigin are the same tick counts as dtxPeriod / dtxOrigin.
+         if (!pPeriod)
+            pPeriod = Member (jOrbit, "tmPeriod");
+         if (!pOrigin)
+            pOrigin = Member (jOrbit, "tmOrigin");
+
          nPeriod = Integer_Of (pPeriod);
          dA      = Number_Of (pA);
          dB      = Number_Of (pB);
          bOrbit  = bCelestial  &&  nPeriod != 0  &&  dA > 0.0  &&  dB > 0.0;
          bSpin   = bCelestial  &&  nPeriod != 0  &&  dA == 0.0  &&  dB == 0.0;
          bRing   = bCelestial  &&  nPeriod == 0  &&  dA > 0.0  &&  dB > 0.0;
+
+         // A surface's older orbit is its spin: a period, and dA holding the retired phase, with no dB.
+         if (!bOrbit  &&  !bSpin  &&  !bRing  &&  IsCelestial (Kind, RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_SURFACE)  &&  nPeriod != 0  &&  dB == 0.0)
+            bSpin = true;
 
          sSubtype = Subtype (Kind, bSubtype, nDepth, bRing, sLabel);
 
@@ -696,9 +733,6 @@ namespace
          Keys_Check (jTilt,                 "Tilt",      { "Precession" }, sLabel);
          Keys_Check (jSpin,                 "Spin",      { "dtxPeriod", "dtxOrigin" }, sLabel);
          Keys_Check (jRing,                 "Ring",      { "dInner", "dOuter" }, sLabel);
-
-         if (Member (jOrbit, "tmPeriod")  ||  Member (jOrbit, "tmOrigin"))
-            Note ("Orbit.tmPeriod / tmOrigin not converted (ticks since 1601; use dtxPeriod / dtxOrigin)", sLabel);
 
          if (!bOrbit  &&  !bSpin  &&  !bRing  &&  (nPeriod != 0  ||  dA != 0.0  ||  dB != 0.0))
          {
