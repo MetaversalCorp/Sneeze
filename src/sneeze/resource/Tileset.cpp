@@ -369,11 +369,16 @@ namespace
 
       if (Sel.dHorizon > 0.0)
       {
-         double dSide = (adCenter[0] - Sel.adEarth[0]) * Sel.adFromEarth[0]
-                      + (adCenter[1] - Sel.adEarth[1]) * Sel.adFromEarth[1]
-                      + (adCenter[2] - Sel.adEarth[2]) * Sel.adFromEarth[2];
+         double dCX     = adCenter[0] - Sel.adEarth[0];
+         double dCY     = adCenter[1] - Sel.adEarth[1];
+         double dCZ     = adCenter[2] - Sel.adEarth[2];
+         double dSide   = dCX * Sel.adFromEarth[0] + dCY * Sel.adFromEarth[1] + dCZ * Sel.adFromEarth[2];
+         double dCentre = dCX * dCX + dCY * dCY + dCZ * dCZ;
 
-         bPast = dSide + dRadius * Sel.dFromEarth < Sel.dHorizon;
+         // The sphere through this tile's centre, not the equatorial sphere.
+         // A high-latitude tile sits inside that sphere, and its horizon
+         // plane hides the tile from an eye that is still above the ground.
+         bPast = dSide + dRadius * Sel.dFromEarth < dCentre;
       }
 
       return bPast;

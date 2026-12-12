@@ -1989,12 +1989,14 @@ static int64_t Dispatch_Network (void* pWasm_Store, wasmtime_caller_t* pCaller, 
 }
 
 // ---------------------------------------------------------------------------
-// VIEWPORT dispatch - the user's camera. Reads return the live eye (world
-// metres) and the quaternion that turns identity +X onto the look direction.
-// Writes store an absolute pose and mark it active. The compositor applies
-// that pose once, on the next frame. A write keeps the half it does not
-// replace. A pose already stored (a second write in the same turn) supplies
-// that half; otherwise it comes from the live camera.
+// VIEWPORT dispatch - the user's camera. Reads return the live eye in the
+// calling fabric's root frame (where that fabric builds its nodes) and the
+// quaternion that turns identity +X onto the look direction. Writes store a
+// pose in that same frame and mark it active. The compositor converts it to
+// world metres and applies it once, on the next frame the root's matrix is
+// known. A write keeps the half it does not replace. A pose already stored
+// (a second write in the same turn) supplies that half; otherwise it comes
+// from the live camera.
 //
 //   POSITION_GET : (u64 twFabricIx, i32 nOutOffset, i32 nOutLen) -> size  3 x f64
 //   POSITION_SET : (u64 twFabricIx, f64 dX, f64 dY, f64 dZ)       -> 0/1
@@ -2036,8 +2038,6 @@ static int64_t Dispatch_Viewport (void* pWasm_Store, wasmtime_caller_t* pCaller,
    {
       uint64_t twFabricIx = payload.U64 ();
 
-      (void) twFabricIx;
-
       switch (wMethod)
       {
          case kSNEEZE_ABI_METHOD_VIEWPORT_POSITION_GET:
@@ -2050,7 +2050,7 @@ static int64_t Dispatch_Viewport (void* pWasm_Store, wasmtime_caller_t* pCaller,
                double aPosition[3];
                double aRotation[4];
 
-               pViewport->Camera_Live (aPosition, aRotation);
+               pViewport->Camera_Fabric (twFabricIx, aPosition, aRotation);
                nResult = WriteWasmBytes (pCaller, nOutOff, nOutLen, aPosition, static_cast<int32_t> (sizeof (aPosition)));
             }
          } break;
@@ -2069,6 +2069,7 @@ static int64_t Dispatch_Viewport (void* pWasm_Store, wasmtime_caller_t* pCaller,
                Camera.aPosition[0] = dX;
                Camera.aPosition[1] = dY;
                Camera.aPosition[2] = dZ;
+               Camera.twFabricIx   = twFabricIx;
                pViewport->Camera (Camera);
                nResult = 1;
             }
@@ -2084,7 +2085,7 @@ static int64_t Dispatch_Viewport (void* pWasm_Store, wasmtime_caller_t* pCaller,
                double aPosition[3];
                double aRotation[4];
 
-               pViewport->Camera_Live (aPosition, aRotation);
+               pViewport->Camera_Fabric (twFabricIx, aPosition, aRotation);
                nResult = WriteWasmBytes (pCaller, nOutOff, nOutLen, aRotation, static_cast<int32_t> (sizeof (aRotation)));
             }
          } break;
@@ -2105,6 +2106,7 @@ static int64_t Dispatch_Viewport (void* pWasm_Store, wasmtime_caller_t* pCaller,
                Camera.aRotation[1] = dY;
                Camera.aRotation[2] = dZ;
                Camera.aRotation[3] = dW;
+               Camera.twFabricIx   = twFabricIx;
                pViewport->Camera (Camera);
                nResult = 1;
             }

@@ -103,6 +103,11 @@ namespace SNEEZE
       const RESOURCE*          Model_Own () const;
       void                     Model_Own (GLTF_RENDER_MODEL* pModel);
 
+      // This node's world matrix from the last walk (metres, local to world).
+      // The getter is null until the compositor has visited the node.
+      void                     World (const ECLIPS3::DMATRIX44& mWorld);
+      const ECLIPS3::DMATRIX44* World () const;
+
       // Extra files next to Resource.sReference (fabric JSON aSupplementary).
       // sKey "vrma" is a VRM Animation URL; lookup returns empty when absent.
       const std::string&       Resource_Supplementary (const std::string& sKey) const;

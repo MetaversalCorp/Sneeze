@@ -101,9 +101,17 @@ namespace SNEEZE
          double m_dRootRadius = 0.0;
 
          // The root body's SURFACE radius (metres) -- its drawn sphere. The
-         // travel speed eases to a crawl here and the hard floor stops the eye
-         // here. 0 = no root body, or one not drawn as a sphere.
+         // travel speed eases to a crawl here. 0 = no root body, or one not
+         // drawn as a sphere. The hard floor uses the ellipsoid below.
          double m_dRootSurfaceRadius = 0.0;
+
+         // Surface ellipsoid semi-axes in the surface node's local frame
+         // (metres), and that frame's axes in world (column-major 3x3, each
+         // column a unit local axis). The hard floor stops on this ellipsoid,
+         // along the ray from the body centre through the eye. Zero semi-axes
+         // leave the floor off.
+         double m_adRootSurfaceSemi[3]   = { 0.0, 0.0, 0.0 };
+         double m_adRootSurfaceOrient[9] = { 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0 };
 
          // Final look basis in WORLD axes, recomputed every Update from yaw,
          // pitch and the up frame. The compositor builds the camera from THESE
@@ -150,8 +158,13 @@ namespace SNEEZE
 
       struct CAMERA
       {
-         double aPosition[3] = { 0.0, 0.0, 0.0 };
-         double aRotation[4] = { 0.0, 0.0, 0.0, 1.0 };
+         double   aPosition[3] = { 0.0, 0.0, 0.0 };
+         double   aRotation[4] = { 0.0, 0.0, 0.0, 1.0 };
+
+         // 0: aPosition is world metres. Otherwise the pose is in that
+         // fabric's root frame, and the compositor converts it once the
+         // root's world matrix has been published.
+         uint64_t twFabricIx   = 0;
       };
 
       // --- Per-frame input state ---
@@ -310,6 +323,21 @@ namespace SNEEZE
       // this is where the picture is, including after the user orbits. Falls
       // back to the stored pose before that basis exists.
       void   Camera_Live       (double aPosition[3], double aRotation[4]) const;
+
+      // Each fabric root's world matrix (metres, local to world), published
+      // by the compositor after the walk. Entries not walked this frame keep
+      // the last matrix.
+      void   Fabric_Frames     (const uint64_t* atwFabricIx, const ECLIPS3::DMATRIX44* amWorld, int nFrame);
+
+      // The live eye in the fabric root's frame: where that fabric builds its
+      // nodes. World metres until the root's matrix has been published.
+      void   Camera_Fabric     (uint64_t twFabricIx, double aPosition[3], double aRotation[4]) const;
+
+      // Rewrites a guest pose from the fabric root's frame into world metres.
+      // False when the pose names a fabric whose matrix is not published yet;
+      // the pose stays active for the next frame. A world pose (twFabricIx 0)
+      // is left as it is.
+      bool   Camera_World      (CAMERA& Camera) const;
 
       // --- Presentation (per tab) ---
       //
