@@ -14,6 +14,8 @@
 
 #include "Network.h"
 
+#include <filesystem>
+
 using namespace SNEEZE;
 
 /***********************************************************************************************************************************
@@ -126,6 +128,25 @@ public:
    // ---------------------------------------------------------------------------
    // Cache management
    // ---------------------------------------------------------------------------
+
+   void Discard (const std::string& sUrl)
+   {
+      std::string sKey = FILE::DiskKey (sUrl);
+
+      if (sKey.size () > 2)
+      {
+         std::string sPathname = (std::filesystem::path (Path ()) / sKey.substr (0, 2) / sKey.substr (2)).generic_string ();
+
+         if (!m_pINetwork_Impl->Asset_Discard (sPathname))
+         {
+            std::error_code ec;
+            static const char* asExt[] = { ".data", ".temp", ".meta", ".request", ".meta.temp", };
+
+            for (const char* szExt : asExt)
+               std::filesystem::remove (sPathname + szExt, ec);
+         }
+      }
+   }
 
    void Clear ()
    {
@@ -314,4 +335,5 @@ void CACHE::File_Enum  (IENUM_FILE* pEnum) { m_pImpl->File_Enum (pEnum); }
 // ---------------------------------------------------------------------------
 
 void CACHE::Clear             ()        { m_pImpl->Clear (); }
+void CACHE::Discard           (const std::string& sUrl) { m_pImpl->Discard (sUrl); }
 void CACHE::SetCacheEnabled   (bool b)  { m_pImpl->m_bCacheEnabled = b; }

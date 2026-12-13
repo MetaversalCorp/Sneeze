@@ -537,6 +537,27 @@ public:
       return pAsset;
    }
 
+   bool Asset_Discard (const std::string& sPathname) override
+   {
+      std::lock_guard<std::recursive_mutex> guard (m_mxNetwork_Asset);
+
+      bool bFound = false;
+      std::unordered_map<std::string, ASSET*>::iterator it = m_umpAsset.find (sPathname);
+
+      if (it != m_umpAsset.end ())
+      {
+         bFound = true;
+
+         bool bExpired = it->second->Expire ();
+
+         m_pEngine->Log (IENGINE::kLOGLEVEL_Info, "NETWORK", std::string (bExpired ? "discarded cached " : "kept (fetch in flight) ") + it->second->Url ());
+      }
+      else
+         m_pEngine->Log (IENGINE::kLOGLEVEL_Info, "NETWORK", "discarded cached files for " + sPathname);
+
+      return bFound;
+   }
+
    void Asset_Close (FILE* pFile, ASSET* pAsset) override
    {
       std::lock_guard<std::recursive_mutex> guard (m_mxNetwork_Asset);

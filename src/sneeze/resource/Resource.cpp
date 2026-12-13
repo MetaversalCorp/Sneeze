@@ -22,6 +22,7 @@
 #include "stb/stb_image.h"
 
 #include <algorithm>
+#include <chrono>
 #include <condition_variable>
 #include <mutex>
 #include <unordered_map>
@@ -435,6 +436,49 @@ public:
       return Hold.pResource == nullptr  &&  Hold.pLoad != nullptr  &&  Hold.pLoad->m_eState == RESOURCE_LOAD::kSTATE_FAILED;
    }
 
+   void Session_Fail (const std::string& sSession)
+   {
+      if (!sSession.empty ())
+      {
+         std::lock_guard<std::mutex> lock (m_mxSession);
+
+         bool bHave = false;
+
+         for (const std::string& sPending : m_asSession)
+         {
+            if (sPending == sSession)
+               bHave = true;
+         }
+
+         if (!bHave)
+            m_asSession.push_back (sSession);
+      }
+   }
+
+   void Session_Take (std::vector<std::string>& aSession)
+   {
+      std::lock_guard<std::mutex> lock (m_mxSession);
+
+      aSession.swap (m_asSession);
+      m_asSession.clear ();
+   }
+
+   bool Session_Refresh (const std::string& sUrl)
+   {
+      std::lock_guard<std::mutex> lock (m_mxSession);
+
+      std::chrono::steady_clock::time_point tpNow = std::chrono::steady_clock::now ();
+      bool bAllow = true;
+      std::unordered_map<std::string, std::chrono::steady_clock::time_point>::iterator it = m_mapRefresh.find (sUrl);
+
+      if (it != m_mapRefresh.end ()  &&  tpNow - it->second < std::chrono::seconds (SESSION_REFRESH_SEC))
+         bAllow = false;
+      else
+         m_mapRefresh[sUrl] = tpNow;
+
+      return bAllow;
+   }
+
    void Frame_End ()
    {
       std::vector<RESOURCE*> apFree;
@@ -676,8 +720,12 @@ public:
             }
          }
 
+         long nHttp = 0;
+
          if (bRead)
             pFile->ReadData (aData);
+         else if (pFile)
+            nHttp = pFile->HttpStatus ();
 
          pFile->Close ();
 
@@ -710,7 +758,28 @@ public:
             m_pEngine->Queue_Post_Resource (pJob);
 
          if (bFailed)
+         {
             m_pEngine->Log (IENGINE::kLOGLEVEL_Error, "RESOURCE", "fetch failed " + sUrl);
+
+            std::string sSession;
+
+            if (nHttp == 400)
+            {
+               UrlResolve::PARTS Parts = UrlResolve::Parse (sUrl);
+               std::string       sParam;
+
+               if (Parts.bQuery  &&  UrlResolve::Query_Find (Parts.sQuery, "session", sParam))
+               {
+                  size_t nEq = sParam.find ('=');
+
+                  if (nEq != std::string::npos  &&  nEq + 1 < sParam.size ())
+                     sSession = sParam.substr (nEq + 1);
+               }
+            }
+
+            if (!sSession.empty ())
+               Session_Fail (sSession);
+         }
       }
    }
 
@@ -1260,6 +1329,9 @@ private:
    ENGINE*                                            m_pEngine;
 
    std::mutex                                         m_mx;
+   std::mutex                                         m_mxSession;
+   std::vector<std::string>                           m_asSession;
+   std::unordered_map<std::string, std::chrono::steady_clock::time_point> m_mapRefresh;
    std::condition_variable                            m_cv;
    bool                                               m_bShutdown;
 
@@ -1325,6 +1397,9 @@ const SNEEZE::RESOURCE* SNEEZE::RESOURCE_MANAGER::Want_Retarget (RESOURCE_HOLD& 
 void                    SNEEZE::RESOURCE_MANAGER::Release       (RESOURCE_HOLD& Hold)                                                                {        m_pImpl->Release (Hold); }
 void                    SNEEZE::RESOURCE_MANAGER::Frame_End     ()                                                                                   {        m_pImpl->Frame_End (); }
 bool                    SNEEZE::RESOURCE_MANAGER::IsFailed      (const RESOURCE_HOLD& Hold)                                                          { return m_pImpl->IsFailed (Hold); }
+void                    SNEEZE::RESOURCE_MANAGER::Session_Fail  (const std::string& sSession)                                                        {        m_pImpl->Session_Fail (sSession); }
+void                    SNEEZE::RESOURCE_MANAGER::Session_Take  (std::vector<std::string>& aSession)                                                 {        m_pImpl->Session_Take (aSession); }
+bool                    SNEEZE::RESOURCE_MANAGER::Session_Refresh (const std::string& sUrl)                                                          { return m_pImpl->Session_Refresh (sUrl); }
 const SNEEZE::RESOURCE* SNEEZE::RESOURCE_MANAGER::Own           (GLTF_RENDER_MODEL* pModel)                                                          { return m_pImpl->Own (pModel); }
 void                    SNEEZE::RESOURCE_MANAGER::Own_Release   (const RESOURCE* pResource)                                                          {        m_pImpl->Own_Release (pResource); }
 void                    SNEEZE::RESOURCE_MANAGER::Cache_Close   (CACHE* pCache)                                                                      {        m_pImpl->Cache_Close (pCache); }

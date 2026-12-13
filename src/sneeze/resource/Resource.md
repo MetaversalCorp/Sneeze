@@ -75,6 +75,13 @@ A failed load is tried again after `RESOURCE_RETRY_SEC` (30); `IsFailed (Hold)`
 tells a caller its hold is waiting on a failed load. A load whose cache closed
 is tried again at once, through whatever cache is asked for next.
 
+A failed fetch whose URL carries a `session` parameter and whose HTTP status
+is 400 is a dead session. The manager records the session. Once a frame the
+compositor drops the tileset whose own URL has no `session` and whose tile
+links carry that one, and discards that URL from the cache so the next ask
+fetches a new document. Tiles already loaded stay. The same tileset URL is
+refetched at most once every `SESSION_REFRESH_SEC` (60).
+
 A load every hold has left is dropped before its next step: it is not opened,
 its file is not read, and its bytes are not built. A step already under way
 finishes, and a resource it builds waits in retention like any other. A later
