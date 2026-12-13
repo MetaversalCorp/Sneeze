@@ -116,6 +116,22 @@ int RunUrlTests (int nArgc, char** aArgv)
    CheckTile ("https://tile.googleapis.com/v1/3dtiles/datasets/n.json?session=S&key=K",
           "/v1/3dtiles/datasets/b.glb",
           "https://tile.googleapis.com/v1/3dtiles/datasets/b.glb?session=S&key=K");
+   CheckTile ("https://tile.googleapis.com/v1/3dtiles/root.json?key=K&sneeze_lit=1",
+          "/v1/3dtiles/datasets/a.glb?session=S",
+          "https://tile.googleapis.com/v1/3dtiles/datasets/a.glb?session=S&key=K&sneeze_lit=1");
+
+   g_nTests++;
+   {
+      std::string sGot = SNEEZE::UrlResolve::Drop_Param ("https://tile.googleapis.com/v1/3dtiles/root.json?key=K&sneeze_lit=1", "sneeze_lit");
+
+      if (sGot == "https://tile.googleapis.com/v1/3dtiles/root.json?key=K")
+      {
+         g_nPassed++;
+         printf ("  PASS: drop sneeze_lit\n");
+      }
+      else
+         printf ("  FAIL: drop sneeze_lit -> %s\n", sGot.c_str ());
+   }
 
    Check ("https://tile.googleapis.com/v1/3dtiles/root.json?key=K",
           "https://tile.googleapis.com/v1/3dtiles/datasets/a.glb?session=S",
