@@ -263,6 +263,9 @@ inline void Keep_ApiKey (const PARTS& Base, PARTS& Target)
 {
    Keep_Param (Base, Target, "session");
    Keep_Param (Base, Target, "key");
+   // Fabric request that photoreal content be shaded. Kept onto child tile
+   // URLs so the loader sees it, and removed again before the HTTP fetch.
+   Keep_Param (Base, Target, "sneeze_lit");
 }
 
 inline std::string Compose (const PARTS& Parts)
@@ -284,6 +287,42 @@ inline std::string Compose (const PARTS& Parts)
       sResult += "#" + Parts.sFragment;
 
    return sResult;
+}
+
+// The URL with one query parameter removed. The fragment is kept.
+inline std::string Drop_Param (const std::string& sUrl, const char* sName)
+{
+   PARTS       Parts  = Parse (sUrl);
+   std::string sQuery;
+   size_t      nStart = 0;
+
+   if (!Parts.bQuery)
+      return sUrl;
+
+   while (nStart <= Parts.sQuery.length ())
+   {
+      size_t      nAmp   = Parts.sQuery.find ('&', nStart);
+      size_t      nEnd   = (nAmp == std::string::npos) ? Parts.sQuery.length () : nAmp;
+      std::string sToken = Parts.sQuery.substr (nStart, nEnd - nStart);
+
+      if (sToken.substr (0, sToken.find ('=')) != sName)
+      {
+         if (!sQuery.empty ())
+            sQuery += "&";
+
+         sQuery += sToken;
+      }
+
+      if (nAmp == std::string::npos)
+         nStart = Parts.sQuery.length () + 1;
+      else
+         nStart = nEnd + 1;
+   }
+
+   Parts.sQuery = sQuery;
+   Parts.bQuery = !sQuery.empty ();
+
+   return Compose (Parts);
 }
 
 inline std::string Resolve (const std::string& sBase, const std::string& sReference)
@@ -346,8 +385,9 @@ inline std::string Resolve (const std::string& sBase, const std::string& sRefere
    return Compose (Target);
 }
 
-// Resolve, then keep the base's "session" and "key" on a same-origin result
-// that does not name them. For 3D Tiles content and tileset links only.
+// Resolve, then keep the base's "session", "key" and "sneeze_lit" on a
+// same-origin result that does not name them. For 3D Tiles content and
+// tileset links only.
 inline std::string Resolve_Tile (const std::string& sBase, const std::string& sReference)
 {
    std::string sResolved = Resolve (sBase, sReference);

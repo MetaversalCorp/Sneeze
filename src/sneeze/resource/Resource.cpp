@@ -112,6 +112,17 @@ static RESOURCE* Build_Gltf (SNEEZE::ENGINE* pEngine, const uint8_t* pData, size
    {
       if (pData != nullptr  &&  nLen > 0  &&  DEP::GLTF::Load (pData, nLen, model, sError, pExternal, nScene))
       {
+         UrlResolve::PARTS Parts = UrlResolve::Parse (sUrl);
+         std::string       sLit;
+
+         // Before the render build, so an unlit source is not given the
+         // unlit UV flip and is then shaded by the lit material.
+         if (Parts.bQuery  &&  UrlResolve::Query_Find (Parts.sQuery, "sneeze_lit", sLit)  &&  sLit == "sneeze_lit=1")
+         {
+            for (auto& Material : model.aMaterial)
+               Material.bUnlit = false;
+         }
+
          GLTF_RENDER_MODEL* pModel = new GLTF_RENDER_MODEL ();
          size_t             nFile  = nLen;
 
@@ -623,7 +634,8 @@ public:
       if (bOpen)
       {
          // The callback may run, on a fetch agent, before File_Open returns.
-         SNEEZE::FILE* pFile = pLoad->m_pCache->File_Open (pLoad->m_sUrl, pLoad);
+         // sneeze_lit is a fabric flag, not part of the provider's URL.
+         SNEEZE::FILE* pFile = pLoad->m_pCache->File_Open (UrlResolve::Drop_Param (pLoad->m_sUrl, "sneeze_lit"), pLoad);
 
          {
             std::lock_guard<std::mutex> lock (m_mx);
