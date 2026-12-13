@@ -893,22 +893,24 @@ void VIEWPORT::Fabric_Frames (const uint64_t* atwFabricIx, const DMATRIX44* amWo
 {
    std::lock_guard<std::mutex> guard (m_pImpl->m_mxFabric);
 
+   m_pImpl->m_mapFabric.clear ();
+
    for (int n = 0; n < nFrame; n++)
       m_pImpl->m_mapFabric[atwFabricIx[n]] = amWorld[n];
 }
 
-void VIEWPORT::Camera_Fabric (uint64_t twFabricIx, double aPosition[3], double aRotation[4]) const
+// Rewrites a world pose into the fabric root's frame. False, and the pose left
+// alone, when that root's matrix is not published or cannot be inverted.
+static bool Pose_To_Fabric (const std::unordered_map<uint64_t, DMATRIX44>& mapFabric, std::mutex& mxFabric, uint64_t twFabricIx, double aPosition[3], double aRotation[4])
 {
    DMATRIX44 mWorld;
    bool      bFrame = false;
 
-   Camera_Live (aPosition, aRotation);
-
    {
-      std::lock_guard<std::mutex> guard (m_pImpl->m_mxFabric);
-      std::unordered_map<uint64_t, DMATRIX44>::const_iterator it = m_pImpl->m_mapFabric.find (twFabricIx);
+      std::lock_guard<std::mutex> guard (mxFabric);
+      std::unordered_map<uint64_t, DMATRIX44>::const_iterator it = mapFabric.find (twFabricIx);
 
-      if (it != m_pImpl->m_mapFabric.end ())
+      if (it != mapFabric.end ()  &&  it->second.Determinant () != 0.0)
       {
          mWorld = it->second;
          bFrame = true;
@@ -930,6 +932,52 @@ void VIEWPORT::Camera_Fabric (uint64_t twFabricIx, double aPosition[3], double a
       aPosition[2] = pEye.dZ;
       Quat_From_Forward (vFwd.dX, vFwd.dY, vFwd.dZ, aRotation);
    }
+
+   return bFrame;
+}
+
+void VIEWPORT::Camera_Fabric (uint64_t twFabricIx, double aPosition[3], double aRotation[4]) const
+{
+   Camera_Live (aPosition, aRotation);
+   Pose_To_Fabric (m_pImpl->m_mapFabric, m_pImpl->m_mxFabric, twFabricIx, aPosition, aRotation);
+}
+
+void VIEWPORT::Camera_Overlay (uint64_t twFabricIx, CAMERA& Camera) const
+{
+   CAMERA Pending;
+   double aPosition[3];
+   double aRotation[4];
+   bool   bPending = false;
+
+   // A pose a guest has written and the compositor has not taken yet wins over
+   // the live eye. It may be in another fabric's frame (or the world's), so it
+   // goes through world metres on its way into this fabric's.
+   if (Camera_Active (Pending)  &&  Camera_World (Pending))
+   {
+      aPosition[0] = Pending.aPosition[0];
+      aPosition[1] = Pending.aPosition[1];
+      aPosition[2] = Pending.aPosition[2];
+      aRotation[0] = Pending.aRotation[0];
+      aRotation[1] = Pending.aRotation[1];
+      aRotation[2] = Pending.aRotation[2];
+      aRotation[3] = Pending.aRotation[3];
+      bPending     = true;
+   }
+
+   if (!bPending)
+      Camera_Live (aPosition, aRotation);
+
+   if (twFabricIx != 0)
+      Pose_To_Fabric (m_pImpl->m_mapFabric, m_pImpl->m_mxFabric, twFabricIx, aPosition, aRotation);
+
+   Camera.aPosition[0] = aPosition[0];
+   Camera.aPosition[1] = aPosition[1];
+   Camera.aPosition[2] = aPosition[2];
+   Camera.aRotation[0] = aRotation[0];
+   Camera.aRotation[1] = aRotation[1];
+   Camera.aRotation[2] = aRotation[2];
+   Camera.aRotation[3] = aRotation[3];
+   Camera.twFabricIx   = twFabricIx;
 }
 
 bool VIEWPORT::Camera_World (CAMERA& Camera) const

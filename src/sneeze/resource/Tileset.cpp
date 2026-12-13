@@ -330,10 +330,10 @@ namespace
       double                                                       dPixelPerRad;
       const DMATRIX44*                                             pmNode;
       const TILESET_FRUSTUM*                                       pFrustum;
-      double                                                       adEarth[3];     // tileset origin, the Earth's centre
-      double                                                       adFromEarth[3]; // from the centre to the eye
-      double                                                       dFromEarth;     // its length
-      double                                                       dHorizon;       // Earth radius squared, or 0 when the test is off
+      double                                                       adBody[3];      // tileset origin, the body's centre
+      double                                                       adFromBody[3];  // from the centre to the eye
+      double                                                       dFromBody;      // its length
+      double                                                       dOccluder;      // radius of a sphere wholly inside the body, or 0 when the test is off
       FN_TILESET_CONTENT                                           fnContent;
       FN_TILESET_HELD                                              fnHeld;
       void*                                                        pUser;
@@ -358,27 +358,43 @@ namespace
       return bOutside;
    }
 
-   // WGS84 semi-major axis, metres. The tileset origin is the Earth's centre.
-   static constexpr double EARTH_RADIUS = 6378137.0;
-
-   // True when the whole bounding sphere is on the far side of the horizon
-   // plane. A sphere that crosses the plane is kept.
+   // True when the whole bounding sphere is hidden by the occluder, a sphere
+   // about the tileset origin that lies wholly inside the body. Two tests, both
+   // of which the sphere must pass: it is entirely behind the plane through
+   // the points where the eye's lines of sight touch the occluder, and it is
+   // entirely inside the cone of those lines. The plane alone would also hide
+   // anything sideways of the occluder that stands above it (a mountain just
+   // past the limb). A sphere that crosses either boundary is kept.
    static bool Past_Horizon (const SELECT& Sel, const double adCenter[3], double dRadius)
    {
       bool bPast = false;
 
-      if (Sel.dHorizon > 0.0)
+      if (Sel.dOccluder > 0.0)
       {
-         double dCX     = adCenter[0] - Sel.adEarth[0];
-         double dCY     = adCenter[1] - Sel.adEarth[1];
-         double dCZ     = adCenter[2] - Sel.adEarth[2];
-         double dSide   = dCX * Sel.adFromEarth[0] + dCY * Sel.adFromEarth[1] + dCZ * Sel.adFromEarth[2];
-         double dCentre = dCX * dCX + dCY * dCY + dCZ * dCZ;
+         double dCX   = adCenter[0] - Sel.adBody[0];
+         double dCY   = adCenter[1] - Sel.adBody[1];
+         double dCZ   = adCenter[2] - Sel.adBody[2];
+         double dSide = dCX * Sel.adFromBody[0] + dCY * Sel.adFromBody[1] + dCZ * Sel.adFromBody[2];
 
-         // The sphere through this tile's centre, not the equatorial sphere.
-         // A high-latitude tile sits inside that sphere, and its horizon
-         // plane hides the tile from an eye that is still above the ground.
-         bPast = dSide + dRadius * Sel.dFromEarth < dCentre;
+         if (dSide + dRadius * Sel.dFromBody < Sel.dOccluder * Sel.dOccluder)
+         {
+            double dUX = dCX - Sel.adFromBody[0];
+            double dUY = dCY - Sel.adFromBody[1];
+            double dUZ = dCZ - Sel.adFromBody[2];
+            double dL  = std::sqrt (dUX * dUX + dUY * dUY + dUZ * dUZ);
+
+            if (dL > dRadius)
+            {
+               // Angle between the line to the tile and the line to the centre,
+               // plus the tile's own angular radius, against the cone's half angle.
+               double dCosPhi = -(dUX * Sel.adFromBody[0] + dUY * Sel.adFromBody[1] + dUZ * Sel.adFromBody[2]) / (dL * Sel.dFromBody);
+               double dPhi    = std::acos (std::max (-1.0, std::min (1.0, dCosPhi)));
+               double dBeta   = std::asin (std::min (1.0, dRadius / dL));
+               double dAlpha  = std::asin (std::min (1.0, Sel.dOccluder / Sel.dFromBody));
+
+               bPast = dPhi + dBeta < dAlpha;
+            }
+         }
       }
 
       return bPast;
@@ -1238,7 +1254,7 @@ eTILESET_PARSE SNEEZE::Tileset_Load (const uint8_t* pData, size_t nLen, const st
    return eResult;
 }
 
-void SNEEZE::Tileset_Select (const TILESET& Tileset, const DMATRIX44& mNode, const double adEye[3], double dPixelPerRad, const TILESET_FRUSTUM* pFrustum, FN_TILESET_CONTENT fnContent, FN_TILESET_HELD fnHeld, void* pUser, std::vector<TILESET_DRAW>& aDraw, double* pdReach)
+void SNEEZE::Tileset_Select (const TILESET& Tileset, const DMATRIX44& mNode, const double adEye[3], double dPixelPerRad, double dOccluder, const TILESET_FRUSTUM* pFrustum, FN_TILESET_CONTENT fnContent, FN_TILESET_HELD fnHeld, void* pUser, std::vector<TILESET_DRAW>& aDraw, double* pdReach)
 {
    if (pdReach)
       *pdReach = 0.0;
@@ -1273,25 +1289,25 @@ void SNEEZE::Tileset_Select (const TILESET& Tileset, const DMATRIX44& mNode, con
          Sel.dPixelPerRad = dPixelPerRad;
          Sel.pmNode       = &mNode;
          Sel.pFrustum     = pFrustum;
-         Sel.adEarth[0]   = mNode.adElement[12];
-         Sel.adEarth[1]   = mNode.adElement[13];
-         Sel.adEarth[2]   = mNode.adElement[14];
-         Sel.dFromEarth   = 0.0;
-         Sel.dHorizon     = 0.0;
+         Sel.adBody[0]    = mNode.adElement[12];
+         Sel.adBody[1]    = mNode.adElement[13];
+         Sel.adBody[2]    = mNode.adElement[14];
+         Sel.dFromBody    = 0.0;
+         Sel.dOccluder    = 0.0;
          if (adEye != nullptr)
          {
-            Sel.adFromEarth[0] = adEye[0] - Sel.adEarth[0];
-            Sel.adFromEarth[1] = adEye[1] - Sel.adEarth[1];
-            Sel.adFromEarth[2] = adEye[2] - Sel.adEarth[2];
-            Sel.dFromEarth = std::sqrt (Sel.adFromEarth[0] * Sel.adFromEarth[0] + Sel.adFromEarth[1] * Sel.adFromEarth[1] + Sel.adFromEarth[2] * Sel.adFromEarth[2]);
+            Sel.adFromBody[0] = adEye[0] - Sel.adBody[0];
+            Sel.adFromBody[1] = adEye[1] - Sel.adBody[1];
+            Sel.adFromBody[2] = adEye[2] - Sel.adBody[2];
+            Sel.dFromBody = std::sqrt (Sel.adFromBody[0] * Sel.adFromBody[0] + Sel.adFromBody[1] * Sel.adFromBody[1] + Sel.adFromBody[2] * Sel.adFromBody[2]);
 
-            double dEarth  = EARTH_RADIUS * Mat4_MaxScale (mNode);
-            double dOffset = std::sqrt ((adCenter[0] - Sel.adEarth[0]) * (adCenter[0] - Sel.adEarth[0]) + (adCenter[1] - Sel.adEarth[1]) * (adCenter[1] - Sel.adEarth[1]) + (adCenter[2] - Sel.adEarth[2]) * (adCenter[2] - Sel.adEarth[2]));
+            double dOffset = std::sqrt ((adCenter[0] - Sel.adBody[0]) * (adCenter[0] - Sel.adBody[0]) + (adCenter[1] - Sel.adBody[1]) * (adCenter[1] - Sel.adBody[1]) + (adCenter[2] - Sel.adBody[2]) * (adCenter[2] - Sel.adBody[2]));
 
-            // Only a tileset whose root wraps the Earth is culled against its
-            // horizon. Inside the Earth there is no horizon either.
-            if (dRadius >= 0.9 * dEarth  &&  dOffset <= 0.1 * dEarth  &&  Sel.dFromEarth > dEarth)
-               Sel.dHorizon = dEarth * dEarth;
+            // Only a tileset whose root wraps the body is culled against its
+            // horizon. With no occluder (the caller knows no body), or with the
+            // eye inside it, there is no horizon either.
+            if (dOccluder > 0.0  &&  dRadius >= 0.9 * dOccluder  &&  dOffset <= 0.1 * dOccluder  &&  Sel.dFromBody > dOccluder)
+               Sel.dOccluder = dOccluder;
          }
          Sel.fnContent    = fnContent;
          Sel.fnHeld       = fnHeld;

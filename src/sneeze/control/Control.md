@@ -660,12 +660,18 @@ A tile whose bounding sphere lies outside the view frustum (`Tile_Frustum`:
 the four sides and a near plane through the eye, widened by about 8 degrees
 so a tile starts loading before a turn brings it in) is skipped: it asks for
 nothing and counts as drawn, so its parent still refines to the children in
-view. In a tileset whose root wraps the Earth (root sphere at least 90% of
-the Earth's radius, 6378137 metres times the node's scale, and centred within
-10% of the tileset origin), a sphere wholly past the horizon of the Earth is
-skipped the same way, so a far-side sibling is not fetched and cannot keep a
-coarse shell on screen. Any other tileset has no horizon test, and it is off
-while the eye is inside the Earth's sphere.
+view. The compositor gives the selection an occluder (`Body_Occluder`): a
+sphere about the tileset origin that lies inside the body the node sits on,
+`TILESET_OCCLUDER_MARGIN` (0.99) of the smallest semi-axis of that body's
+surface bound (its own bound when it has no surface child), found by walking
+up through parents and attachment points. In a tileset whose root wraps the
+body (root sphere at least 90% of the occluder's radius, centred within 10%
+of the tileset origin), a sphere that lies wholly behind the plane through
+the eye's tangent points on the occluder and wholly inside the cone of
+those lines is skipped the same way, so a far-side sibling is not fetched
+and cannot keep a coarse shell on screen. A tile standing higher than the
+eye, or beside the occluder's limb, is kept. A node on no body, any other
+tileset, and an eye inside the occluder have no horizon test.
 `REPLACE` draws the children once every one of them can be drawn, and only
 this tile's content until then, never the parent together with part of its
 children: the level on screen stays until the next one has arrived. A child
@@ -683,11 +689,13 @@ the eye.
 The renderer admits only a few new meshes a frame, so a tile can be ready
 before it is on screen. A tile that was drawn and is no longer selected stays
 drawn for `TILESET_LINGER_FRAMES` (32) frames, on the tileset node's
-current transform so a turning parent carries it along, lowered towards the tileset
-origin, the Earth's centre, by `TILESET_LINGER_DROP_FRAC` (0.001) of its own
-radius, and at least `TILESET_LINGER_DROP_MIN_M` (0.15 m) and at most
-`TILESET_LINGER_DROP_MAX_M` (1.5 m), in world units; the Earth's radius for
-the lowering is scaled by the node's scale. Where its replacement has
+current transform so a turning or rescaled parent carries it along, lowered
+towards the tileset origin by `TILESET_LINGER_DROP_FRAC` (0.001) of its own
+radius as it is now, and at least `TILESET_LINGER_DROP_MIN_M` (0.15 m) and
+at most `TILESET_LINGER_DROP_MAX_M` (1.5 m), in world units. The lowering
+scales the whole tile about the origin so its centre moves by exactly that
+drop, whatever the size of the body; a tile within two drops of the origin
+stays put. Where its replacement has
 appeared that covers it, and the two surfaces are far enough apart not to
 flicker against each other. `ADD`
 draws this tile as well. A tile with children and no

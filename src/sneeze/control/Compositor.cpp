@@ -1248,6 +1248,79 @@ static int Node_CelestialType (NODE* pNode)
    return nType;
 }
 
+static bool Celestial_IsBody (int nType)
+{
+   return nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_STAR
+      ||  nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_PLANET
+      ||  nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_MOON
+      ||  nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_DEBRIS
+      ||  nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_SATELLITE
+      ||  nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_TRANSPORT;
+}
+
+// A sphere about the body's centre that lies wholly inside its ground, in
+// metres: the smallest semi-axis of the body's surface bound (the body's own
+// bound when it has no surface child), less TILESET_OCCLUDER_MARGIN. A body
+// is found by walking up from pNode, across the attachment point of a fabric
+// that hangs from another. 0 when pNode sits on no body, which turns the
+// horizon test of a tileset off.
+static double Body_Occluder (NODE* pNode)
+{
+   double dOccluder = 0.0;
+   NODE*  pBody     = pNode;
+
+   while (pBody  &&  !Celestial_IsBody (Node_CelestialType (pBody)))
+   {
+      NODE*   pUp     = pBody->Parent ();
+      FABRIC* pFabric = pBody->Fabric ();
+
+      if (pUp == nullptr  &&  pFabric  &&  pFabric->Node_Root () == pBody)
+         pUp = pFabric->Node_Attach ();
+
+      pBody = pUp;
+   }
+
+   RMAP::MAP::MAP_OBJECT* pBodyObj = pBody ? pBody->Map_Object () : nullptr;
+
+   if (pBodyObj)
+   {
+      RMAP::MAP::MAP_OBJECT_POD Pod;
+      pBodyObj->GetPOD (Pod);
+
+      double adBound[3] = { Pod.Bound.d3Max[0], Pod.Bound.d3Max[1], Pod.Bound.d3Max[2] };
+
+      for (int nChild = 0; nChild < pBody->Node_Count (); ++nChild)
+      {
+         NODE*                  pChild    = pBody->Child (nChild);
+         RMAP::MAP::MAP_OBJECT* pChildObj = pChild ? pChild->Map_Object () : nullptr;
+
+         if (pChildObj  &&  pChildObj->m_wClass == RMAP::MAP::MAP_OBJECT_CLASS_CELESTIAL)
+         {
+            RMAP::MAP::MAP_OBJECT_POD PodChild;
+            pChildObj->GetPOD (PodChild);
+
+            if (PodChild.Type.bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_SURFACE)
+            {
+               adBound[0] = PodChild.Bound.d3Max[0];
+               adBound[1] = PodChild.Bound.d3Max[1];
+               adBound[2] = PodChild.Bound.d3Max[2];
+               break;
+            }
+         }
+      }
+
+      for (int n = 0; n < 3; ++n)
+      {
+         if (adBound[n] > 0.0  &&  (dOccluder == 0.0  ||  adBound[n] < dOccluder))
+            dOccluder = adBound[n];
+      }
+
+      dOccluder *= TILESET_OCCLUDER_MARGIN;
+   }
+
+   return dOccluder;
+}
+
 // A region: a star system up to the universe, subtype 0 (or 255, an attachment
 // point). Any other subtype is a sub-object of a region (a star subsystem, for
 // one) and is not a region of its own.
@@ -2400,7 +2473,7 @@ static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset
    Query.pmapHold = &mapHold;
    Query.tpNow    = std::chrono::steady_clock::now ();
 
-   Tileset_Select (Tileset, Model_Build.mWorld, adEye, dPixelPerRad, pFrustum, Tile_Content, Tile_Held, &Query, aDraw, &dReach);
+   Tileset_Select (Tileset, Model_Build.mWorld, adEye, dPixelPerRad, Body_Occluder (pNode), pFrustum, Tile_Content, Tile_Held, &Query, aDraw, &dReach);
    if (dReach > dMaxReach)
       dMaxReach = dReach;
 
@@ -2491,16 +2564,16 @@ static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset
          // turned, so the tile would sweep off to the west.
          Tile.mDrawn       = Mat4_Inverse (Model_Build.mWorld) * Draw.mWorld;
          Tile.bDrawnZUp    = Draw.bContentZUp;
-         Tile.dDrawnRadius = Tile.Hold.pResource->pModel->dRadius * Mat4_Scale (mTile);
       }
    }
 
    // A tile the selection has just replaced stays up a few frames, so the
    // renderer can admit its replacement before the old one goes. It is
-   // lowered towards the Earth's centre (the tileset origin) by a fraction
-   // of its own radius, so the replacement covers it instead of the two
-   // surfaces shivering against each other.
-   const DPOINT3 dp3Earth = { Model_Build.mWorld.adElement[12], Model_Build.mWorld.adElement[13], Model_Build.mWorld.adElement[14] };
+   // lowered towards the tileset origin by a fraction of its own radius, so
+   // the replacement covers it instead of the two surfaces shivering against
+   // each other. The whole tile is scaled about the origin so that its centre
+   // moves by exactly the drop, whatever the body's size.
+   const DPOINT3 dp3Origin = { Model_Build.mWorld.adElement[12], Model_Build.mWorld.adElement[13], Model_Build.mWorld.adElement[14] };
 
    for (std::pair<const std::string, VIEWPORT::COMPOSITOR_STATE::TILE_HOLD>& Entry : mapHold)
    {
@@ -2510,23 +2583,25 @@ static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset
       {
          DMATRIX44 mHeld = Model_Build.mWorld * Tile.mDrawn;
          DMATRIX44 mTile = Tile.bDrawnZUp ? (mHeld * Mat4_Gltf_ZUp_Inverse ()) : mHeld;
-         double    dDrop = Tile.dDrawnRadius * TILESET_LINGER_DROP_FRAC;
+         double    dDrop = Tile.Hold.pResource->pModel->dRadius * Mat4_Scale (mTile) * TILESET_LINGER_DROP_FRAC;
 
          if (dDrop < TILESET_LINGER_DROP_MIN_M)
             dDrop = TILESET_LINGER_DROP_MIN_M;
          if (dDrop > TILESET_LINGER_DROP_MAX_M)
             dDrop = TILESET_LINGER_DROP_MAX_M;
 
-         const double dLower = 1.0 - dDrop / (6378137.0 * Mat4_Scale (Model_Build.mWorld));
+         // A tile within a couple of drops of the origin is left where it is.
+         const double dReach = (mTile * Tile.Hold.pResource->pModel->dp3Center).Distance (dp3Origin);
+         const double dLower = (dReach > 2.0 * dDrop) ? (1.0 - dDrop / dReach) : 1.0;
 
          for (int nCol = 0; nCol < 3; nCol++)
          {
             for (int nRow = 0; nRow < 3; nRow++)
                mTile.adElement[nCol * 4 + nRow] *= dLower;
          }
-         mTile.adElement[12] = dp3Earth.dX + dLower * (mTile.adElement[12] - dp3Earth.dX);
-         mTile.adElement[13] = dp3Earth.dY + dLower * (mTile.adElement[13] - dp3Earth.dY);
-         mTile.adElement[14] = dp3Earth.dZ + dLower * (mTile.adElement[14] - dp3Earth.dZ);
+         mTile.adElement[12] = dp3Origin.dX + dLower * (mTile.adElement[12] - dp3Origin.dX);
+         mTile.adElement[13] = dp3Origin.dY + dLower * (mTile.adElement[13] - dp3Origin.dY);
+         mTile.adElement[14] = dp3Origin.dZ + dLower * (mTile.adElement[14] - dp3Origin.dZ);
 
          Emit (Tile, mTile);
          Tile.Hold.nFrame = rState.m_nFrame;
@@ -3457,16 +3532,6 @@ static double Root_Apparent (const SPHERE_BUILD& sb, const DPOINT3& dp3Eye)
    return sb.dRadiusM / std::max (sb.dp3Position.Distance (dp3Eye), sb.dRadiusM);
 }
 
-static bool Celestial_IsBody (int nType)
-{
-   return nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_STAR
-      ||  nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_PLANET
-      ||  nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_MOON
-      ||  nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_DEBRIS
-      ||  nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_SATELLITE
-      ||  nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_TRANSPORT;
-}
-
 // The gathered frame (see FRAME_BUILD) of the node a view key names, or null
 // when this frame's walk did not reach it.
 static const FRAME_BUILD* Frame_Find (const std::vector<FRAME_BUILD>& aFrameBuild, uint64_t qwKey)
@@ -3608,6 +3673,7 @@ static void View_Root_Radii (VIEWPORT::VIEW& View, const std::vector<FRAME_BUILD
    }
 
    View.m_dv3RootBody        = dv3Body;
+   View.m_qwRootBody         = (pBody  &&  pRootObj) ? Node_Key (pBody, 0) : 0;
    View.m_dRootRadius        = dRootRadius;
    View.m_dRootSurfaceRadius = dSurfaceRadius;
    View.m_adRootSurfaceSemi[0] = adSemi[0];
@@ -4147,10 +4213,13 @@ static double View_Altitude (const std::vector<SPHERE_BUILD>& aSphereBuild, cons
    double  dEllip  = Ellipsoid_Radius (dp3Eye.dX - dp3Body.dX, dp3Eye.dY - dp3Body.dY, dp3Eye.dZ - dp3Body.dZ, View.m_adRootSurfaceSemi, View.m_adRootSurfaceOrient);
    double  dAltitude = -1.0;
 
+   // Never negative: a negative altitude is the "not measured" mark below, and
+   // an eye a hair under the ellipsoid (rounding, or riding the spin) would be
+   // overwritten by the next body's height.
    if (dEllip > 0.0)
-      dAltitude = dp3Body.Distance (dp3Eye) - dEllip;
-   else if (View.m_dRootDistance >= 0.0  &&  View.m_dRootSurfaceRadius > 0.0)
-      dAltitude = View.m_dRootDistance - View.m_dRootSurfaceRadius;
+      dAltitude = std::max (0.0, dp3Body.Distance (dp3Eye) - dEllip);
+   else if (View.m_dRootDistance >= 0.0)
+      dAltitude = std::max (0.0, View.m_dRootDistance - View.m_dRootSurfaceRadius);
 
    for (const SPHERE_BUILD& sb : aSphereBuild)
    {
@@ -4159,8 +4228,10 @@ static double View_Altitude (const std::vector<SPHERE_BUILD>& aSphereBuild, cons
          // The root body's own sphere uses the equatorial radius. Height above
          // that body is the ellipsoid, or the sphere would report the ground
          // while the eye is still kilometres up.
-         bool   bOwn    = (sb.qwKey == View.m_qwRoot)  ||  (sb.pAnchor  &&  Node_Key (sb.pAnchor, 0) == View.m_qwRoot);
-         double dHeight = (bOwn  &&  dEllip > 0.0) ? (sb.dp3Position.Distance (dp3Eye) - dEllip) : std::max (0.0, sb.dp3Position.Distance (dp3Eye) - sb.dRadiusM);
+         // Root can be a terrestrial object under the body, so the body is
+         // matched by its own key.
+         bool   bOwn    = View.m_qwRootBody != 0  &&  (sb.qwKey == View.m_qwRootBody  ||  (sb.pAnchor  &&  Node_Key (sb.pAnchor, 0) == View.m_qwRootBody));
+         double dHeight = std::max (0.0, sb.dp3Position.Distance (dp3Eye) - ((bOwn  &&  dEllip > 0.0) ? dEllip : sb.dRadiusM));
 
          if (dAltitude < 0.0  ||  dHeight < dAltitude)
             dAltitude = dHeight;
@@ -4205,14 +4276,16 @@ static void Fabric_Frames_Collect (NODE* pNode, std::vector<uint64_t>& aIx, std:
 
 // Place the free-fly eye on an absolute pose (true world metres, quaternion
 // that turns +X onto the look). The eye is set against the world origin and
-// the next frame re-roots it. Roll is discarded.
+// the next frame re-roots it. Roll is discarded. A pose that came out of a
+// fabric's frame (twFabricIx not 0) is already in the spread world, because
+// that frame is the walk's own matrix, so it is not spread again.
 static void View_Pose_Apply (VIEWPORT::VIEW& View, const std::vector<FRAME_BUILD>& aFrameBuild, NODE* pSomRoot, int64_t ttNow, double dSpread, const VIEWPORT::CAMERA& Pose)
 {
    DPOINT3 dp3PosTrue = { Pose.aPosition[0], Pose.aPosition[1], Pose.aPosition[2] };
 
    View.m_qwRoot      = 0;
    View.m_dp3Root     = { 0.0, 0.0, 0.0 };
-   View.m_dv3Position = Spread_Point (pSomRoot, ttNow, dSpread, dp3PosTrue).Vector ();
+   View.m_dv3Position = (Pose.twFabricIx != 0) ? dp3PosTrue.Vector () : Spread_Point (pSomRoot, ttNow, dSpread, dp3PosTrue).Vector ();
    View_Root_Radii (View, aFrameBuild, nullptr);
 
    Mat4_Basis (DMATRIX44::Identity (), View.m_adFrame);
@@ -4368,6 +4441,10 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
 
          // The camera's root body belonged to the freed tree.
          View.m_qwRoot = 0;
+
+         // So did the fabric frames: the new scene numbers its fabrics from 1
+         // again, and a guest must not find an old scene's matrix under its index.
+         pViewport->Fabric_Frames (nullptr, nullptr, 0);
 
          // The regions the up came from are gone with the tree.
          rState.m_bUp_Known   = false;
