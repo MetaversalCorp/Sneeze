@@ -2451,6 +2451,102 @@ static void Tile_Frustum (const DPOINT3& dp3Eye, const CAMERA_DATA& Camera, TILE
    }
 }
 
+static bool Url_Has_Query (const std::string& sUrl, const char* szName)
+{
+   UrlResolve::PARTS Parts = UrlResolve::Parse (sUrl);
+   std::string       sParam;
+
+   return Parts.bQuery  &&  UrlResolve::Query_Find (Parts.sQuery, szName, sParam);
+}
+
+static bool Url_Session_Is (const std::string& sUrl, const std::string& sSession)
+{
+   UrlResolve::PARTS Parts = UrlResolve::Parse (sUrl);
+   std::string       sParam;
+   bool              bMatch = false;
+
+   if (Parts.bQuery  &&  UrlResolve::Query_Find (Parts.sQuery, "session", sParam))
+   {
+      size_t nEq = sParam.find ('=');
+
+      bMatch = (nEq != std::string::npos  &&  sParam.compare (nEq + 1, std::string::npos, sSession) == 0);
+   }
+
+   return bMatch;
+}
+
+static bool Tileset_Has_Session (const TILESET& Tileset, const std::string& sSession)
+{
+   bool bFound = false;
+
+   for (size_t nTile = 0; !bFound  &&  nTile < Tileset.aTile.size (); nTile++)
+   {
+      const std::vector<std::string>& aContent = Tileset.aTile[nTile].aContent;
+
+      for (size_t nUrl = 0; !bFound  &&  nUrl < aContent.size (); nUrl++)
+         bFound = Url_Session_Is (aContent[nUrl], sSession);
+   }
+
+   return bFound;
+}
+
+// A refused session (HTTP 400 on a tile URL that carries it). The tileset that
+// issued the session, the one whose own URL has no session, is dropped from
+// the cache and from this frame's holds so the next frame fetches a new one.
+// Tiles already loaded stay. A tileset is refetched at most once a minute.
+static void Session_Recover (VIEWPORT::COMPOSITOR_STATE& rState, RESOURCE_MANAGER* pResource_Manager, SNEEZE::ENGINE* pEngine)
+{
+   std::vector<std::string> aSession;
+
+   pResource_Manager->Session_Take (aSession);
+
+   for (const std::string& sSession : aSession)
+   {
+      for (auto it = rState.m_mapHold.begin (); it != rState.m_mapHold.end ();)
+      {
+         RESOURCE_HOLD&  Hold      = it->second;
+         const RESOURCE* pResource = Hold.pResource;
+         bool            bHttp     = (Hold.sUrl.compare (0, 8, "https://") == 0  ||  Hold.sUrl.compare (0, 7, "http://") == 0);
+         bool            bRoot     = pResource  &&  pResource->eKind == kRESOURCE_KIND_TILESET  &&  pResource->pTileset
+                                  &&  bHttp  &&  !Url_Has_Query (Hold.sUrl, "session")
+                                  &&  Tileset_Has_Session (*pResource->pTileset, sSession);
+
+         if (bRoot  &&  Hold.pCache  &&  pResource_Manager->Session_Refresh (Hold.sUrl))
+         {
+            pEngine->Log (IENGINE::kLOGLEVEL_Warning, "RESOURCE", "session expired; refetching " + Hold.sUrl);
+            Hold.pCache->Discard (Hold.sUrl);
+            pResource_Manager->Release (Hold);
+            it = rState.m_mapHold.erase (it);
+         }
+         else
+            ++it;
+      }
+
+      for (auto itNode = rState.m_mapHold_Tile.begin (); itNode != rState.m_mapHold_Tile.end ();)
+      {
+         for (auto it = itNode->second.begin (); it != itNode->second.end ();)
+         {
+            const RESOURCE* pResource = it->second.Hold.pResource;
+            bool            bSession  = Url_Session_Is (it->first, sSession);
+            bool            bDrop     = bSession  &&  (pResource == nullptr  ||  pResource->eKind == kRESOURCE_KIND_TILESET);
+
+            if (bDrop)
+            {
+               pResource_Manager->Release (it->second.Hold);
+               it = itNode->second.erase (it);
+            }
+            else
+               ++it;
+         }
+
+         if (itNode->second.empty ())
+            itNode = rState.m_mapHold_Tile.erase (itNode);
+         else
+            ++itNode;
+      }
+   }
+}
+
 // Walks a 3D Tiles tileset for this node and draws the GLBs the camera's
 // distance selects. Each content URL is its own hold, asked again every frame
 // it is still wanted. New loads start nearest first, while fewer than
@@ -5376,6 +5472,12 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       pRenderer->SubmitPanels (aPanel_Data);
       pRenderer->SubmitMeshes (aMesh_Data);
       pRenderer->EndFrame ();
+
+      // A tile fetch that carried a session and was refused (HTTP 400). Drop the
+      // tileset that issued it so the next frame fetches a new session. Tiles
+      // already drawn stay.
+      if (pResource_Manager)
+         Session_Recover (rState, pResource_Manager, pEngine);
 
       // The renderer has copied what it draws, so the resources this frame did
       // not ask for are released now, and the manager frees what has gone

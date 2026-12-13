@@ -17,6 +17,21 @@
 
 using namespace SNEEZE;
 
+static std::string HashKey (const std::string& sSeed)
+{
+   unsigned char aDigest[SHA_DIGEST_LENGTH];
+
+   SHA1 (reinterpret_cast<const unsigned char*> (sSeed.data ()), sSeed.size (), aDigest);
+
+   static const int kTRUNCATED_BYTES = 12;
+   char szHex[kTRUNCATED_BYTES * 2 + 1];
+   for (int i = 0; i < kTRUNCATED_BYTES; i++)
+      std::sprintf (szHex + i * 2, "%02x", aDigest[i]);
+   szHex[kTRUNCATED_BYTES * 2] = '\0';
+
+   return std::string (szHex);
+}
+
 // ---------------------------------------------------------------------------
 // Impl
 // ---------------------------------------------------------------------------
@@ -250,22 +265,12 @@ public:
 
    static std::string ComputeDiskKey (const std::string& sUrl, eREQUEST_VERB eVerb, uint32_t nUnique)
    {
-      unsigned char aDigest[SHA_DIGEST_LENGTH];
-
       std::string sSeed = sUrl;
 
       if (eVerb != kREQUEST_VERB_GET)
          sSeed += "\n" + std::to_string (static_cast<int> (eVerb)) + "\n" + std::to_string (nUnique);
 
-      SHA1 (reinterpret_cast<const unsigned char*> (sSeed.data ()), sSeed.size (), aDigest);
-
-      static const int kTRUNCATED_BYTES = 12;
-      char szHex[kTRUNCATED_BYTES * 2 + 1];
-      for (int i = 0; i < kTRUNCATED_BYTES; i++)
-         std::sprintf (szHex + i * 2, "%02x", aDigest[i]);
-      szHex[kTRUNCATED_BYTES * 2] = '\0';
-
-      return std::string (szHex);
+      return HashKey (sSeed);
    }
 
    std::string Path () const
@@ -331,6 +336,11 @@ public:
 // ---------------------------------------------------------------------------
 // Constructor / Destructor
 // ---------------------------------------------------------------------------
+
+std::string SNEEZE::FILE::DiskKey (const std::string& sUrl)
+{
+   return HashKey (sUrl);
+}
 
 SNEEZE::FILE::FILE (ICACHE_IMPL* pICache_Impl, uint32_t nFileIx, const std::string& sUrl, const std::string& sHash, bool bCacheEnabled, const REQUEST& Request) :
    m_pImpl (new Impl (this, pICache_Impl, nFileIx, sUrl, sHash, bCacheEnabled, Request))

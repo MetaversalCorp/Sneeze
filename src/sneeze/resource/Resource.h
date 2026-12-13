@@ -30,6 +30,11 @@
 // How long a failed load waits before it is tried again.
 #define RESOURCE_RETRY_SEC       30
 
+// After a session-bearing tile fetch is refused, the tileset that issued the
+// session is fetched again at most this often. A root tileset request is the
+// billed call, so a session that is refused again must not refetch every frame.
+#define SESSION_REFRESH_SEC      60
+
 namespace SNEEZE
 {
    class ENGINE;
@@ -141,6 +146,16 @@ namespace SNEEZE
       // True while the load this hold waits on has failed (a later Want tries
       // it again once RESOURCE_RETRY_SEC has passed).
       bool               IsFailed      (const RESOURCE_HOLD& Hold);
+
+      // A tile URL carrying this session was refused (HTTP 400). The compositor
+      // reads the pending sessions once a frame and refetches the tileset that
+      // issued them. Safe from a fetch-completion thread.
+      void               Session_Fail  (const std::string& sSession);
+      void               Session_Take  (std::vector<std::string>& aSession);
+
+      // True when sUrl has not been refetched in the last SESSION_REFRESH_SEC.
+      // The call records the refetch.
+      bool               Session_Refresh (const std::string& sUrl);
 
       // A model built outside the manager (a preview, or bytes handed to a node).
       // Returns it as a resource the caller holds one reference to.

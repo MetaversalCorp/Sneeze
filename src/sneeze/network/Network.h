@@ -31,6 +31,10 @@ namespace SNEEZE
       virtual void               Asset_Close  (FILE* pFile, ASSET* pAsset)                                                 = 0;
       virtual uint32_t           Asset_Index  ()                                                                           = 0;
 
+      // True when an open asset owns sPathname. An idle one is cleared. A fetch
+      // still in flight is left running.
+      virtual bool               Asset_Discard (const std::string& sPathname)                                              = 0;
+
       virtual std::string        Reset_Stale (const std::string& sKey) const                                               = 0;
       virtual void               Queue_Post_Fetch (JOB_FETCH* pJob_Fetch)                                                  = 0;
 
@@ -203,6 +207,7 @@ namespace SNEEZE
 
       // Modifiers
       void Reset              ();
+      bool Expire             ();
 
       // Synchronization
       std::unique_lock<std::recursive_mutex> Lock ();

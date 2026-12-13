@@ -638,6 +638,21 @@ public:
       else Meta_Reset ();
    }
 
+   // Drop a cached GET that is not being fetched, so the next open fetches it.
+   // Closed files stay on m_apFile as history, so they do not count. A fetch
+   // in flight is left as it is.
+   bool Expire ()
+   {
+      std::lock_guard<std::recursive_mutex> guard (m_mxAsset);
+
+      bool bExpired = (m_bState != kASSET_STATE_FETCHING);
+
+      if (bExpired)
+         Meta_Reset ();
+
+      return bExpired;
+   }
+
    // ---------------------------------------------------------------------------
    // Fetch
    // ---------------------------------------------------------------------------
@@ -823,6 +838,7 @@ uint32_t    ASSET::Close         (FILE* pFile)                                  
 bool        ASSET::Attach        (FILE* pFile, bool bFetch_Allowed, const std::string& sStaleAt) { return m_pImpl->Attach (pFile, bFetch_Allowed, sStaleAt); }
 void        ASSET::Detach        (FILE* pFile)                                                   {        m_pImpl->Detach (pFile); }
 void        ASSET::Reset         ()                                                              {        m_pImpl->Reset  (); }
+bool        ASSET::Expire        ()                                                              { return m_pImpl->Expire (); }
 
 std::unique_lock<std::recursive_mutex> ASSET::Lock () { return std::unique_lock<std::recursive_mutex> (m_pImpl->m_mxAsset); }
 

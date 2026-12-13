@@ -181,6 +181,8 @@ The whole mechanism lives in `network_reset.json`, a single file directly under 
 
 The effective stale time for a request is the **later** of the global floor and the key's own entry (the most aggressive clear wins). Staleness is wall-clock time, not the asset index: the asset's `createdAt` is compared directly against that resolved timestamp.
 
+`CACHE::Discard (sUrl)` drops one cached GET, the disk files and an idle in-memory asset, so the next open fetches it. A fetch of that URL already in flight is left to finish. Other URLs stay. The resource manager uses this when a tile link that carries a `session` comes back HTTP 400: the tileset document that issued the session (its own URL has no `session`) is discarded and fetched again.
+
 Because the currency is a timestamp, **losing or corrupting `network_reset.json` is not fatal.** A failed load sets the global floor to "now," which makes every asset created in a prior session stale — an implicit, whole-cache clear that requires no tree traversal and deletes no files; surviving files simply refetch on next access. The very first run (no file yet) takes the same path and sets the baseline floor; since no cached file can predate the first run, that floor excludes nothing real. The floor is then persisted like any other state, so the implicit clear is itself durable across the next clean load.
 
 ### Two contexts that share a primary fabric share the clear
