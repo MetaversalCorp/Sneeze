@@ -502,14 +502,13 @@ The camera is a free-fly model. Its state is an eye position plus a facing:
   fed by the compositor each frame. The hard floor stops on the surface
   ellipsoid `m_adRootSurfaceSemi` (local semi-axes) in `m_adRootSurfaceOrient`
   (those axes in world), along the ray from the body centre through the eye.
-  Root's body is Root when Root is a body, else the nearest body above it;
-  `m_qwRootBody` is its view key.
+  Root's body is Root when Root is a body, else the nearest body above it.
 - `m_dAltitude` -- the eye's height above the nearest star, planet or moon
   surface, or above the bounding sphere of a celestial node whose contents have
   not streamed in (never more than above Root's surface), fed by the compositor
   each frame (`View_Altitude`); it governs key travel speed and the wheel step.
   Root's own surface is the ellipsoid, so the equatorial sphere does not count
-  as the ground. Never negative once measured; -1 until then.
+  as the ground. -1 until measured.
 - `m_dv3LookForward` / `m_dv3LookUp` -- the final look basis in world axes, written by
   `Update()`. The compositor builds the camera from these.
 

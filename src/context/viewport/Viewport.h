@@ -521,10 +521,11 @@ namespace SNEEZE
       // for is released TILESET_HOLD_KEEP_SEC later; loaded ones not drawn are kept up to
       // TILESET_HOLD_SPARE per node, oldest released first. Nodes are
       // compared, never dereferenced.
-      // nFrameDrawn and mDrawn are the last frame this tile was selected and
-      // its transform relative to the tileset node. A replaced tile stays up a
-      // few frames, lowered, and mDrawn is composed with the node's current
-      // world matrix so a turning or rescaled parent does not leave it behind.
+      // nFrameDrawn, mDrawn and dDrawnRadius are the last frame this tile was
+      // selected, its transform relative to the tileset node, and its radius
+      // then. A replaced tile stays up a few frames, lowered, and mDrawn is
+      // composed with the node's current world matrix so a turning parent
+      // does not leave it behind.
       struct TILE_HOLD
       {
          RESOURCE_HOLD                         Hold;
@@ -532,6 +533,7 @@ namespace SNEEZE
          std::chrono::steady_clock::time_point tpAsked;
          uint64_t                              nFrameDrawn  = 0;
          ECLIPS3::DMATRIX44                    mDrawn       = {};
+         double                                dDrawnRadius = 0.0;
          bool                                  bDrawnZUp    = false;
       };
 

@@ -60,9 +60,9 @@
 // back. ADD draws this tile as well as the children. A tile with children
 // but no content refines anyway, so an empty ancestor does not hide the GLBs
 // under it. A tile whose bounding sphere is outside the view frustum, or
-// wholly hidden by the occluder the caller passes (a sphere inside the body,
-// about the tileset origin), is skipped and asks for nothing. The horizon test
-// is off while the eye is inside that sphere, and when no occluder is given.
+// wholly past the horizon of a sphere of radius 6378137 metres about the
+// tileset origin, is skipped and asks for nothing. The horizon test is off
+// while the eye is inside that sphere.
 //
 // The compositor keeps at most TILESET_LOAD_MAX content files loading at
 // once per tileset node (Cesium's maximumSimultaneousTileLoads), nearest
@@ -80,17 +80,14 @@
 #define TILESET_HOLD_KEEP_SEC   5
 #define TILESET_HOLD_SPARE      2048
 // Frames a replaced tile stays drawn while the renderer admits the tiles that
-// replace it (a few new meshes a frame). It is lowered towards the tileset
-// origin by a fraction of its own radius, between TILESET_LINGER_DROP_MIN_M
+// replace it (a few new meshes a frame). It is lowered towards the Earth's
+// centre by a fraction of its own radius, between TILESET_LINGER_DROP_MIN_M
 // and TILESET_LINGER_DROP_MAX_M, so the new tile covers it without the two
 // surfaces fighting.
 #define TILESET_LINGER_FRAMES      32
 #define TILESET_LINGER_DROP_FRAC   0.001
 #define TILESET_LINGER_DROP_MIN_M  0.15
 #define TILESET_LINGER_DROP_MAX_M  1.5
-// The horizon occluder is this fraction of the body's smallest semi-axis, so
-// terrain below the ellipsoid still lies outside it.
-#define TILESET_OCCLUDER_MARGIN    0.99
 
 namespace SNEEZE
 {
@@ -180,11 +177,7 @@ namespace SNEEZE
    // fnHeld reports a content URL that is already a loaded model. It may be
    // null. It does not start a load; it only keeps a loaded finer level from
    // being dropped at the threshold. pFrustum may be null (nothing culled).
-   // dOccluder is the radius, in the same metres as mNode, of a sphere about
-   // the tileset origin that lies wholly inside the body the tileset covers (0
-   // when unknown: no horizon test). It must not exceed the body's smallest
-   // semi-axis, or tiles the eye can see would be skipped.
-   void Tileset_Select (const TILESET& Tileset, const ECLIPS3::DMATRIX44& mNode, const double adEye[3], double dPixelPerRad, double dOccluder, const TILESET_FRUSTUM* pFrustum, FN_TILESET_CONTENT fnContent, FN_TILESET_HELD fnHeld, void* pUser, std::vector<TILESET_DRAW>& aDraw, double* pdReach);
+   void Tileset_Select (const TILESET& Tileset, const ECLIPS3::DMATRIX44& mNode, const double adEye[3], double dPixelPerRad, const TILESET_FRUSTUM* pFrustum, FN_TILESET_CONTENT fnContent, FN_TILESET_HELD fnHeld, void* pUser, std::vector<TILESET_DRAW>& aDraw, double* pdReach);
 
    // Splits a b3dm payload (3D Tiles batched model: header, feature table,
    // batch table, then a GLB). pGlb points into pData. mPlacement is the

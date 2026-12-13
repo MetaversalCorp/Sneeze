@@ -2011,6 +2011,24 @@ static VIEWPORT* ViewportOf (void* pWasm_Store)
    return (pContainer  &&  pContainer->Context ()) ? pContainer->Context ()->Viewport () : nullptr;
 }
 
+static void Camera_Overlay (VIEWPORT* pViewport, VIEWPORT::CAMERA& Camera)
+{
+   if (!pViewport->Camera_Active (Camera))
+   {
+      double aPosition[3];
+      double aRotation[4];
+
+      pViewport->Camera_Live (aPosition, aRotation);
+      Camera.aPosition[0] = aPosition[0];
+      Camera.aPosition[1] = aPosition[1];
+      Camera.aPosition[2] = aPosition[2];
+      Camera.aRotation[0] = aRotation[0];
+      Camera.aRotation[1] = aRotation[1];
+      Camera.aRotation[2] = aRotation[2];
+      Camera.aRotation[3] = aRotation[3];
+   }
+}
+
 static int64_t Dispatch_Viewport (void* pWasm_Store, wasmtime_caller_t* pCaller, uint16_t wMethod, PAYLOAD payload)
 {
    int64_t    nResult   = 0;
@@ -2047,7 +2065,7 @@ static int64_t Dispatch_Viewport (void* pWasm_Store, wasmtime_caller_t* pCaller,
             {
                VIEWPORT::CAMERA Camera;
 
-               pViewport->Camera_Overlay (twFabricIx, Camera);
+               Camera_Overlay (pViewport, Camera);
                Camera.aPosition[0] = dX;
                Camera.aPosition[1] = dY;
                Camera.aPosition[2] = dZ;
@@ -2083,7 +2101,7 @@ static int64_t Dispatch_Viewport (void* pWasm_Store, wasmtime_caller_t* pCaller,
             {
                VIEWPORT::CAMERA Camera;
 
-               pViewport->Camera_Overlay (twFabricIx, Camera);
+               Camera_Overlay (pViewport, Camera);
                Camera.aRotation[0] = dX;
                Camera.aRotation[1] = dY;
                Camera.aRotation[2] = dZ;

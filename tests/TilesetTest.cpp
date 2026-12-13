@@ -129,14 +129,14 @@ static bool Has_Text (const std::vector<std::string>& aText, const std::string& 
    return bHas;
 }
 
-static void Select (const SNEEZE::TILESET& Tileset, const double adEye[3], READY& Ready, std::vector<SNEEZE::TILESET_DRAW>& aDraw, double dOccluder = 0.0)
+static void Select (const SNEEZE::TILESET& Tileset, const double adEye[3], READY& Ready, std::vector<SNEEZE::TILESET_DRAW>& aDraw)
 {
    DMATRIX44 mNode = Ident ();
 
    aDraw.clear ();
    Ready.aAsked.clear ();
    Ready.aPriority.clear ();
-   SNEEZE::Tileset_Select (Tileset, mNode, adEye, TILESET_SSE_MAX, dOccluder, Ready.pFrustum, Query_Ready, Query_Held, &Ready, aDraw, nullptr);
+   SNEEZE::Tileset_Select (Tileset, mNode, adEye, TILESET_SSE_MAX, Ready.pFrustum, Query_Ready, Query_Held, &Ready, aDraw, nullptr);
 }
 
 static void Test_Parse ()
@@ -433,61 +433,9 @@ static void Test_Horizon ()
 
    Ready.aModel.push_back (sNear);
    Ready.aModel.push_back (sGlobe);
-   Select (Tileset, adEye, Ready, aDraw, 6371000.0);
+   Select (Tileset, adEye, Ready, aDraw);
    Check (Has_Draw (aDraw, sNear)  &&  !Has_Draw (aDraw, sFar)  &&  !Has_Draw (aDraw, sGlobe), "a far-side tile is not drawn and does not keep the coarse shell up");
    Check (!Has_Text (Ready.aAsked, sFar), "a far-side tile is not fetched");
-
-   Select (Tileset, adEye, Ready, aDraw, 0.0);
-   Check (Has_Text (Ready.aAsked, sFar), "with no occluder nothing is culled by the horizon");
-
-   // A body of another size: the occluder is the caller's, not Earth's.
-   {
-      SNEEZE::TILESET Moon;
-      const char*     szMoon =
-         "{"
-         "\"asset\":{\"version\":\"1.1\"},"
-         "\"root\":{"
-         "\"boundingVolume\":{\"sphere\":[0,0,0,1900000]},"
-         "\"geometricError\":10000000,"
-         "\"refine\":\"REPLACE\","
-         "\"content\":{\"uri\":\"globe.glb\"},"
-         "\"children\":["
-         "{\"boundingVolume\":{\"sphere\":[0,0,1737000,1000]},\"geometricError\":0,\"content\":{\"uri\":\"near.glb\"}},"
-         "{\"boundingVolume\":{\"sphere\":[0,0,-1737000,1000]},\"geometricError\":0,\"content\":{\"uri\":\"far.glb\"}}"
-         "]"
-         "}"
-         "}";
-      double adEyeMoon[3] = { 0.0, 0.0, 1900000.0, };
-
-      Check (Load (szMoon, "https://cdn.example/tiles/tileset.json", Moon, sError) == SNEEZE::kTILESET_PARSE_OK, "moon tileset parses");
-      Select (Moon, adEyeMoon, Ready, aDraw, 1737000.0);
-      Check (Has_Draw (aDraw, sNear)  &&  !Has_Draw (aDraw, sFar), "a smaller body culls against its own radius");
-   }
-
-   // Looking up at a tile that stands higher than the eye (a mountain from the
-   // valley floor) is never past the horizon.
-   {
-      SNEEZE::TILESET Hill;
-      const char*     szHill =
-         "{"
-         "\"asset\":{\"version\":\"1.1\"},"
-         "\"root\":{"
-         "\"boundingVolume\":{\"sphere\":[0,0,0,7000000]},"
-         "\"geometricError\":10000000,"
-         "\"refine\":\"REPLACE\","
-         "\"content\":{\"uri\":\"globe.glb\"},"
-         "\"children\":["
-         "{\"boundingVolume\":{\"sphere\":[0,0,6376000,200]},\"geometricError\":0,\"content\":{\"uri\":\"near.glb\"}},"
-         "{\"boundingVolume\":{\"sphere\":[0,0,-6371000,1000]},\"geometricError\":0,\"content\":{\"uri\":\"far.glb\"}}"
-         "]"
-         "}"
-         "}";
-      double adEyeValley[3] = { 0.0, 0.0, 6371100.0, };
-
-      Check (Load (szHill, "https://cdn.example/tiles/tileset.json", Hill, sError) == SNEEZE::kTILESET_PARSE_OK, "hill tileset parses");
-      Select (Hill, adEyeValley, Ready, aDraw, 6300000.0);
-      Check (Has_Draw (aDraw, sNear)  &&  !Has_Draw (aDraw, sFar), "a tile above the eye is not culled by the horizon");
-   }
 }
 
 static void Test_Add_And_Nested ()
