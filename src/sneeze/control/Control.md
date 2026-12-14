@@ -613,8 +613,9 @@ has gone unused long enough. `VIEWPORT::Deactivate` releases every hold.
   texture arrives.
 - A ring asks for its texture as described under "Rings".
 - Any other node with a resource (or a model of its own) is gathered as a
-  `MODEL_BUILD` with its bound radius in metres: half its `Bound` diagonal
-  (the largest semi-axis for a celestial node). A node without a bound is
+  `MODEL_BUILD` with its bound radius in metres: the distance from its origin
+  to a top corner of its `Bound` box, which stands on the origin (the largest
+  semi-axis for a celestial node). A node without a bound is
   guessed from its nearest ancestor that has one: `RESOURCE_GUESS_FILL` (0.5)
   of that bound divided by the cube root of the ancestor's child count; with
   nothing above it either, it is always asked for. After the walk,

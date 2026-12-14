@@ -1057,7 +1057,7 @@ struct FRAME_BUILD
    NODE*                         pNode;
    DMATRIX44                     mWorld;               // the node's frame, metres
    int                           nType;                // celestial type; -1 = terrestrial
-   double                        ad3Bound[3];          // its bound's semi-axes in its own frame, metres
+   double                        ad3Bound[3];          // a celestial node's bound semi-axes in its own frame, metres (a terrestrial box is not used)
 };
 
 // One orbit trail gathered during traversal. Only what decides whether the trail
@@ -1187,6 +1187,16 @@ struct RING_BUILD
    double           dOuter;           // metres
    NODE*            pNode;            // the ring node
 };
+
+// A terrestrial or physical bound is a box standing on the node's origin:
+// x and y are its full widths, centred on the origin, and z its height above
+// it (-x/2..x/2, -y/2..y/2, 0..z in the node's own frame). The radius about
+// the origin that holds the box reaches a top corner. A celestial bound is
+// different: semi-axes about the origin.
+static double Bound_Box_Radius (const double* d3Max)
+{
+   return std::sqrt (0.25 * d3Max[0] * d3Max[0] + 0.25 * d3Max[1] * d3Max[1] + d3Max[2] * d3Max[2]);
+}
 
 // A node's declared bound does not necessarily enclose its own subtree. The map's
 // "Earth" node declares a 1 m cube (Bound.d3Max = 1,1,1) while its eight continent
@@ -1416,13 +1426,13 @@ static double Node_ExtentMeasured (NODE* pNode, int nType, const DMATRIX44& mWor
          double dOffsetZ = mChild.adElement[14] - dp3World.dZ;
          double dOffset  = std::sqrt (dOffsetX * dOffsetX + dOffsetY * dOffsetY + dOffsetZ * dOffsetZ);
 
-         double dChildX     = ChildPod.Bound.d3Max[0];
-         double dChildY     = ChildPod.Bound.d3Max[1];
-         double dChildZ     = ChildPod.Bound.d3Max[2];
-         double dChildExtent = 0.5 * std::sqrt (dChildX * dChildX + dChildY * dChildY + dChildZ * dChildZ);
+         const double* d3Child      = ChildPod.Bound.d3Max;
+         double        dChildExtent = Bound_Box_Radius (d3Child);
 
          if (pChildObj->m_wClass == RMAP::MAP::MAP_OBJECT_CLASS_CELESTIAL)
          {
+            dChildExtent = 0.5 * std::sqrt (d3Child[0] * d3Child[0] + d3Child[1] * d3Child[1] + d3Child[2] * d3Child[2]);
+
             double dRadius = static_cast<RMAP::MAP::MAP_OBJECT_CELESTIAL*> (pChildObj)->Radius ();
             if (dRadius > dChildExtent)
                dChildExtent = dRadius;
@@ -2294,7 +2304,7 @@ static std::string Label_Name (NODE* pSystem, NODE* pBody)
 
 // A node's bounding radius in its own frame, in metres; 0 when it has no
 // bound. A celestial bound is a set of semi-axes (the largest is the radius);
-// any other is a box's extent (half its diagonal is the radius).
+// any other is a box standing on the origin (see Bound_Box_Radius).
 static double Node_Bound (NODE* pNode)
 {
    double                 dBound = 0.0;
@@ -2310,7 +2320,7 @@ static double Node_Bound (NODE* pNode)
       if (pObj->m_wClass == RMAP::MAP::MAP_OBJECT_CLASS_CELESTIAL)
          dBound = std::max (std::max (d3Max[0], d3Max[1]), d3Max[2]);
       else
-         dBound = 0.5 * std::sqrt (d3Max[0] * d3Max[0] + d3Max[1] * d3Max[1] + d3Max[2] * d3Max[2]);
+         dBound = Bound_Box_Radius (d3Max);
    }
 
    return std::isfinite (dBound) ? dBound : 0.0;
@@ -2991,16 +3001,17 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
          double dEyeZ = dp3World.dZ - dp3EyeMetre.dZ;
          double dDist = std::sqrt (dEyeX * dEyeX + dEyeY * dEyeY + dEyeZ * dEyeZ);
 
-         // Node radius in metres. Bound.d3Max carries the node's extents; celestial
-         // bodies instead carry their size in Radius(). Take the larger so both
-         // geometry-bearing and celestial nodes get a meaningful size.
-         double dExtX   = Pod.Bound.d3Max[0];
-         double dExtY   = Pod.Bound.d3Max[1];
-         double dExtZ   = Pod.Bound.d3Max[2];
-         double dExtent = 0.5 * std::sqrt (dExtX * dExtX + dExtY * dExtY + dExtZ * dExtZ);
+         // Node radius in metres. A terrestrial or physical node's box stands on
+         // its origin (see Bound_Box_Radius); celestial bodies instead carry their
+         // size in Radius(). Take the larger so both geometry-bearing and
+         // celestial nodes get a meaningful size.
+         const double* d3Ext   = Pod.Bound.d3Max;
+         double        dExtent = Bound_Box_Radius (d3Ext);
 
          if (pObj->m_wClass == RMAP::MAP::MAP_OBJECT_CLASS_CELESTIAL)
          {
+            dExtent = 0.5 * std::sqrt (d3Ext[0] * d3Ext[0] + d3Ext[1] * d3Ext[1] + d3Ext[2] * d3Ext[2]);
+
             double dRadius = static_cast<RMAP::MAP::MAP_OBJECT_CELESTIAL*> (pObj)->Radius ();
             if (dRadius > dExtent)
                dExtent = dRadius;
