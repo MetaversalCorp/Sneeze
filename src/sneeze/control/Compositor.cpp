@@ -2493,7 +2493,9 @@ static bool Tileset_Has_Session (const TILESET& Tileset, const std::string& sSes
 // A refused session (HTTP 400 on a tile URL that carries it). The tileset that
 // issued the session, the one whose own URL has no session, is dropped from
 // the cache and from this frame's holds so the next frame fetches a new one.
-// Tiles already loaded stay. A tileset is refetched at most once a minute.
+// Tiles already loaded stay. A tileset is refetched at most once a minute. The
+// cache entry is named by the URL the file was opened with, which has no
+// sneeze_lit (a fabric flag the hold's URL carries).
 static void Session_Recover (VIEWPORT::COMPOSITOR_STATE& rState, RESOURCE_MANAGER* pResource_Manager, SNEEZE::ENGINE* pEngine)
 {
    std::vector<std::string> aSession;
@@ -2514,7 +2516,7 @@ static void Session_Recover (VIEWPORT::COMPOSITOR_STATE& rState, RESOURCE_MANAGE
          if (bRoot  &&  Hold.pCache  &&  pResource_Manager->Session_Refresh (Hold.sUrl))
          {
             pEngine->Log (IENGINE::kLOGLEVEL_Warning, "RESOURCE", "session expired; refetching " + Hold.sUrl);
-            Hold.pCache->Discard (Hold.sUrl);
+            Hold.pCache->Discard (UrlResolve::Drop_Param (Hold.sUrl, "sneeze_lit"));
             pResource_Manager->Release (Hold);
             it = rState.m_mapHold.erase (it);
          }
