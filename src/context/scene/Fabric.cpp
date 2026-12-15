@@ -165,7 +165,7 @@ public:
 
       if (m_pNode_Root)
       {
-         m_pContainer->Node_Close (m_pNode_Root->ObjectIx ());
+         m_pContainer->Node_Close (OBJECTIX_COMPOSE (m_pNode_Root->Map_Object ()->m_wClass, m_pNode_Root->ObjectIx ()));
          m_pNode_Root = nullptr;
       }
 

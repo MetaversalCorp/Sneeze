@@ -1989,14 +1989,12 @@ static int64_t Dispatch_Network (void* pWasm_Store, wasmtime_caller_t* pCaller, 
 }
 
 // ---------------------------------------------------------------------------
-// VIEWPORT dispatch - the user's camera. Reads return the live eye in the
-// calling fabric's root frame (where that fabric builds its nodes) and the
-// quaternion that turns identity +X onto the look direction. Writes store a
-// pose in that same frame and mark it active. The compositor converts it to
-// world metres and applies it once, on the next frame the root's matrix is
-// known. A write keeps the half it does not replace. A pose already stored
-// (a second write in the same turn) supplies that half; otherwise it comes
-// from the live camera.
+// VIEWPORT dispatch - the user's camera. Reads return the live eye (world
+// metres) and the quaternion that turns identity +X onto the look direction.
+// Writes store an absolute pose and mark it active. The compositor applies
+// that pose once, on the next frame. A write keeps the half it does not
+// replace. A pose already stored (a second write in the same turn) supplies
+// that half; otherwise it comes from the live camera.
 //
 //   POSITION_GET : (u64 twFabricIx, i32 nOutOffset, i32 nOutLen) -> size  3 x f64
 //   POSITION_SET : (u64 twFabricIx, f64 dX, f64 dY, f64 dZ)       -> 0/1
@@ -2011,6 +2009,24 @@ static VIEWPORT* ViewportOf (void* pWasm_Store)
    return (pContainer  &&  pContainer->Context ()) ? pContainer->Context ()->Viewport () : nullptr;
 }
 
+static void Camera_Overlay (VIEWPORT* pViewport, VIEWPORT::CAMERA& Camera)
+{
+   if (!pViewport->Camera_Active (Camera))
+   {
+      double aPosition[3];
+      double aRotation[4];
+
+      pViewport->Camera_Live (aPosition, aRotation);
+      Camera.aPosition[0] = aPosition[0];
+      Camera.aPosition[1] = aPosition[1];
+      Camera.aPosition[2] = aPosition[2];
+      Camera.aRotation[0] = aRotation[0];
+      Camera.aRotation[1] = aRotation[1];
+      Camera.aRotation[2] = aRotation[2];
+      Camera.aRotation[3] = aRotation[3];
+   }
+}
+
 static int64_t Dispatch_Viewport (void* pWasm_Store, wasmtime_caller_t* pCaller, uint16_t wMethod, PAYLOAD payload)
 {
    int64_t    nResult   = 0;
@@ -2019,6 +2035,8 @@ static int64_t Dispatch_Viewport (void* pWasm_Store, wasmtime_caller_t* pCaller,
    if (pViewport)
    {
       uint64_t twFabricIx = payload.U64 ();
+
+      (void) twFabricIx;
 
       switch (wMethod)
       {
@@ -2032,7 +2050,7 @@ static int64_t Dispatch_Viewport (void* pWasm_Store, wasmtime_caller_t* pCaller,
                double aPosition[3];
                double aRotation[4];
 
-               pViewport->Camera_Fabric (twFabricIx, aPosition, aRotation);
+               pViewport->Camera_Live (aPosition, aRotation);
                nResult = WriteWasmBytes (pCaller, nOutOff, nOutLen, aPosition, static_cast<int32_t> (sizeof (aPosition)));
             }
          } break;
@@ -2047,11 +2065,10 @@ static int64_t Dispatch_Viewport (void* pWasm_Store, wasmtime_caller_t* pCaller,
             {
                VIEWPORT::CAMERA Camera;
 
-               pViewport->Camera_Overlay (twFabricIx, Camera);
+               Camera_Overlay (pViewport, Camera);
                Camera.aPosition[0] = dX;
                Camera.aPosition[1] = dY;
                Camera.aPosition[2] = dZ;
-               Camera.twFabricIx   = twFabricIx;
                pViewport->Camera (Camera);
                nResult = 1;
             }
@@ -2067,7 +2084,7 @@ static int64_t Dispatch_Viewport (void* pWasm_Store, wasmtime_caller_t* pCaller,
                double aPosition[3];
                double aRotation[4];
 
-               pViewport->Camera_Fabric (twFabricIx, aPosition, aRotation);
+               pViewport->Camera_Live (aPosition, aRotation);
                nResult = WriteWasmBytes (pCaller, nOutOff, nOutLen, aRotation, static_cast<int32_t> (sizeof (aRotation)));
             }
          } break;
@@ -2083,12 +2100,11 @@ static int64_t Dispatch_Viewport (void* pWasm_Store, wasmtime_caller_t* pCaller,
             {
                VIEWPORT::CAMERA Camera;
 
-               pViewport->Camera_Overlay (twFabricIx, Camera);
+               Camera_Overlay (pViewport, Camera);
                Camera.aRotation[0] = dX;
                Camera.aRotation[1] = dY;
                Camera.aRotation[2] = dZ;
                Camera.aRotation[3] = dW;
-               Camera.twFabricIx   = twFabricIx;
                pViewport->Camera (Camera);
                nResult = 1;
             }

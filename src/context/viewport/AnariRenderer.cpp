@@ -2944,9 +2944,17 @@ namespace
       Sphere_Entry = SCENE_STATE::SPHERE_ENTRY ();
    }
 
+   // A texture's pixels and an authored colour are sRGB-encoded; the shaders
+   // light and blend linear values, as a model's sampler (colorSpace "sRGB")
+   // already receives them.
+   float Srgb_Decode (float fSrgb)
+   {
+      return (fSrgb <= 0.04045f) ? fSrgb / 12.92f : std::pow ((fSrgb + 0.055f) / 1.055f, 2.4f);
+   }
+
    // A textured sphere is the shared unit UV sphere carrying the texture as
-   // vertex colours, placed by its own instance. An untextured sphere is an
-   // ANARI "sphere" geometry on a direct world surface.
+   // vertex colours (decoded to linear), placed by its own instance. An
+   // untextured sphere is an ANARI "sphere" geometry on a direct world surface.
    void SphereEntry_Create (ANARIDevice pDevice, SCENE_STATE& S, SCENE_STATE::SPHERE_ENTRY& Sphere_Entry, const SPHERE_DATA& Sphere_Data, const UV_SPHERE& UnitSphere, std::unordered_map<const uint8_t*, std::vector<float>>& mapColorCache)
    {
       Sphere_Entry.bEmissive = Sphere_Data.bEmissive;
@@ -2962,13 +2970,13 @@ namespace
          auto itColor = mapColorCache.find (Sphere_Data.pbTexturePixels);
          if (itColor == mapColorCache.end ())
          {
-            // An emissive body renders "unlit" (full brightness, no shading), so it
-            // needs no boost -- its texture shows at native brightness. A lit body
-            // is "matte" (shaded), left at 1.0 and brightened by the scene lights.
-            // (The old 8x boost fought the dim ambient under the matte-star path;
-            // under unlit it would just blow the star out to a flat white blob and
-            // wash away the surface texture.)
-            float fBrightness = 1.0f;
+            // An emissive body renders "unlit" (full brightness, no shading), so its
+            // texture shows as authored. A lit body is "matte" (shaded) and is
+            // brightened by the scene lights.
+            float afDecode[256];
+            for (int n = 0; n < 256; n++)
+               afDecode[n] = Srgb_Decode (static_cast<float> (n) / 255.0f);
+
             std::vector<float> aColor;
             aColor.reserve (nVertexCount * 4);
             for (uint64_t i = 0; i < nVertexCount; i++)
@@ -2982,9 +2990,9 @@ namespace
                if (nPixelY < 0) nPixelY = 0;
                if (nPixelY >= Sphere_Data.dimTexture.nH) nPixelY = Sphere_Data.dimTexture.nH - 1;
                int nOffset = (nPixelY * Sphere_Data.dimTexture.nW + nPixelX) * 4;
-               aColor.push_back (static_cast<float> (Sphere_Data.pbTexturePixels[nOffset])     / 255.0f * fBrightness);
-               aColor.push_back (static_cast<float> (Sphere_Data.pbTexturePixels[nOffset + 1]) / 255.0f * fBrightness);
-               aColor.push_back (static_cast<float> (Sphere_Data.pbTexturePixels[nOffset + 2]) / 255.0f * fBrightness);
+               aColor.push_back (afDecode[Sphere_Data.pbTexturePixels[nOffset]]);
+               aColor.push_back (afDecode[Sphere_Data.pbTexturePixels[nOffset + 1]]);
+               aColor.push_back (afDecode[Sphere_Data.pbTexturePixels[nOffset + 2]]);
                aColor.push_back (static_cast<float> (Sphere_Data.pbTexturePixels[nOffset + 3]) / 255.0f);
             }
             itColor = mapColorCache.emplace (Sphere_Data.pbTexturePixels, std::move (aColor)).first;
@@ -3051,7 +3059,7 @@ namespace
          // shows its colour at full brightness with no shading -- exactly a
          // self-luminous star -- and is the same shader the textured star uses.
          Sphere_Entry.pMaterial = anariNewMaterial (pDevice, Sphere_Data.bEmissive ? "unlit" : "matte");
-         float afColor[3] = { Sphere_Data.rgbColor.fR, Sphere_Data.rgbColor.fG, Sphere_Data.rgbColor.fB };
+         float afColor[3] = { Srgb_Decode (Sphere_Data.rgbColor.fR), Srgb_Decode (Sphere_Data.rgbColor.fG), Srgb_Decode (Sphere_Data.rgbColor.fB) };
          anariSetParameter (pDevice, Sphere_Entry.pMaterial, "color", ANARI_FLOAT32_VEC3, afColor);
          anariCommitParameters (pDevice, Sphere_Entry.pMaterial);
 

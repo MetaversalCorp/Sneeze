@@ -200,8 +200,7 @@ public:
       {
          m_bPending_Close = true;
 
-         if (m_pListener)
-            Detach ();
+         Detach ();
 
          m_pListener = nullptr;
 
@@ -427,6 +426,13 @@ std::string                                         SNEEZE::FILE::Filename      
 std::string                                         SNEEZE::FILE::Pathname          (const std::string& sExt) const { return m_pImpl->Pathname (sExt); }
 
 IFILE*                                              SNEEZE::FILE::Listener          () const { return m_pImpl->m_pListener; }
+
+void SNEEZE::FILE::Listener (IFILE* pListener)
+{
+   std::lock_guard<std::recursive_mutex> guard (m_pImpl->m_mxFile);
+
+   m_pImpl->m_pListener = pListener;
+}
 
 const std::string&                                  SNEEZE::FILE::OpenHash          () const { return m_pImpl->m_sOpenHash; }
 bool                                                SNEEZE::FILE::CacheEnabled      () const { return m_pImpl->m_bCacheEnabled; }

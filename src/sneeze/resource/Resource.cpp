@@ -89,7 +89,7 @@ static int Scene_Index (const std::string& sUrl)
 // been read. With no pExternal, such a glTF builds nothing and reports what it
 // needs in paNeed; the caller reads those files and builds again.
 
-static RESOURCE* Build_Gltf (SNEEZE::ENGINE* pEngine, const uint8_t* pData, size_t nLen, const DMATRIX44& mPlacement, const std::string& sUrl, const DEP::GLTF_EXTERNAL_MAP* pExternal, std::vector<DEP::GLTF_EXTERNAL>* paNeed)
+static RESOURCE* Build_Gltf (SNEEZE::ENGINE* pEngine, const uint8_t* pData, size_t nLen, const DMATRIX44& mPlacement, const std::string& sUrl, bool bLit, const DEP::GLTF_EXTERNAL_MAP* pExternal, std::vector<DEP::GLTF_EXTERNAL>* paNeed)
 {
    RESOURCE*   pResource = nullptr;
    std::string sError;
@@ -112,12 +112,11 @@ static RESOURCE* Build_Gltf (SNEEZE::ENGINE* pEngine, const uint8_t* pData, size
    {
       if (pData != nullptr  &&  nLen > 0  &&  DEP::GLTF::Load (pData, nLen, model, sError, pExternal, nScene))
       {
-         UrlResolve::PARTS Parts = UrlResolve::Parse (sUrl);
-         std::string       sLit;
-
-         // Before the render build, so an unlit source is not given the
-         // unlit UV flip and is then shaded by the lit material.
-         if (Parts.bQuery  &&  UrlResolve::Query_Find (Parts.sQuery, "sneeze_lit", sLit)  &&  sLit == "sneeze_lit=1")
+         // 3D Tiles content is lit by the scene's lights even when its
+         // materials say unlit (photogrammetry bakes its daylight in). Before
+         // the render build, so an unlit source is not given the unlit UV
+         // flip and is then shaded by the lit material.
+         if (bLit)
          {
             for (auto& Material : model.aMaterial)
                Material.bUnlit = false;
@@ -134,6 +133,9 @@ static RESOURCE* Build_Gltf (SNEEZE::ENGINE* pEngine, const uint8_t* pData, size
 
          if (Gltf_Render_Model_Build (std::move (model), mPlacement, *pModel, pExternal))
          {
+            if (bLit)
+               Gltf_Tile_Normals (*pModel);
+
             uint32_t nVertex = 0;
 
             for (const MESH_DATA& mesh : pModel->aMesh)
@@ -634,8 +636,7 @@ public:
       if (bOpen)
       {
          // The callback may run, on a fetch agent, before File_Open returns.
-         // sneeze_lit is a fabric flag, not part of the provider's URL.
-         SNEEZE::FILE* pFile = pLoad->m_pCache->File_Open (UrlResolve::Drop_Param (pLoad->m_sUrl, "sneeze_lit"), pLoad);
+         SNEEZE::FILE* pFile = pLoad->m_pCache->File_Open (pLoad->m_sUrl, pLoad);
 
          {
             std::lock_guard<std::mutex> lock (m_mx);
@@ -1242,7 +1243,7 @@ private:
          DMATRIX44      mPlacement;
 
          if (Tileset_B3dm (aData.data (), aData.size (), pGlb, nGlb, mPlacement)  &&  pGlb != nullptr  &&  nGlb > 0)
-            pResource = Build_Gltf (m_pEngine, pGlb, nGlb, mPlacement, sUrl, nullptr, nullptr);
+            pResource = Build_Gltf (m_pEngine, pGlb, nGlb, mPlacement, sUrl, eRead == kRESOURCE_READ_TILE, nullptr, nullptr);
          else
             m_pEngine->Log (IENGINE::kLOGLEVEL_Error, "TILESET", "b3dm payload is truncated (" + std::to_string (aData.size ()) + " bytes) " + sUrl);
       }
@@ -1287,7 +1288,7 @@ private:
          delete pTileset;
 
          if (eParse == kTILESET_PARSE_NOT)
-            pResource = Build_Gltf (m_pEngine, aData.data (), aData.size (), DMATRIX44::Identity (), sUrl, pExternal, paNeed);
+            pResource = Build_Gltf (m_pEngine, aData.data (), aData.size (), DMATRIX44::Identity (), sUrl, eRead == kRESOURCE_READ_TILE, pExternal, paNeed);
          else if (eParse == kTILESET_PARSE_ERROR)
             m_pEngine->Log (IENGINE::kLOGLEVEL_Error, "TILESET", "tileset parse failed (" + std::to_string (aData.size ()) + " bytes): " + sError + " " + sUrl);
       }
@@ -1312,7 +1313,7 @@ private:
          else if (eGlb == kTILESET_PARSE_ERROR)
             m_pEngine->Log (IENGINE::kLOGLEVEL_Error, "TILESET", "tileset parse failed (" + std::to_string (aData.size ()) + " bytes): " + sError + " " + sUrl);
          else
-            pResource = Build_Gltf (m_pEngine, aData.data (), aData.size (), DMATRIX44::Identity (), sUrl, pExternal, paNeed);
+            pResource = Build_Gltf (m_pEngine, aData.data (), aData.size (), DMATRIX44::Identity (), sUrl, eRead == kRESOURCE_READ_TILE, pExternal, paNeed);
 
          delete pTileset;
       }

@@ -45,11 +45,13 @@ namespace SNEEZE
 
    // How a file is read: by its content (a 3D Tiles tileset JSON becomes a
    // tileset, a glTF/GLB or the GLB inside a b3dm becomes a model, anything
-   // else a texture), as a VRMA animation, or as bytes (a file another
-   // resource names, such as a glTF's .bin or image).
+   // else a texture), as 3D Tiles content (the same, but every glTF material
+   // is lit), as a VRMA animation, or as bytes (a file another resource
+   // names, such as a glTF's .bin or image).
    enum eRESOURCE_READ
    {
       kRESOURCE_READ_CONTENT,
+      kRESOURCE_READ_TILE,
       kRESOURCE_READ_ANIMATION,
       kRESOURCE_READ_BYTES,
    };

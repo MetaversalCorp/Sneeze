@@ -291,6 +291,13 @@ namespace SNEEZE
    // read during the call only.
    bool Gltf_Render_Model_Build (DEP::GLTF_MODEL model, const ECLIPS3::DMATRIX44& matPlacement, GLTF_RENDER_MODEL& out, const DEP::GLTF_EXTERNAL_MAP* pExternal = nullptr);
 
+   // A lit 3D Tiles mesh sits on a body: its authored or flat triangle normals
+   // facet the ground and turn skirt triangles into dark wedges. When the
+   // placed centre is more than 100 km from the origin, every triangle vertex
+   // normal becomes the direction from the origin through that vertex, in the
+   // draw's own space, so the light agrees across triangles, skirts and tile edges.
+   void Gltf_Tile_Normals (GLTF_RENDER_MODEL& Model);
+
    // Samples clip nClip at time dTime (seconds, not wrapped here), reapplies
    // VRMC_node_constraint, and writes one packed palette per skin into aPalette.
    // Rigid draws also write posed worlds into pMeshWorld (one FMATRIX44 per aMesh

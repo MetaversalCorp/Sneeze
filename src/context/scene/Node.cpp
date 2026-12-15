@@ -163,8 +163,15 @@ public:
 
    ~Impl ()
    {
+      // A child the container cannot close is dropped from the list, or this
+      // loop would never end.
       while (!m_apNode.empty ())
-         m_pFabric->Container ()->Node_Close (m_apNode.back ()->ObjectIx ());
+      {
+         NODE* pChild = m_apNode.back ();
+
+         if (!m_pFabric->Container ()->Node_Close (OBJECTIX_COMPOSE (pChild->Map_Object ()->m_wClass, pChild->ObjectIx ())))
+            m_apNode.pop_back ();
+      }
 
       if (m_pFabric_Attachment)
       {
@@ -485,8 +492,6 @@ public:
    SEQLOCK                             m_Seqlock;
 
    bool                                m_bPrivate;
-   bool                                m_bWorld = false;
-   ECLIPS3::DMATRIX44                  m_mWorld = {};
 
    std::vector<NODE*>                  m_apNode;
    mutable std::mutex                  m_mutex_pNode;
@@ -650,22 +655,6 @@ const std::string& NODE::Resource_Url () const                                  
 bool               NODE::Model_Bind   (const RESOURCE* pModel, const RESOURCE* pRetarget) { return m_pImpl->Model_Bind (pModel, pRetarget); }
 const RESOURCE*    NODE::Model_Own    () const                                          { return m_pImpl->Model_Own (); }
 void               NODE::Model_Own    (GLTF_RENDER_MODEL* pModel)                       {        m_pImpl->Model_Own (pModel); }
-
-void NODE::World (const ECLIPS3::DMATRIX44& mWorld)
-{
-   m_pImpl->m_mWorld = mWorld;
-   m_pImpl->m_bWorld = true;
-}
-
-const DMATRIX44* NODE::World () const
-{
-   const DMATRIX44* pResult = nullptr;
-
-   if (m_pImpl->m_bWorld)
-      pResult = &m_pImpl->m_mWorld;
-
-   return pResult;
-}
 
 const std::string& NODE::Resource_Supplementary (const std::string& sKey) const
 {

@@ -2041,6 +2041,77 @@ namespace
    }
 }
 
+void SNEEZE::Gltf_Tile_Normals (GLTF_RENDER_MODEL& Model)
+{
+   const double dCenter = std::sqrt (Model.dp3Center.dX * Model.dp3Center.dX + Model.dp3Center.dY * Model.dp3Center.dY + Model.dp3Center.dZ * Model.dp3Center.dZ);
+
+   if (dCenter > 1.0e5)
+   {
+      std::vector<float*> aDone;
+
+      for (MESH_DATA& mesh : Model.aMesh)
+      {
+         bool bSeen = mesh.eTopology != DEP::GLTF_PRIMITIVE::kTRIANGLES  ||  mesh.pfPosition == nullptr  ||  mesh.pfNormal == nullptr  ||  mesh.uCount_Vertex < 3;
+
+         if (!bSeen)
+         {
+            for (float* pSeen : aDone)
+            {
+               if (pSeen == mesh.pfNormal)
+                  bSeen = true;
+            }
+         }
+
+         if (!bSeen)
+         {
+            float*       pNormal = const_cast<float*> (mesh.pfNormal);
+            const float* pM      = mesh.mWorld.afElement;
+
+            aDone.push_back (pNormal);
+
+            for (uint32_t nV = 0; nV < mesh.uCount_Vertex; nV++)
+            {
+               const float* pP   = mesh.pfPosition + static_cast<size_t> (nV) * 3;
+               const double dX   = pM[0] * pP[0] + pM[4] * pP[1] + pM[8]  * pP[2] + pM[12];
+               const double dY   = pM[1] * pP[0] + pM[5] * pP[1] + pM[9]  * pP[2] + pM[13];
+               const double dZ   = pM[2] * pP[0] + pM[6] * pP[1] + pM[10] * pP[2] + pM[14];
+               const double dLen = std::sqrt (dX * dX + dY * dY + dZ * dZ);
+               double       dNx  = 0.0;
+               double       dNy  = 0.0;
+               double       dNz  = 1.0;
+               double       dLx;
+               double       dLy;
+               double       dLz;
+               double       dN;
+
+               if (dLen > 0.0)
+               {
+                  dNx = dX / dLen;
+                  dNy = dY / dLen;
+                  dNz = dZ / dLen;
+               }
+
+               dLx = pM[0] * dNx + pM[1] * dNy + pM[2]  * dNz;
+               dLy = pM[4] * dNx + pM[5] * dNy + pM[6]  * dNz;
+               dLz = pM[8] * dNx + pM[9] * dNy + pM[10] * dNz;
+               dN  = std::sqrt (dLx * dLx + dLy * dLy + dLz * dLz);
+
+               if (dN > 0.0)
+               {
+                  dLx /= dN;
+                  dLy /= dN;
+                  dLz /= dN;
+               }
+
+               pNormal[static_cast<size_t> (nV) * 3 + 0] = static_cast<float> (dLx);
+               pNormal[static_cast<size_t> (nV) * 3 + 1] = static_cast<float> (dLy);
+               pNormal[static_cast<size_t> (nV) * 3 + 2] = static_cast<float> (dLz);
+            }
+         }
+      }
+   }
+}
+
 bool SNEEZE::Gltf_Render_Model_Build (DEP::GLTF_MODEL model, const DMATRIX44& matPlacement, GLTF_RENDER_MODEL& out, const DEP::GLTF_EXTERNAL_MAP* pExternal)
 {
    out = GLTF_RENDER_MODEL ();
