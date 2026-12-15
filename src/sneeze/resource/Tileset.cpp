@@ -334,12 +334,30 @@ namespace
       double                                                       adFromBody[3];  // from the centre to the eye
       double                                                       dFromBody;      // its length
       double                                                       dOccluder;      // radius of a sphere wholly inside the body, or 0 when the test is off
+      double                                                       dAltitude;      // height above the body surface, or < 0 when unknown
+      double                                                       dSseMax;        // TILESET_SSE_MAX: refine while the screen-space error exceeds it
       FN_TILESET_CONTENT                                           fnContent;
       FN_TILESET_HELD                                              fnHeld;
       void*                                                        pUser;
       std::vector<TILESET_DRAW>*                                   paDraw;
       std::unordered_map<const TILESET*, std::vector<int8_t>>      mapHeld;    // Tree_Held per tile this frame: -1 unknown, 0, 1
    };
+
+   // Screen-space distance. The gap to the volume is 0 once the eye is inside
+   // it, which would refine to the leaves from any height. Above a body the
+   // altitude is used when it is greater, so the coarser tile stays until the
+   // eye is nearer the ground. At the ground the altitude is 0.
+   static double Sse_Distance (double dGap, double dAltitude)
+   {
+      double dDist = dGap;
+
+      if (dAltitude >= 0.0  &&  dAltitude > dDist)
+         dDist = dAltitude;
+      if (dDist < 1.0e-7)
+         dDist = 1.0e-7;
+
+      return dDist;
+   }
 
    static bool Visit (SELECT& Sel, const TILESET& Tileset, int nTile, const DMATRIX44& mParent, int nDepth);
 
@@ -505,7 +523,7 @@ namespace
       bool        bResult = true;
       const TILE& Tile    = Tileset.aTile[static_cast<size_t> (nTile)];
       bool        bFine   = false;
-      double      dCut    = TILESET_SSE_MAX;
+      double      dCut    = Sel.dSseMax;
       bool        bRefine;
 
       for (int nChild : Tile.aChild)
@@ -515,7 +533,7 @@ namespace
       }
 
       if (bFine)
-         dCut = TILESET_SSE_MAX * TILESET_SSE_HYSTERESIS;
+         dCut = Sel.dSseMax * TILESET_SSE_HYSTERESIS;
 
       // A tile that has nothing of its own still steps into its children,
       // otherwise an empty root would hide every GLB under it.
@@ -574,23 +592,10 @@ namespace
       {
          bResult = Draw (Sel, Tileset, nTile, mLocal, dDist, Sel.paDraw->size (), nDepth);
 
-         // The coarser model is let go while the finer one is drawn. Keep
-         // drawing the finer one until the coarser one is back, instead of
-         // a blank frame while it reloads.
-         if (!bResult  &&  bFine)
-         {
-            bool bChildren = true;
-
-            Sel.paDraw->erase (Sel.paDraw->begin () + static_cast<std::ptrdiff_t> (nMark), Sel.paDraw->end ());
-
-            for (int nChild : Tile.aChild)
-            {
-               if (!Visit (Sel, Tileset, nChild, mLocal, nDepth + 1))
-                  bChildren = false;
-            }
-
-            bResult = bChildren;
-         }
+         // The fine children are not drawn while this tile is the selection,
+         // even when its content has not arrived yet. Keeping them up until
+         // the coarser model reloaded left the street-level set on screen
+         // for the whole trip back out.
       }
 
       return bResult;
@@ -625,7 +630,7 @@ namespace
          if (!Tileset.bError_Metres)
             dError *= Mat4_MaxScale (mVolume);
          if (dError > 0.0  &&  Sel.adEye != nullptr)
-            dSse = dError * Sel.dPixelPerRad / std::max (dDist, 1.0e-7);
+            dSse = dError * Sel.dPixelPerRad / Sse_Distance (dDist, Sel.dAltitude);
 
          if (!Past_Horizon (Sel, adCenter, dRadius))
          {
@@ -1254,7 +1259,7 @@ eTILESET_PARSE SNEEZE::Tileset_Load (const uint8_t* pData, size_t nLen, const st
    return eResult;
 }
 
-void SNEEZE::Tileset_Select (const TILESET& Tileset, const DMATRIX44& mNode, const double adEye[3], double dPixelPerRad, double dOccluder, const TILESET_FRUSTUM* pFrustum, FN_TILESET_CONTENT fnContent, FN_TILESET_HELD fnHeld, void* pUser, std::vector<TILESET_DRAW>& aDraw, double* pdReach)
+void SNEEZE::Tileset_Select (const TILESET& Tileset, const DMATRIX44& mNode, const double adEye[3], double dPixelPerRad, double dOccluder, double dAltitude, const TILESET_FRUSTUM* pFrustum, FN_TILESET_CONTENT fnContent, FN_TILESET_HELD fnHeld, void* pUser, std::vector<TILESET_DRAW>& aDraw, double* pdReach)
 {
    if (pdReach)
       *pdReach = 0.0;
@@ -1272,43 +1277,49 @@ void SNEEZE::Tileset_Select (const TILESET& Tileset, const DMATRIX44& mNode, con
       if (pdReach)
          *pdReach = std::sqrt (adCenter[0] * adCenter[0] + adCenter[1] * adCenter[1] + adCenter[2] * adCenter[2]) + dRadius;
 
+      Sel.adEye        = adEye;
+      Sel.dPixelPerRad = dPixelPerRad;
+      Sel.pmNode       = &mNode;
+      Sel.pFrustum     = pFrustum;
+      Sel.adBody[0]    = mNode.adElement[12];
+      Sel.adBody[1]    = mNode.adElement[13];
+      Sel.adBody[2]    = mNode.adElement[14];
+      Sel.dFromBody    = 0.0;
+      Sel.dOccluder    = 0.0;
+      Sel.dAltitude    = dAltitude;
+      Sel.dSseMax      = TILESET_SSE_MAX;
+      Sel.fnContent    = nullptr;
+      Sel.fnHeld       = fnHeld;
+      Sel.pUser        = pUser;
+      if (adEye != nullptr)
+      {
+         Sel.adFromBody[0] = adEye[0] - Sel.adBody[0];
+         Sel.adFromBody[1] = adEye[1] - Sel.adBody[1];
+         Sel.adFromBody[2] = adEye[2] - Sel.adBody[2];
+         Sel.dFromBody = std::sqrt (Sel.adFromBody[0] * Sel.adFromBody[0] + Sel.adFromBody[1] * Sel.adFromBody[1] + Sel.adFromBody[2] * Sel.adFromBody[2]);
+
+         double dOffset = std::sqrt ((adCenter[0] - Sel.adBody[0]) * (adCenter[0] - Sel.adBody[0]) + (adCenter[1] - Sel.adBody[1]) * (adCenter[1] - Sel.adBody[1]) + (adCenter[2] - Sel.adBody[2]) * (adCenter[2] - Sel.adBody[2]));
+
+         // Only a tileset whose root wraps the body is culled against its
+         // horizon. With no occluder (the caller knows no body), or with the
+         // eye inside it, there is no horizon either.
+         if (dOccluder > 0.0  &&  dRadius >= 0.9 * dOccluder  &&  dOffset <= 0.1 * dOccluder  &&  Sel.dFromBody > dOccluder)
+            Sel.dOccluder = dOccluder;
+      }
+
       // A 2.0 tileset error is the decision to consider the tree at all.
       bool bHide = false;
 
       if (Tileset.bError_Metres  &&  Tileset.dGeometricError >= 0.0  &&  adEye != nullptr)
       {
          const double dDist = std::max (0.0, Vec_Distance (adEye, adCenter) - dRadius);
-         const double dSse  = Tileset.dGeometricError * dPixelPerRad / std::max (dDist, 1.0e-7);
+         const double dSse  = Tileset.dGeometricError * dPixelPerRad / Sse_Distance (dDist, dAltitude);
 
-         bHide = dSse <= TILESET_SSE_MAX;
+         bHide = dSse <= Sel.dSseMax;
       }
 
       if (!bHide)
       {
-         Sel.adEye        = adEye;
-         Sel.dPixelPerRad = dPixelPerRad;
-         Sel.pmNode       = &mNode;
-         Sel.pFrustum     = pFrustum;
-         Sel.adBody[0]    = mNode.adElement[12];
-         Sel.adBody[1]    = mNode.adElement[13];
-         Sel.adBody[2]    = mNode.adElement[14];
-         Sel.dFromBody    = 0.0;
-         Sel.dOccluder    = 0.0;
-         if (adEye != nullptr)
-         {
-            Sel.adFromBody[0] = adEye[0] - Sel.adBody[0];
-            Sel.adFromBody[1] = adEye[1] - Sel.adBody[1];
-            Sel.adFromBody[2] = adEye[2] - Sel.adBody[2];
-            Sel.dFromBody = std::sqrt (Sel.adFromBody[0] * Sel.adFromBody[0] + Sel.adFromBody[1] * Sel.adFromBody[1] + Sel.adFromBody[2] * Sel.adFromBody[2]);
-
-            double dOffset = std::sqrt ((adCenter[0] - Sel.adBody[0]) * (adCenter[0] - Sel.adBody[0]) + (adCenter[1] - Sel.adBody[1]) * (adCenter[1] - Sel.adBody[1]) + (adCenter[2] - Sel.adBody[2]) * (adCenter[2] - Sel.adBody[2]));
-
-            // Only a tileset whose root wraps the body is culled against its
-            // horizon. With no occluder (the caller knows no body), or with the
-            // eye inside it, there is no horizon either.
-            if (dOccluder > 0.0  &&  dRadius >= 0.9 * dOccluder  &&  dOffset <= 0.1 * dOccluder  &&  Sel.dFromBody > dOccluder)
-               Sel.dOccluder = dOccluder;
-         }
          Sel.fnContent    = fnContent;
          Sel.fnHeld       = fnHeld;
          Sel.pUser        = pUser;

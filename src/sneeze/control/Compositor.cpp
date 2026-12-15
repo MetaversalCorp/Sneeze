@@ -1270,16 +1270,12 @@ static bool Celestial_IsBody (int nType)
       ||  nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_TRANSPORT;
 }
 
-// A sphere about the body's centre that lies wholly inside its ground, in
-// metres: the smallest semi-axis of the body's surface bound (the body's own
-// bound when it has no surface child), less TILESET_OCCLUDER_MARGIN. A body
-// is found by walking up from pNode, across the attachment point of a fabric
-// that hangs from another. 0 when pNode sits on no body, which turns the
-// horizon test of a tileset off.
-static double Body_Occluder (NODE* pNode)
+// The star, planet, moon, debris, satellite or transport pNode sits on, walking
+// up through parents and across an attached fabric's attachment point. Null
+// when there is no such body.
+static NODE* Body_Find (NODE* pNode)
 {
-   double dOccluder = 0.0;
-   NODE*  pBody     = pNode;
+   NODE* pBody = pNode;
 
    while (pBody  &&  !Celestial_IsBody (Node_CelestialType (pBody)))
    {
@@ -1291,6 +1287,18 @@ static double Body_Occluder (NODE* pNode)
 
       pBody = pUp;
    }
+
+   return pBody;
+}
+
+// A sphere about the body's centre that lies wholly inside its ground, in
+// metres: the smallest semi-axis of the body's surface bound (the body's own
+// bound when it has no surface child), less TILESET_OCCLUDER_MARGIN. 0 when
+// pNode sits on no body, which turns the horizon test of a tileset off.
+static double Body_Occluder (NODE* pNode)
+{
+   double dOccluder = 0.0;
+   NODE*  pBody     = Body_Find (pNode);
 
    RMAP::MAP::MAP_OBJECT* pBodyObj = pBody ? pBody->Map_Object () : nullptr;
 
@@ -2576,7 +2584,7 @@ static void Session_Recover (VIEWPORT::COMPOSITOR_STATE& rState, RESOURCE_MANAGE
 // distance selects. Each content URL is its own hold, asked again every frame
 // it is still wanted. New loads start nearest first, while fewer than
 // TILESET_LOAD_MAX of this node's are loading.
-static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset, VIEWPORT::COMPOSITOR_STATE& rState, RESOURCE_MANAGER* pResource_Manager, const DPOINT3& dp3Eye, double dPixelPerRad, const TILESET_FRUSTUM* pFrustum, std::vector<MESH_BUILD>& aMesh, double& dMaxReach)
+static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset, VIEWPORT::COMPOSITOR_STATE& rState, RESOURCE_MANAGER* pResource_Manager, const DPOINT3& dp3Eye, double dPixelPerRad, double dAltitude, const TILESET_FRUSTUM* pFrustum, std::vector<MESH_BUILD>& aMesh, double& dMaxReach)
 {
    NODE*          pNode      = Model_Build.pNode;
    FABRIC*        pFabric    = pNode->Fabric ();
@@ -2594,7 +2602,7 @@ static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset
    Query.pmapHold = &mapHold;
    Query.tpNow    = std::chrono::steady_clock::now ();
 
-   Tileset_Select (Tileset, Model_Build.mWorld, adEye, dPixelPerRad, Body_Occluder (pNode), pFrustum, Tile_Content, Tile_Held, &Query, aDraw, &dReach);
+   Tileset_Select (Tileset, Model_Build.mWorld, adEye, dPixelPerRad, Body_Occluder (pNode), dAltitude, pFrustum, Tile_Content, Tile_Held, &Query, aDraw, &dReach);
    if (dReach > dMaxReach)
       dMaxReach = dReach;
 
@@ -2841,7 +2849,7 @@ static void External_Emit (NODE* pNode, const GLTF_RENDER_MODEL* pModel, const D
 // resource from the resource manager once that has been built as a model,
 // with any VRMA animation retargeted onto it. A node too small to draw is not
 // asked for; its holds are released at the end of the frame.
-static void Model_Emit (const MODEL_BUILD& Model_Build, VIEWPORT::COMPOSITOR_STATE& rState, RESOURCE_MANAGER* pResource_Manager, VIEWPORT* pViewport, const DPOINT3& dp3Eye, double dPixelPerRad, const TILESET_FRUSTUM* pFrustum, bool bPoseReady, std::vector<MESH_BUILD>& aMesh, double& dMaxReach)
+static void Model_Emit (const MODEL_BUILD& Model_Build, VIEWPORT::COMPOSITOR_STATE& rState, RESOURCE_MANAGER* pResource_Manager, VIEWPORT* pViewport, const DPOINT3& dp3Eye, double dPixelPerRad, double dAltitude, const TILESET_FRUSTUM* pFrustum, bool bPoseReady, std::vector<MESH_BUILD>& aMesh, double& dMaxReach)
 {
    NODE*           pNode     = Model_Build.pNode;
    const RESOURCE* pResource = pNode->Model_Own ();
@@ -2856,7 +2864,7 @@ static void Model_Emit (const MODEL_BUILD& Model_Build, VIEWPORT::COMPOSITOR_STA
    }
 
    if (pResource  &&  pResource->eKind == kRESOURCE_KIND_TILESET  &&  pResource->pTileset != nullptr)
-      Tileset_Emit (Model_Build, *pResource->pTileset, rState, pResource_Manager, dp3Eye, dPixelPerRad, pFrustum, aMesh, dMaxReach);
+      Tileset_Emit (Model_Build, *pResource->pTileset, rState, pResource_Manager, dp3Eye, dPixelPerRad, dAltitude, pFrustum, aMesh, dMaxReach);
    else if (pResource  &&  pResource->eKind == kRESOURCE_KIND_MODEL)
    {
       const RESOURCE*    pRetarget = nullptr;
@@ -4231,6 +4239,9 @@ static void Labels_Build (const std::vector<LABEL_BUILD>& aLabel_Build, const st
             Label_Cache.aPixel_Fade.resize (Label_Cache.aPixel.size ());
             for (size_t i = 0; i < Label_Cache.aPixel.size (); i += 4)
             {
+               // Straight alpha. Halogen's unlit blend multiplies colour by
+               // alpha after the sRGB conversion. Doing it here, before that
+               // conversion, darkens the edges.
                Label_Cache.aPixel_Fade[i + 0] = static_cast<uint8_t> (nGrey);
                Label_Cache.aPixel_Fade[i + 1] = static_cast<uint8_t> (nGrey);
                Label_Cache.aPixel_Fade[i + 2] = static_cast<uint8_t> (nGrey);
@@ -4336,6 +4347,61 @@ static double Ellipsoid_Radius (double dX, double dY, double dZ, const double ad
    }
 
    return dResult;
+}
+
+// Height of the eye above the surface ellipsoid of the body pNode sits on.
+// The surface child's bound is the ground; a body with no surface child uses
+// its own. 0 on or under that ellipsoid, -1 when the body was not walked this
+// frame. Tile selection floors its screen-space distance with this, so a tile
+// the eye is inside does not refine to its leaves while the eye is still high,
+// and does once the eye is on the ground.
+static double Tile_Altitude (NODE* pNode, const std::vector<FRAME_BUILD>& aFrameBuild, const DPOINT3& dp3Eye)
+{
+   double             dAltitude  = -1.0;
+   NODE*              pBody      = Body_Find (pNode);
+   const FRAME_BUILD* pBodyFrame = pBody ? Frame_Find (aFrameBuild, Node_Key (pBody, 0)) : nullptr;
+
+   if (pBodyFrame)
+   {
+      double           adBound[3] = { pBodyFrame->ad3Bound[0], pBodyFrame->ad3Bound[1], pBodyFrame->ad3Bound[2] };
+      const DMATRIX44* pOrient    = &pBodyFrame->mWorld;
+      DPOINT3          dp3Body    = { pBodyFrame->mWorld.adElement[12], pBodyFrame->mWorld.adElement[13], pBodyFrame->mWorld.adElement[14] };
+
+      for (int nChild = 0; nChild < pBody->Node_Count (); ++nChild)
+      {
+         NODE*                  pChild    = pBody->Child (nChild);
+         RMAP::MAP::MAP_OBJECT* pChildObj = pChild ? pChild->Map_Object () : nullptr;
+
+         if (pChildObj  &&  pChildObj->m_wClass == RMAP::MAP::MAP_OBJECT_CLASS_CELESTIAL)
+         {
+            RMAP::MAP::MAP_OBJECT_POD PodChild;
+
+            pChildObj->GetPOD (PodChild);
+            if (PodChild.Type.bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_SURFACE)
+            {
+               const FRAME_BUILD* pSurface = Frame_Find (aFrameBuild, Node_Key (pChild, 0));
+
+               adBound[0] = PodChild.Bound.d3Max[0];
+               adBound[1] = PodChild.Bound.d3Max[1];
+               adBound[2] = PodChild.Bound.d3Max[2];
+               if (pSurface)
+                  pOrient = &pSurface->mWorld;
+               break;
+            }
+         }
+      }
+
+      double adSemi[3];
+      double adOrient[9];
+      double dEllip;
+
+      Surface_Ellipsoid (adBound, pOrient, adSemi, adOrient);
+      dEllip = Ellipsoid_Radius (dp3Eye.dX - dp3Body.dX, dp3Eye.dY - dp3Body.dY, dp3Eye.dZ - dp3Body.dZ, adSemi, adOrient);
+      if (dEllip > 0.0)
+         dAltitude = std::max (0.0, dp3Body.Distance (dp3Eye) - dEllip);
+   }
+
+   return dAltitude;
 }
 
 // The eye's height above the nearest surface of any star, planet or moon this
@@ -4744,7 +4810,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
 
       // Models draw before the reach is taken, since they extend it.
       for (const MODEL_BUILD& Model_Build : aModelBuild)
-         Model_Emit (Model_Build, rState, pResource_Manager, pViewport, dp3Eye, dPixelPerRad, &Frustum, bPoseReady, aMeshBuild, dMaxReach);
+         Model_Emit (Model_Build, rState, pResource_Manager, pViewport, dp3Eye, dPixelPerRad, Tile_Altitude (Model_Build.pNode, aFrameBuild, dp3Eye), &Frustum, bPoseReady, aMeshBuild, dMaxReach);
 
       // Collapse/Expand drain after EndFrame. Collapsed meshes are omitted from
       // this frame's submit list so incremental ANARI sync releases their

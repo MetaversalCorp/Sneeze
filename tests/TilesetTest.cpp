@@ -129,14 +129,14 @@ static bool Has_Text (const std::vector<std::string>& aText, const std::string& 
    return bHas;
 }
 
-static void Select (const SNEEZE::TILESET& Tileset, const double adEye[3], READY& Ready, std::vector<SNEEZE::TILESET_DRAW>& aDraw, double dOccluder = 0.0)
+static void Select (const SNEEZE::TILESET& Tileset, const double adEye[3], READY& Ready, std::vector<SNEEZE::TILESET_DRAW>& aDraw, double dOccluder = 0.0, double dAltitude = -1.0)
 {
    DMATRIX44 mNode = Ident ();
 
    aDraw.clear ();
    Ready.aAsked.clear ();
    Ready.aPriority.clear ();
-   SNEEZE::Tileset_Select (Tileset, mNode, adEye, TILESET_SSE_MAX, dOccluder, Ready.pFrustum, Query_Ready, Query_Held, &Ready, aDraw, nullptr);
+   SNEEZE::Tileset_Select (Tileset, mNode, adEye, TILESET_SSE_MAX, dOccluder, dAltitude, Ready.pFrustum, Query_Ready, Query_Held, &Ready, aDraw, nullptr);
 }
 
 static void Test_Parse ()
@@ -266,10 +266,9 @@ static void Test_Select ()
    Check (Has_Draw (aDraw, sRoot)  &&  !Has_Draw (aDraw, sChild), "far eye keeps the parent");
    Check (!Has_Text (Ready.aAsked, sChild), "child is not asked for while the parent is the selection");
 
-   // sse at 30 m is 10.7, between the exit (8) and the enter (16). A child
-   // that is already loaded stays. At 50 m the error is under the exit, so
-   // the parent returns, unless it is not loaded yet, in which case the child
-   // stays up.
+   // Between the exit and the enter, a child that is already loaded stays.
+   // Past the exit the parent is the selection. If it is not loaded yet the
+   // child is still not drawn: backing away must drop the fine set at once.
    double adMid[3] = { 0.0, 0.0, 30.0, };
    double adOut[3] = { 0.0, 0.0, 50.0, };
    Ready.aHeld.push_back (sChild);
@@ -282,7 +281,9 @@ static void Test_Select ()
    Ready.aModel.clear ();
    Ready.aModel.push_back (sChild);
    Select (Tileset, adOut, Ready, aDraw);
-   Check (Has_Draw (aDraw, sChild)  &&  !Has_Draw (aDraw, sRoot), "child stays until the parent is loaded");
+   Check (aDraw.empty (), "past the exit a missing parent does not keep the fine tiles");
+   Check (Has_Text (Ready.aAsked, sRoot), "the coarser tile is still requested");
+   Check (!Has_Text (Ready.aAsked, sChild), "the fine tile is not fetched once the error is under the exit");
    Ready.aHeld.clear ();
    Ready.aModel.push_back (sRoot);
 
@@ -757,6 +758,57 @@ static void Test_20 ()
    Check (Has_Draw (aDraw, sContent), "a large tileset error draws the root content");
 }
 
+static void Test_Altitude ()
+{
+   SNEEZE::TILESET Tileset;
+   std::string     sError;
+   READY           Ready;
+   std::vector<SNEEZE::TILESET_DRAW> aDraw;
+   const char*     szJson =
+      "{"
+      "\"asset\":{\"version\":\"1.1\"},"
+      "\"root\":{"
+      "\"boundingVolume\":{\"sphere\":[0,0,0,100]},"
+      "\"geometricError\":100,"
+      "\"refine\":\"REPLACE\","
+      "\"content\":{\"uri\":\"root.glb\"},"
+      "\"children\":[{"
+      "\"boundingVolume\":{\"sphere\":[0,0,0,1]},"
+      "\"geometricError\":0,"
+      "\"content\":{\"uri\":\"child.glb\"}"
+      "}]"
+      "}"
+      "}";
+   double adInside[3] = { 0.0, 0.0, 0.0, };
+   double adGap[3]    = { 0.0, 0.0, 150.0, };
+   const std::string sRoot  = "https://cdn.example/tiles/root.glb";
+   const std::string sChild = "https://cdn.example/tiles/child.glb";
+
+   std::printf ("\n--- Altitude ---\n");
+   Check (Load (szJson, "https://cdn.example/tiles/tileset.json", Tileset, sError) == SNEEZE::kTILESET_PARSE_OK, "altitude tileset parses");
+   Ready.aModel.push_back (sRoot);
+   Ready.aModel.push_back (sChild);
+
+   // Inside the volume the gap is 0, so with no altitude the child is drawn.
+   // The same eye 1 km up keeps the parent. On the ground (altitude 0) the
+   // child is drawn again. Pixels per radian is TILESET_SSE_MAX, so an error
+   // of 100 refines while the distance is under 100 m.
+   Select (Tileset, adInside, Ready, aDraw);
+   Check (Has_Draw (aDraw, sChild)  &&  !Has_Draw (aDraw, sRoot), "inside the volume with no altitude draws the child");
+
+   Select (Tileset, adInside, Ready, aDraw, 0.0, 1000.0);
+   Check (Has_Draw (aDraw, sRoot)  &&  !Has_Draw (aDraw, sChild), "altitude holds the parent while the eye is inside the volume");
+   Check (!Has_Text (Ready.aAsked, sChild), "the child is not fetched while altitude holds the parent");
+
+   Select (Tileset, adInside, Ready, aDraw, 0.0, 0.0);
+   Check (Has_Draw (aDraw, sChild)  &&  !Has_Draw (aDraw, sRoot), "on the ground the child is drawn");
+
+   // Gap to the volume is 50 m and the altitude is 10 m, so the gap decides
+   // and the error of 100 refines.
+   Select (Tileset, adGap, Ready, aDraw, 0.0, 10.0);
+   Check (Has_Draw (aDraw, sChild)  &&  !Has_Draw (aDraw, sRoot), "a smaller altitude does not coarsen a tile the volume distance refines");
+}
+
 int RunTilesetTests (int /*nArgc*/, char** /*aArgv*/)
 {
    std::printf ("\n========================================\n");
@@ -766,6 +818,7 @@ int RunTilesetTests (int /*nArgc*/, char** /*aArgv*/)
    Test_Parse ();
    Test_Volume ();
    Test_Select ();
+   Test_Altitude ();
     Test_Replace_Partial ();
     Test_Cull_And_Priority ();
    Test_Horizon ();

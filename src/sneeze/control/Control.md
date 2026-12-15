@@ -664,14 +664,21 @@ is already in the model's draws.
 **3D Tiles.** When the node's resource comes back as a `kRESOURCE_KIND_TILESET`,
 `Tileset_Emit` walks it with `Tileset_Select` instead of drawing one model.
 The test is Cesium's base screen-space error: geometric error, scaled into
-world metres, times `dPixelPerRad`, divided by the eye's distance to the
-tile's bounding volume. A 2.0 tileset's geometric error is already metres and
-is not scaled, and the tileset's own error hides the whole tree while it is
-at or under `TILESET_SSE_MAX`. Above `TILESET_SSE_MAX` (64, two levels
-coarser than Cesium's 16) the tile refines. A
+world metres, times `dPixelPerRad`, divided by the distance. The distance is
+the eye's gap to the tile's bounding volume, and at least the eye's altitude
+above the surface ellipsoid of the body the node sits on (the surface child's
+bound, or the body's own when it has no surface child). Inside a volume the
+gap is 0, which would refine to the leaves from any height; the altitude holds
+the coarser tile until the eye is nearer the ground. On the ground the
+altitude is 0, so the leaves are selected. With no body in this frame's walk
+the altitude is not applied. The cutoff is `TILESET_SSE_MAX` (64). A 2.0 tileset's geometric error is already metres and is not
+scaled, and the tileset's own error hides the whole tree while it is at or
+under that cutoff. Above the cutoff the tile refines. A
 finer level that is already loaded stays until the error falls under half of
-that (`TILESET_SSE_HYSTERESIS`), and it stays on screen until the coarser
-model is loaded again, so the threshold does not blank and reload every frame.
+that (`TILESET_SSE_HYSTERESIS`). Once it has, those finer tiles are not
+drawn, and the coarser tile is requested so it can take their place. Leaving
+them up until the coarser model reloaded kept the near-ground set on screen
+for the whole trip back out.
 A tile whose bounding sphere lies outside the view frustum (`Tile_Frustum`:
 the four sides and a near plane through the eye, widened by about 8 degrees
 so a tile starts loading before a turn brings it in) is skipped: it asks for

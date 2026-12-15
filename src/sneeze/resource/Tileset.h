@@ -47,7 +47,12 @@
 // geometricError * pixelsPerRadian / distance exceeds TILESET_SSE_MAX (64,
 // four times Cesium's maximumScreenSpaceError of 16, so two levels coarser
 // and about a sixteenth of the tiles). distance is the metres from the eye to
-// the bounding volume, floored at 1e-7 when the eye is inside. REPLACE draws
+// the bounding volume, and at least the eye's altitude above the body when
+// that altitude is given. Inside a volume the gap is 0, which would refine
+// to the leaves from any height; the altitude holds the coarser tile until
+// the eye is near the ground. At the ground the altitude is 0, so the leaves
+// are selected. The distance is floored at 1e-7. A negative altitude leaves
+// the volume distance alone. REPLACE draws
 // the children once every one of them can be drawn, and only this tile until
 // then, so the level on screen stays until the next one has arrived. A child
 // just outside the view still loads (3DTilesRendererJS's loadSiblings),
@@ -55,9 +60,10 @@
 // replaced tile stays loaded under its children, so a child that has not
 // arrived falls back one level, not to a continent-sized ancestor whose
 // coarse surface can sit above the eye and show only its edges. A loaded
-// finer level stays until the error falls under TILESET_SSE_MAX times
-// TILESET_SSE_HYSTERESIS, and stays on screen until the coarser model is
-// back. ADD draws this tile as well as the children. A tile with children
+// finer level stays until the error falls under the cutoff times
+// TILESET_SSE_HYSTERESIS. Once it has, the fine children are not drawn;
+// this tile is shown when its content is loaded and is requested until
+// then. ADD draws this tile as well as the children. A tile with children
 // but no content refines anyway, so an empty ancestor does not hide the GLBs
 // under it. A tile whose bounding sphere is outside the view frustum, or
 // wholly hidden by the occluder the caller passes (a sphere inside the body,
@@ -183,8 +189,10 @@ namespace SNEEZE
    // dOccluder is the radius, in the same metres as mNode, of a sphere about
    // the tileset origin that lies wholly inside the body the tileset covers (0
    // when unknown: no horizon test). It must not exceed the body's smallest
-   // semi-axis, or tiles the eye can see would be skipped.
-   void Tileset_Select (const TILESET& Tileset, const ECLIPS3::DMATRIX44& mNode, const double adEye[3], double dPixelPerRad, double dOccluder, const TILESET_FRUSTUM* pFrustum, FN_TILESET_CONTENT fnContent, FN_TILESET_HELD fnHeld, void* pUser, std::vector<TILESET_DRAW>& aDraw, double* pdReach);
+   // semi-axis, or tiles the eye can see would be skipped. dAltitude is the
+   // eye's height above that body's surface, in the same metres (negative when
+   // unknown). It floors the screen-space distance, and is 0 on the ground.
+   void Tileset_Select (const TILESET& Tileset, const ECLIPS3::DMATRIX44& mNode, const double adEye[3], double dPixelPerRad, double dOccluder, double dAltitude, const TILESET_FRUSTUM* pFrustum, FN_TILESET_CONTENT fnContent, FN_TILESET_HELD fnHeld, void* pUser, std::vector<TILESET_DRAW>& aDraw, double* pdReach);
 
    // Splits a b3dm payload (3D Tiles batched model: header, feature table,
    // batch table, then a GLB). pGlb points into pData. mPlacement is the

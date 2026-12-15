@@ -131,8 +131,9 @@ Z-up tileset. A 2.0 tileset is a glTF 2.1 document (JSON or GLB) with
 every tile transform and volume centre is turned to Z-up on load. Implicit
 tiling (`3DTILES_implicit_tiling`) is flagged, not walked. Its geometric error is metres and
 is not scaled by the tile transform. The tileset extension's own
-`geometricError` hides the whole tree while that error is at or under 16
-pixels. `EXT_geospatial_crs` and `EXT_georeference` are refused. Any other
+`geometricError` hides the whole tree while its screen-space error is at or
+under `TILESET_SSE_MAX`. That error's distance is the greater of the gap to the root volume
+and, when known, the eye's altitude above the body. `EXT_geospatial_crs` and `EXT_georeference` are refused. Any other
 required extension is refused. `b3dm` is unwrapped (`Tileset_B3dm`) to the GLB
 it contains. `RTC_CENTER` is in the tile's Z-up space, applied after the GLB's
 Y-up conversion, so it becomes the loader's placement translation unchanged.
