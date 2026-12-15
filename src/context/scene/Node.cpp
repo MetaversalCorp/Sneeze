@@ -163,8 +163,15 @@ public:
 
    ~Impl ()
    {
+      // A child the container cannot close is dropped from the list, or this
+      // loop would never end.
       while (!m_apNode.empty ())
-         m_pFabric->Container ()->Node_Close (m_apNode.back ()->ObjectIx ());
+      {
+         NODE* pChild = m_apNode.back ();
+
+         if (!m_pFabric->Container ()->Node_Close (OBJECTIX_COMPOSE (pChild->Map_Object ()->m_wClass, pChild->ObjectIx ())))
+            m_apNode.pop_back ();
+      }
 
       if (m_pFabric_Attachment)
       {

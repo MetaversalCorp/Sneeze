@@ -3219,12 +3219,13 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
 
          // Star systems carry no orbit trail: a galaxy view streams in thousands of
          // star systems at once, and a trail per system exhausts Filament's handle
-         // pool. They are sub-pixel at galaxy scale anyway. Planet/moon/debris
-         // systems -- which only appear once you are close to one star system --
-         // keep trails.
+         // pool. They are sub-pixel at galaxy scale anyway. Planet/moon/debris/
+         // satellite systems -- which only appear once you are close to one star
+         // system -- keep trails.
          if (bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_PLANETSYSTEM
          ||  bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_MOONSYSTEM
-         ||  bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_DEBRISSYSTEM)
+         ||  bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_DEBRISSYSTEM
+         ||  bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_SATELLITESYSTEM)
          {
             // The trail lives in the parent frame and is carried through the
             // parent's full world transform, the same basis the node inherits,
@@ -3240,11 +3241,11 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
                Trail_Build.qOrbit         = pCelestial->OrbitOrientation (ttNow);
                Trail_Build.dp3Head        = dp3World;
                Trail_Build.dFactor        = dFactor;
-               Trail_Build.dScreenFrac    = (bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_MOONSYSTEM  ||  bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_DEBRISSYSTEM) ? TRAIL_SCREEN_MOON : TRAIL_SCREEN_PLANET;
+               Trail_Build.dScreenFrac    = (bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_PLANETSYSTEM) ? TRAIL_SCREEN_PLANET : TRAIL_SCREEN_MOON;
                Trail_Build.dRatio         = (wfParent.dSize > 0.0) ? wfChild.dSize / wfParent.dSize : 0.0;
                Trail_Build.dSize_Parent   = (wfParent.dSize > 0.0) ? wfParent.dSize * dFactor * Mat4_Scale (wfParent.mWorld) : wfParent.dExtent;
                ColorFromPropertyFloat (Pod.Properties.Celestial.fColor, Trail_Build.rgbColor);
-               float fOpacity = (bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_MOONSYSTEM) ? TRAIL_OPACITY_MOON : (bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_DEBRISSYSTEM) ? TRAIL_OPACITY_DEBRIS : TRAIL_OPACITY_PLANET;
+               float fOpacity = (bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_MOONSYSTEM  ||  bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_SATELLITESYSTEM) ? TRAIL_OPACITY_MOON : (bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_DEBRISSYSTEM) ? TRAIL_OPACITY_DEBRIS : TRAIL_OPACITY_PLANET;
                Trail_Build.rgbColor = Trail_Build.rgbColor * (ORBIT_TRAIL_DIM * fOpacity);
                aTrail_Build.push_back (Trail_Build);
 
@@ -3322,6 +3323,27 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
                   if (Guide_Build.dRadiusM > 0.0)
                      aGuide.push_back (Guide_Build);
                }
+            }
+            else if (bLabels_Body  &&  bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_SATELLITESYSTEM)
+            {
+               // A satellite system with no orbit (one that holds its place,
+               // such as a station turning with its planet) draws no trail, but
+               // its label, gated by Config.bLabels_Body, fades as a trail there
+               // would.
+               DMATRIX44 mParent = wfParent.mWorld * DMATRIX44::Translation (Node_Counterweight (pNode->Parent (), ttNow, dSpread));
+               NODE*     pBody   = System_Body (pNode);
+
+               LABEL_BUILD Label_Build;
+               Label_Build.qwKey        = Node_Key (pNode, 0) | LABEL_KEY;
+               Label_Build.pNode        = pNode;
+               Label_Build.sName        = Label_Name (pNode, pBody);
+               Label_Build.pBody        = pBody;
+               Label_Build.dp3Position  = dp3World;
+               Label_Build.bFade        = true;
+               Label_Build.dp3Origin    = { mParent.adElement[12], mParent.adElement[13], mParent.adElement[14] };
+               Label_Build.dRatio       = (wfParent.dSize > 0.0) ? wfChild.dSize / wfParent.dSize : 0.0;
+               Label_Build.dSize_Parent = (wfParent.dSize > 0.0) ? wfParent.dSize * dFactor * Mat4_Scale (wfParent.mWorld) : wfParent.dExtent;
+               aLabel.push_back (Label_Build);
             }
          }
          else if (bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_STAR

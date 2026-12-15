@@ -546,8 +546,7 @@ void MAPSVC::Collapse (uint64_t qwComposed)
                uint64_t qwChild = OBJECTIX_COMPOSE (pChild->Map_Object ()->m_wClass, pChild->ObjectIx ());
 
                // Descendants first: unsubscribe their models and close *their*
-               // children with composed handles (NODE's destructor closes
-               // children by raw ObjectIx, which misses the composed-key table).
+               // children.
                Collapse (qwChild);
 
                // Close the node BEFORE unregistering its map model.

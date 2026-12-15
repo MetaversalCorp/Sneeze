@@ -413,18 +413,18 @@ columns normalized, identity if degenerate). The renderer applies it to the
 textured sphere, so the texture follows the body's spin and tilt and lines up
 with the orientation guides.
 
-**Orbit trails.** Curve (tube) geometry per planet, moon, or debris system orbit;
+**Orbit trails.** Curve (tube) geometry per planet, moon, debris or satellite system orbit;
 star systems carry none (a galaxy view streams in thousands of them, and a trail
 each exhausts Filament's handle pool). A trail runs back along the orbit from
 the body for the tab's trail length (`VIEWPORT::TrailLength`, a share of a full
 turn, with `TRAIL_SEGMENTS = 128` points per full turn before splitting); at 0
 no trail is drawn. Each point's tube radius is a fraction of
 that point's distance from the eye -- `TRAIL_SCREEN_PLANET = 0.0010`,
-`TRAIL_SCREEN_MOON = 0.0005` (moon/debris systems use the thinner one) -- so a
+`TRAIL_SCREEN_MOON = 0.0005` (moon/debris/satellite systems use the thinner one) -- so a
 trail is a constant on-screen width along its whole length, tapering to its tail.
 A trail's colour is the system's `fColor` times `ORBIT_TRAIL_DIM = 0.4` times an
 intensity per system type -- `TRAIL_OPACITY_PLANET = 0.45`,
-`TRAIL_OPACITY_MOON = 0.20`, `TRAIL_OPACITY_DEBRIS = 0.25` -- matching the
+`TRAIL_OPACITY_MOON = 0.20` (moon and satellite systems), `TRAIL_OPACITY_DEBRIS = 0.25` -- matching the
 SolarSystem app's unselected (faint) trails, drawn unlit so no light changes
 it. The renderer interpolates the radius between points, so a segment longer
 than `TRAIL_SPLIT_RATIO = 0.25` of its distance from the eye is halved (up to
@@ -560,7 +560,9 @@ Inter Light (`LABEL_FONT_PX = 13`) over a 1 px tick (`LABEL_TICK_PX = 12`
 long) that starts `LABEL_GAP_PX = 3` above the top of its drawn disk, the same
 size on screen at any distance. Traversal records a `LABEL_BUILD` for every
 orbiting system that gathers a trail (its body's name, or while the body is
-not streamed in, the system's name without " System"), for every star, and
+not streamed in, the system's name without " System"), for every satellite
+system with no orbit (named the same way, and fading as a trail there would),
+for every star, and
 for every region from a star system up to a supercluster (by its name; an
 attached fabric's root is labelled by its attachment point). A region is
 subtype 0 (or 255, an attachment point); any other subtype is a sub-object,
