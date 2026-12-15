@@ -74,8 +74,12 @@ void WASM_NETWORK::LISTENER::Retire (SNEEZE::FILE* pFile, bool bSuccess)
    if (!m_bOrphan.load (std::memory_order_acquire))
       bClaimed = m_pNetwork->Request_Complete (m_twRequestIx, pFile, bSuccess);
 
+   // A FILE stays on its asset until the guest closes it, and a later cached
+   // open of the same URL notifies every FILE on that asset again, so the
+   // FILE must not keep pointing at this listener once it is deleted.
    if (!bClaimed)
       pFile->Close ();
+   else pFile->Listener (nullptr);
 
    delete this;
 }
