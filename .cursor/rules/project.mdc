@@ -374,6 +374,7 @@ Build-time tools required: CMake 3.20+, C++17 compiler, Rust/Cargo (Wasmtime), P
 - **VS Dev Shell clobbers PATH.** Re-merge user PATH entries in PowerShell profile after dev-shell init.
 - **Orbit trail rendering.** ANARI `"curve"` geometry renders as thick PBR-lit tubes. Planned: unlit/emissive material, camera-distance radius scaling.
 - **NetworkTest snapshot-accessor timing (was the "cache-reload cluster").** `FILE`'s `IsReady`/`IsServedFromCache`/`IsHashed`/`Hash`/`ReadData` read snapshot fields populated only by the async `Fetch_Complete`→`SnapshotFinal`; a cached/ready re-open routes through an async notify-only `ASSET_FETCH` job. Any test asserting those accessors must `listener.WaitFor(...)` first. The historical "6 failing" cluster was this timing artifact in the tests, now fixed — not an engine defect.
+- **Bounds (Dean, 2026-12-13: definitive).** A terrestrial or physical bound is a box standing on the object's origin: the origin sits at the bottom of the box, in the middle of X and Y, so the box reaches from -X/2 to +X/2, -Y/2 to +Y/2, and 0 to Z. X and Y are full widths, Z the full height. A celestial bound is different: three semi-axes about the origin (a body's is its atmosphere). The compositor's `Bound_Box_Radius` is the radius about the origin that holds the box; `Scene.md` and the MSF_Map_Db docs say the same. Anything that reads a terrestrial or physical bound otherwise is a bug.
 - **On-disk cache layout.** `Root/<Persistent|Transitory/v<hex>>/<persona>/<fp2>/<fp22>/<container>/<Network|Storage|Console>/…`; org-scoped Storage sits at `<persona>/<fp2>/<fp22>/Storage`. Persona segment is never empty (defaults to `000000000000`). `Transitory/s<hex>` is the per-session permanent root used only by incognito contexts — empty under normal browsing, scrubbed on clean shutdown. The network singleton's reset/staleness record lives in a single engine-wide file `network_reset.json` directly at the engine cache **root** (`<sPath_Root>/network_reset.json`, the path passed to `NETWORK::Initialize`) — holding `nAssetIx_Next`, the global stale-floor timestamp `sTime_Stale`, and the per-primary-container `resets` map. See the Item 2 detail for the full model.
 
 ## Test Suites
@@ -988,9 +989,8 @@ The one intentional difference is scene inversion. Both engines submit
 relative to a snapping submit origin (`Submit_Origin`) and use the same anchor RULE, but in Gezundheit
 the anchor is also the inverted root (render origin), and the trail/surface caches
 hold metres in its frame, rebased on each hop (`Cache_Rebase`). Sneeze's caches hold
-world metres. The temporary diagnostics, the `TEMPORARY_DIGIT_KEYS` blocks and the
-MapSvc `Terrestrial_Override` (until terrestrial data is fixed, expected within about
-a week of 2026-12-06) are in both engines.
+world metres. The temporary diagnostics and the `TEMPORARY_DIGIT_KEYS` blocks are
+in both engines.
 
 Sneeze's code is Gezundheit's with the inversion pieces removed, comments included.
 In `Compositor.cpp` the shared helpers (`Mat4_Inverse`, `Mat4_Dir`,
@@ -1419,14 +1419,13 @@ zone".
 
 ### Removed: celestial overrides, moon-orbit boost, body magnification
 
-- Dean: "it is safe to remove all of the Celestial data overrides" (terrestrial
-  overrides stay). Done:
-  - Map `src/Source_IO_RMCObject.cpp` (Map `phase2-celestial` `a8b5de4`): the
-    commented-out `USE_MAP_ZUP` block and its `#else` Y-up->Z-up swap are gone;
-    celestial rows are read as-is. The terrestrial/physical readers keep their swap
-    blocks.
-  - Gezundheit `src/context/scene/MapSvc.cpp`: `Earth_Override` (the
-    102-104 replacement) removed; `Terrestrial_Override` stays.
+- Dean: "it is safe to remove all of the Celestial data overrides". Done, and the
+  terrestrial ones followed once MSF_Map_Db's Version 3 made the map data Z-up:
+  - Map's readers (`Source_IO_RMCObject.cpp`, `Source_IO_RMTObject.cpp`,
+    `Source_IO_RMPObject.cpp`) read every row as-is: there is no `USE_MAP_ZUP`
+    and no Y-up->Z-up swap.
+  - `MapSvc.cpp` (both engines) has no `Earth_Override` and no
+    `Terrestrial_Override`.
 - Dean: "MOON_ORBIT_BOOST *and* 'enlarged planets' will be going away, replaced entirely
   by the celestial spread multiplier." Removed from Sneeze's compositor: the 5x moon
   orbit boost (positions and trails), the body-size magnification function, its two
@@ -1871,7 +1870,7 @@ object, and the Inspector diagnostics page (anchor, position, lat/long/alt, fram
 rates, simulated time; then remove the MOVE / ANCHOR / CAMPOSE logs and the
 once-a-second FPS trace).
 
-Not in this plan: removing `Terrestrial_Override` (terrestrial data). Decided against:
+Decided against:
 anchoring the camera to a system's barycentre. Settled: surfaces never declare
 sphere-ness; the star-field path and the dead box code stay; the trail key is
 `Primary.Celestial.fTrailLength`.
@@ -1903,6 +1902,13 @@ Future work (Dean, 2026-12-08: reminders, not on the list):
  "Rings").
 - Stars and galaxies in the sky: a star-filled sky for the current galaxy, real map
  stars still findable, galaxies drawn from afar.
+- Panels break the bounds rule (Dean, 2026-12-13: "Panels are definitely not an
+ exception"; not now). Today a panel is a quad centred on its origin in local XY
+ facing +Z, `Bound.x` wide and `Bound.y` tall (`Panel_Axes` and the panel build in
+ `Compositor.cpp`). Agreed shape: front faces +X, `Bound.y` wide, `Bound.z` tall,
+ `Bound.x` thickness, standing on its origin in every billboard mode. Touches
+ picking, `Scene.md`, `Control.md`, `Panel.md`, the old-format converter,
+ `panel.wasm` (and its hash in `panel.json`/`camera.json`), and every authored panel.
 
 ### Slow cached load -> a compositor-driven resource manager (both engines)
 

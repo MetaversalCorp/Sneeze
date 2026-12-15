@@ -408,7 +408,7 @@ As a local transform (world = parent * local):
 
 | Kind | Types | Position | Rotation |
 |---|---|---|---|
-| System | `PLANETSYSTEM`, `MOONSYSTEM`, `DEBRISSYSTEM`, `SATELLITESYSTEM` | its orbit at the tick, `O (t) * ellipse`; `Transform.Position` as a plain offset when `dtxPeriod` is 0 | identity: the orbit's turning is not passed to the children |
+| System | `PLANETSYSTEM`, `MOONSYSTEM`, `DEBRISSYSTEM`, `SATELLITESYSTEM` | its orbit at the tick, `O (t) * ellipse`; with a spin (`dtxPeriod` set, `dA` = `dB` = 0), `Transform.Position` turned by the spin; `Transform.Position` as a plain offset when `dtxPeriod` is 0 | identity: the orbit's turning is not passed to the children; with a spin, the spin, as a surface's, so the children turn with it |
 | Body | `STAR`, `PLANET`, `MOON`, `DEBRIS` | none (the body sits at its system's origin) | `P (w, t) * Q0`: `Transform.Rotation` turned about the rate vector `w` in `Transform.Position` |
 | Surface | `SURFACE` | none | the spin, `2 pi frac ((dtxOrigin + t) / dtxPeriod)` about +Z (negative period = retrograde) |
 | Anything else | up to `STARSYSTEM`, `SATELLITE`, `TRANSPORT` | `Transform.Position`, or an orbit in the `Transform.Rotation` plane when `dA` and `dtxPeriod` are set | `Transform.Rotation` |
@@ -420,7 +420,8 @@ and advance by a system's element rates (`Transform.Position`, rad/tick).
 `PositionAtTick` solves Kepler's equation in whole ticks, so the phase stays
 exact at any date. `OrbitTrailPoint (E, qOrbit)` gives a trail point at
 eccentric anomaly E. `HasOrbit` is true for a non-body, non-surface with `dA`
-and `dtxPeriod` set.
+and `dtxPeriod` set; `HasSpin` for a system with `dtxPeriod` set and `dA` and
+`dB` 0 (Elysium System spins with Earth Surface to stay above Los Angeles).
 
 `Counterweight (t, nChild, fnChild, vShift)` puts a system's origin at its
 barycentre (star systems and the four system types; `IsCounterweight`): orbital
@@ -465,6 +466,13 @@ The type decides which keys are read, so nothing is overwritten by accident:
 - `Orbit.dv3Axis` is taken only if it is a unit vector (within 1e-6) with z of 0
   or more, and it replaces `fBrightness` and `fReflectivity`.
 - Every array must have exactly its count of numbers, or it is ignored.
+
+A bound means one of two things. A **celestial** bound is three semi-axes about
+the node's origin (a body's is its atmosphere). A **terrestrial or physical**
+bound is a box standing on the node's origin: the origin sits at the bottom of
+the box, in the middle of X and Y, so the box reaches from -x/2 to +x/2,
+-y/2 to +y/2, and 0 to z in the node's own frame. x and y are full widths and
+z is the full height.
 
 The type is `sType` (a name, spec section 4.1) and the subtype `sSubtype` (a
 name, section 4.4). A nestable type whose subtype is not written takes its depth
