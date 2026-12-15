@@ -723,7 +723,10 @@ same-origin result that does not name them (Google's tiles reject a request
 without either); no other URL is changed this way. Content is asked for as
 `kRESOURCE_READ_TILE`, so it is lit by the scene's lights even where its
 materials say unlit, as photogrammetry's do (their daylight is baked in): a
-planet's ground is lit by its star.
+planet's ground is lit by its star. The mesh normals used for that are the
+direction from the body's centre through each vertex, not the triangle
+normals, so adjacent facets and the vertical skirts at tile edges take the
+same light.
 
 Holds live in `m_mapHold_Tile`, per node and then per URL, each with its
 meshes' renderer slots (`TILE_HOLD::aDrawIx`) and when the selection last

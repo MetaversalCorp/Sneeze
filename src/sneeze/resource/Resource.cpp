@@ -133,6 +133,9 @@ static RESOURCE* Build_Gltf (SNEEZE::ENGINE* pEngine, const uint8_t* pData, size
 
          if (Gltf_Render_Model_Build (std::move (model), mPlacement, *pModel, pExternal))
          {
+            if (bLit)
+               Gltf_Tile_Normals (*pModel);
+
             uint32_t nVertex = 0;
 
             for (const MESH_DATA& mesh : pModel->aMesh)

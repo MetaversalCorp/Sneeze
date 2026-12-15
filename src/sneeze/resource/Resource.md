@@ -30,7 +30,10 @@ const RESOURCE* pResource = pResource_Manager->Want (Hold, pCache, sUrl, kRESOUR
   into a `kRESOURCE_KIND_TEXTURE`, RGBA8.
   `kRESOURCE_READ_TILE` reads 3D Tiles content the same way, but builds
   every glTF material lit (`KHR_materials_unlit` is ignored), so the scene's
-  lights shade it.
+  lights shade it. A tile whose placed centre is more than 100 km from the
+  origin then has its vertex normals replaced by the direction from the origin
+  through each vertex (`Gltf_Tile_Normals`), so facet normals and skirt walls
+  do not shade as separate triangles.
   `kRESOURCE_READ_ANIMATION` parses a VRMA file (`kRESOURCE_KIND_ANIMATION`).
   `kRESOURCE_READ_BYTES` keeps the file's bytes (`kRESOURCE_KIND_BYTES`,
   `paBytes`); the manager uses it for the files a glTF names.
