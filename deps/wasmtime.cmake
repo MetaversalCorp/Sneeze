@@ -141,6 +141,16 @@ endif ()
 
 else ()
 
+   # Cargo's default target is the host. On Android that installs an x86_64
+   # libwasmtime.a into the arm64 tree, and the Sneeze link then rejects it.
+   if (ANDROID AND NOT WASMTIME_CARGO_TARGET)
+      if (NOT ANDROID_ABI STREQUAL "arm64-v8a")
+         message (FATAL_ERROR "Wasmtime has no Rust target for Android ABI '${ANDROID_ABI}'. Pass -DWASMTIME_CARGO_TARGET.")
+      endif ()
+      set (WASMTIME_CARGO_TARGET "aarch64-linux-android")
+      message (STATUS "Wasmtime Android cargo target: ${WASMTIME_CARGO_TARGET}")
+   endif ()
+
 set (WASMTIME_TARGET_DIR "release")
 set (_wasmtime_cargo_root "")
 if (WASMTIME_CARGO_TARGET)

@@ -1865,6 +1865,13 @@ not listed.
 *With Dave*
 3. Guest SDK `tmPeriod`/`tmOrigin` -> `dtx`, all five SDKs (with Dave).
 
+*With Yinch*
+4. Two leftovers of his line primitives keep Sneeze and Gezundheit apart:
+ Sneeze's `ENGINE::CONFIG::bLines` (`include/Sneeze.h`; nothing sets or reads
+ it: remove it, or wire it into both engines and both apps), and the dodeca
+ test fabric `tools/assets/msf/dodeca/` (only in Sneeze: copy it to Gezundheit
+ or drop it).
+
 For Dave, later (not in this plan): a camera position relative to an arbitrary
 object, and the Inspector diagnostics page (anchor, position, lat/long/alt, frame
 rates, simulated time; then remove the MOVE / ANCHOR / CAMPOSE logs and the

@@ -170,13 +170,15 @@ void JOB_COMPOSITOR::Complete_Deliver ()
 // the star: I = E * d^2, so a body at the camera's distance is lit at
 // E = E0 * (STAR_REF_AU / d)^STAR_FALLOFF, where E0 = star fIntensity * this.
 // Halogen fixes the exposure, so the true inverse square (a power of 2) would
-// leave the outer planets black; a power of 0.4 still darkens them (Jupiter about
-// half of Earth, Saturn two fifths, Pluto under a quarter). Bodies far from the
+// leave the outer planets black; a power of 0.5 still darkens them (Jupiter about
+// two fifths of Earth, Saturn a third, Pluto a sixth). Bodies far from the
 // camera get the true 1/r^2 from there, but they are small. This is the single
-// brightness dial for sun-lit bodies.
-static constexpr double STAR_GAIN           = 10.0;
+// brightness dial for sun-lit bodies. With the Sun's fIntensity (0.09), E0 is
+// about pi lux, at which Filament's diffuse shading (albedo / pi, exposure 1)
+// shows a surface facing the star in its texture's own colour.
+static constexpr double STAR_GAIN           = 35.0;
 static constexpr double STAR_REF_AU         = 1.495978707e11;   // metres; E = E0 at this camera distance
-static constexpr double STAR_FALLOFF        = 0.4;
+static constexpr double STAR_FALLOFF        = 0.5;
 
 // A camera farther than this from a star is treated as at this distance, so a
 // star seen from galaxy scale does not overflow the float32 intensity and blow
@@ -1163,7 +1165,7 @@ struct MESH_BUILD
 };
 
 // A node that may draw a model, gathered during traversal: one with a model
-// of its own, or a resource that is not a body's or ring's texture. Whether
+// of its own, or a resource that is not a ring's texture. Whether
 // it is big enough to ask for, and so to draw, is decided after the walk (see
 // Model_Emit). dRadiusM is its bound in metres, guessed when it has none, or
 // -1 when nothing above it has one either (always asked for).
@@ -1446,6 +1448,15 @@ static double Node_ExtentMeasured (NODE* pNode, int nType, const DMATRIX44& mWor
    return dExtent;
 }
 
+// A fabric's root is the fabric's world: it has no position, rotation or orbit
+// of its own. Its data places it in a parent that is either not in the scene (a
+// primary fabric's) or already placed by its attachment point (an attached
+// fabric's).
+static bool Node_IsRoot (NODE* pNode)
+{
+   return pNode  &&  pNode->Fabric ()  &&  pNode->Fabric ()->Node_Root () == pNode;
+}
+
 // A node's own local transform (metres). The object computes its own position and
 // rotation at ttNow (MAP_OBJECT_CELESTIAL folds in the orbit, spin and precession),
 // so this single helper is the authoritative placement of a node relative to its
@@ -1453,7 +1464,7 @@ static double Node_ExtentMeasured (NODE* pNode, int nType, const DMATRIX44& mWor
 // slider pulls orbits in (see Spread_Factor), then the parent system's
 // counterweight is added (see Node_Counterweight); everything else stays 1:1
 // (metres). The parent's type is read from the node's own parent, not from the
-// walk.
+// walk. A fabric's root keeps only its scale (see Node_IsRoot).
 static DMATRIX44 Node_LocalTRS (NODE* pNode, int64_t ttNow, double dSpread)
 {
    DMATRIX44 mLocal = DMATRIX44::Identity ();
@@ -1469,11 +1480,15 @@ static DMATRIX44 Node_LocalTRS (NODE* pNode, int64_t ttNow, double dSpread)
       DQUAT4     dq4Rotation = { 0.0, 0.0, 0.0, 1.0 };
       DDIAGONAL3 dd3Scale    = { 1.0, 1.0, 1.0 };
 
-      pObj->Position (ttNow, dv3Position.dX, dv3Position.dY, dv3Position.dZ);
-      pObj->Rotation (ttNow, dq4Rotation.dX, dq4Rotation.dY, dq4Rotation.dZ, dq4Rotation.dW);
-      pObj->Scale (dd3Scale.dX, dd3Scale.dY, dd3Scale.dZ);
+      if (!Node_IsRoot (pNode))
+      {
+         pObj->Position (ttNow, dv3Position.dX, dv3Position.dY, dv3Position.dZ);
+         pObj->Rotation (ttNow, dq4Rotation.dX, dq4Rotation.dY, dq4Rotation.dZ, dq4Rotation.dW);
 
-      dv3Position = dv3Position * Spread_Factor (pObj, Pod.Type.bType, Node_CelestialType (pNode->Parent ()), dSpread) + Node_Counterweight (pNode->Parent (), ttNow, dSpread);
+         dv3Position = dv3Position * Spread_Factor (pObj, Pod.Type.bType, Node_CelestialType (pNode->Parent ()), dSpread) + Node_Counterweight (pNode->Parent (), ttNow, dSpread);
+      }
+
+      pObj->Scale (dd3Scale.dX, dd3Scale.dY, dd3Scale.dZ);
 
       mLocal = DMATRIX44::Compose (dv3Position.Point (), dq4Rotation, dd3Scale);
    }
@@ -2249,7 +2264,7 @@ static NODE* Barycenter_Owner (NODE* pSurface)
    {
       RMAP::MAP::MAP_OBJECT* pObj = pWalk->Map_Object ();
 
-      if (pObj  &&  pObj->m_wClass == RMAP::MAP::MAP_OBJECT_CLASS_CELESTIAL  &&  static_cast<RMAP::MAP::MAP_OBJECT_CELESTIAL*> (pObj)->HasOrbit ())
+      if (pObj  &&  pObj->m_wClass == RMAP::MAP::MAP_OBJECT_CLASS_CELESTIAL  &&  static_cast<RMAP::MAP::MAP_OBJECT_CELESTIAL*> (pObj)->HasOrbit ()  &&  !Node_IsRoot (pWalk))
       {
          pOwner = pWalk->Parent ();
          bFound = true;
@@ -2391,7 +2406,7 @@ static eTILESET_CONTENT Tile_Content (const std::string& sUrl, double dPriority,
    if (it != pQuery->pmapHold->end ())
    {
       VIEWPORT::COMPOSITOR_STATE::TILE_HOLD& Tile      = it->second;
-      const RESOURCE*                        pResource = Tile.Hold.pResource ? Tile.Hold.pResource : pQuery->pManager->Want (Tile.Hold, pQuery->pCache, sUrl, kRESOURCE_READ_CONTENT);
+      const RESOURCE*                        pResource = Tile.Hold.pResource ? Tile.Hold.pResource : pQuery->pManager->Want (Tile.Hold, pQuery->pCache, sUrl, kRESOURCE_READ_TILE);
 
       // A prefetched sibling is kept loading but is not on screen, so it does
       // not take one of this frame's load slots.
@@ -2503,9 +2518,7 @@ static bool Tileset_Has_Session (const TILESET& Tileset, const std::string& sSes
 // A refused session (HTTP 400 on a tile URL that carries it). The tileset that
 // issued the session, the one whose own URL has no session, is dropped from
 // the cache and from this frame's holds so the next frame fetches a new one.
-// Tiles already loaded stay. A tileset is refetched at most once a minute. The
-// cache entry is named by the URL the file was opened with, which has no
-// sneeze_lit (a fabric flag the hold's URL carries).
+// Tiles already loaded stay. A tileset is refetched at most once a minute.
 static void Session_Recover (VIEWPORT::COMPOSITOR_STATE& rState, RESOURCE_MANAGER* pResource_Manager, SNEEZE::ENGINE* pEngine)
 {
    std::vector<std::string> aSession;
@@ -2526,7 +2539,7 @@ static void Session_Recover (VIEWPORT::COMPOSITOR_STATE& rState, RESOURCE_MANAGE
          if (bRoot  &&  Hold.pCache  &&  pResource_Manager->Session_Refresh (Hold.sUrl))
          {
             pEngine->Log (IENGINE::kLOGLEVEL_Warning, "RESOURCE", "session expired; refetching " + Hold.sUrl);
-            Hold.pCache->Discard (UrlResolve::Drop_Param (Hold.sUrl, "sneeze_lit"));
+            Hold.pCache->Discard (Hold.sUrl);
             pResource_Manager->Release (Hold);
             it = rState.m_mapHold.erase (it);
          }
@@ -2590,7 +2603,7 @@ static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset
       RESOURCE_HOLD& Hold = Entry.second.Hold;
 
       if (Hold.pResource == nullptr  &&  Hold.nFrame != rState.m_nFrame)
-         pResource_Manager->Want (Hold, Query.pCache, Entry.first, kRESOURCE_READ_CONTENT);
+         pResource_Manager->Want (Hold, Query.pCache, Entry.first, kRESOURCE_READ_TILE);
       // A download the view has turned away from keeps going, but it does not
       // take one of this frame's slots. Otherwise a turn waits behind tiles
       // that are no longer on screen.
@@ -2606,7 +2619,7 @@ static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset
       {
          VIEWPORT::COMPOSITOR_STATE::TILE_HOLD& Tile = mapHold[Candidate.sUrl];
 
-         pResource_Manager->Want (Tile.Hold, Query.pCache, Candidate.sUrl, kRESOURCE_READ_CONTENT);
+         pResource_Manager->Want (Tile.Hold, Query.pCache, Candidate.sUrl, kRESOURCE_READ_TILE);
          Tile.tpAsked = Query.tpNow;
          if (Candidate.dPriority < TILESET_SIBLING_PRIORITY)
          {
@@ -2931,7 +2944,6 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
       DMATRIX44 mLocal = Node_LocalTRS (pNode, ttNow, dSpread);
 
       wfChild.mWorld = frame.mWorld * mLocal;
-      pNode->World (wfChild.mWorld);
       wfChild.nType  = nType;
       wfChild.dSize  = (nType >= 0) ? std::max (std::max (Pod.Bound.d3Max[0], Pod.Bound.d3Max[1]), Pod.Bound.d3Max[2]) : 0.0;
 
@@ -3163,8 +3175,8 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
             dMaxReach = dReach;
       }
 
-      // Set when this node's resource is a sphere's or ring's texture, so it is
-      // not also offered as a model.
+      // Set when this node's resource is a ring's texture, so it is not also
+      // offered as a model.
       bool bResource_Texture = false;
 
       if (pObj->m_wClass == RMAP::MAP::MAP_OBJECT_CLASS_CELESTIAL)
@@ -3231,8 +3243,8 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
             // parent's full world transform, the same basis the node inherits,
             // shifted by the parent's counterweight as the node is. Only
             // gathered here; Trails_Build decides whether it is drawn and whether
-            // it must be rebuilt.
-            if (pCelestial->HasOrbit ())
+            // it must be rebuilt. A fabric's root has no orbit (see Node_IsRoot).
+            if (pCelestial->HasOrbit ()  &&  !Node_IsRoot (pNode))
             {
                TRAIL_BUILD Trail_Build;
                Trail_Build.qwKey          = Node_Key (pNode, 0);
@@ -3404,18 +3416,21 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
                bResource_Texture = true;
             }
          }
-         // A surface is drawn from its own object: its own bound is the radius
-         // its texture wraps. Its parent body contributes only its type -- a
-         // star's surface glows, a planet's or moon's is terrestrial. Only a
-         // body's surface is a sphere: a satellite or transport is not
-         // spherical, and draws through its 3D model instead. The sphere is
-         // gathered as soon as the surface is resident, since the anchor, the
-         // altitude and the surface floor need it, but a planet's or moon's is
-         // drawn only once its texture has arrived; without one it draws
-         // nothing. A star's surface is drawn at once: until it has a texture,
-         // in its star's colour (see ColorFromKelvin), the one thing a surface
-         // takes from its body's appearance. Filament rejects a radius-0 mesh,
-         // so a surface without a finite, positive radius is not gathered.
+         // A surface is drawn from its own object, as whatever its resource
+         // is: an image wraps a sphere of its own bound, and a model or a 3D
+         // Tiles tileset draws in its frame (it is also gathered as a model,
+         // below). Its parent body contributes only its type -- a star's
+         // surface glows, a planet's or moon's is terrestrial. Only a body's
+         // surface is a sphere: a satellite or transport is not spherical, and
+         // draws through its 3D model instead. The sphere is gathered as soon
+         // as the surface is resident, since the anchor, the altitude and the
+         // surface floor need it, whatever the resource turns out to be, but a
+         // planet's or moon's is drawn only once an image has arrived; without
+         // one it draws nothing. A star's surface is drawn at once: until it
+         // has an image, in its star's colour (see ColorFromKelvin), the one
+         // thing a surface takes from its body's appearance. Filament rejects a
+         // radius-0 mesh, so a surface without a finite, positive radius is not
+         // gathered.
          else if (bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_SURFACE
               &&  (wfParent.nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_STAR
                ||  wfParent.nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_PLANET
@@ -3450,7 +3465,6 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
             }
 
             aSphere.push_back (sphere);
-            bResource_Texture = true;
 
             // Orientation guides, on every surface, gated by Config.bGuides_Body.
             // The curves are built at the flatten seam, where the body's size on
@@ -4380,43 +4394,16 @@ static double View_Altitude (const std::vector<SPHERE_BUILD>& aSphereBuild, cons
    return dAltitude;
 }
 
-// Fabric roots visited this walk, so a guest can read the camera in the
-// frame it builds its nodes in.
-static void Fabric_Frames_Collect (NODE* pNode, std::vector<uint64_t>& aIx, std::vector<DMATRIX44>& aWorld)
-{
-   if (pNode != nullptr)
-   {
-      FABRIC*            pFabric = pNode->Fabric ();
-      const DMATRIX44* pWorld = pNode->World ();
-
-      if (pFabric != nullptr  &&  pFabric->Node_Root () == pNode  &&  pWorld != nullptr)
-      {
-         aIx.push_back (pFabric->FabricIx ());
-         aWorld.push_back (*pWorld);
-      }
-
-      for (int nChild = 0; nChild < pNode->Node_Count (); nChild++)
-         Fabric_Frames_Collect (pNode->Child (nChild), aIx, aWorld);
-
-      FABRIC* pAttached = pNode->Fabric_Attachment ();
-
-      if (pAttached != nullptr)
-         Fabric_Frames_Collect (pAttached->Node_Root (), aIx, aWorld);
-   }
-}
-
 // Place the free-fly eye on an absolute pose (true world metres, quaternion
 // that turns +X onto the look). The eye is set against the world origin and
-// the next frame re-roots it. Roll is discarded. A pose that came out of a
-// fabric's frame (twFabricIx not 0) is already in the spread world, because
-// that frame is the walk's own matrix, so it is not spread again.
+// the next frame re-roots it. Roll is discarded.
 static void View_Pose_Apply (VIEWPORT::VIEW& View, const std::vector<FRAME_BUILD>& aFrameBuild, NODE* pSomRoot, int64_t ttNow, double dSpread, const VIEWPORT::CAMERA& Pose)
 {
    DPOINT3 dp3PosTrue = { Pose.aPosition[0], Pose.aPosition[1], Pose.aPosition[2] };
 
    View.m_qwRoot      = 0;
    View.m_dp3Root     = { 0.0, 0.0, 0.0 };
-   View.m_dv3Position = (Pose.twFabricIx != 0) ? dp3PosTrue.Vector () : Spread_Point (pSomRoot, ttNow, dSpread, dp3PosTrue).Vector ();
+   View.m_dv3Position = Spread_Point (pSomRoot, ttNow, dSpread, dp3PosTrue).Vector ();
    View_Root_Radii (View, aFrameBuild, nullptr);
 
    Mat4_Basis (DMATRIX44::Identity (), View.m_adFrame);
@@ -4572,10 +4559,6 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
 
          // The camera's root body belonged to the freed tree.
          View.m_qwRoot = 0;
-
-         // So did the fabric frames: the new scene numbers its fabrics from 1
-         // again, and a guest must not find an old scene's matrix under its index.
-         pViewport->Fabric_Frames (nullptr, nullptr, 0);
 
          // The regions the up came from are gone with the tree.
          rState.m_bUp_Known   = false;
@@ -4887,35 +4870,20 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       // settle (the eye is re-rooted onto its true home body as that body loads)
       // is invisible. After placement the camera is the user's. A later guest
       // write (the else branch) moves it once more, then releases it.
-      // A guest pose is in its fabric root's frame. It waits, still active,
-      // until that root has been walked and the matrix published.
-      {
-         std::vector<uint64_t>  aFabricIx;
-         std::vector<DMATRIX44> aFabricWorld;
-
-         Fabric_Frames_Collect (pSomRoot, aFabricIx, aFabricWorld);
-         pViewport->Fabric_Frames (aFabricIx.empty () ? nullptr : aFabricIx.data (), aFabricWorld.empty () ? nullptr : aFabricWorld.data (), static_cast<int> (aFabricIx.size ()));
-      }
-
       VIEWPORT::CAMERA Pose;
 
       if (!rState.m_bFramed  &&  pViewport->IsPrimaryResolved ()  &&  dReach > MIN_REACH)
       {
          if (pViewport->Camera_Active (Pose))
          {
-            if (pViewport->Camera_World (Pose))
-            {
-               // Rule 2 -- place exactly. The pose is in true world metres; mapped
-               // into the spread world, the eye is set against the world origin with
-               // no root, and the next frame re-roots it onto the body it rides with.
-               // Look direction = pose quaternion applied to identity-forward (+X).
-               // The next frame carries the look into the up there (see "Which way
-               // is up" below).
-               View_Pose_Apply (View, aFrameBuild, pSomRoot, ttNow, dSpread, Pose);
-               pViewport->Camera_Deactivate ();
-               rState.m_bFramed = true;
-               bPlaced          = true;
-            }
+            // Rule 2 -- place exactly. The pose is in true world metres; mapped
+            // into the spread world, the eye is set against the world origin with
+            // no root, and the next frame re-roots it onto the body it rides with.
+            // Look direction = pose quaternion applied to identity-forward (+X).
+            // The next frame carries the look into the up there (see "Which way
+            // is up" below).
+            View_Pose_Apply (View, aFrameBuild, pSomRoot, ttNow, dSpread, Pose);
+            pViewport->Camera_Deactivate ();
          }
          else
          {
@@ -4930,11 +4898,12 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
             View.m_dp3Root     = { 0.0, 0.0, 0.0 };
             View.m_dv3Position = { -dv3Fwd.dX * dDist, -dv3Fwd.dY * dDist, -dv3Fwd.dZ * dDist };
             View_Root_Radii (View, aFrameBuild, nullptr);
-            rState.m_bFramed = true;
-            bPlaced          = true;
          }
+
+         rState.m_bFramed = true;
+         bPlaced          = true;
       }
-      else if (rState.m_bFramed  &&  pViewport->Camera_Active (Pose)  &&  pViewport->Camera_World (Pose))
+      else if (rState.m_bFramed  &&  pViewport->Camera_Active (Pose))
       {
          // A guest write after placement (a panel button). One shot, same as the
          // authored pose: the free-fly camera takes it on the next frame, then

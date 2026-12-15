@@ -99,7 +99,7 @@ namespace SNEEZE
 
          // The root body's ATMOSPHERE radius (metres) -- its bounding sphere.
          // Read by the movement diagnostic. 0 = no root body.
-         // Both radii are measured from the body's centre (m_vRootBody), which
+         // Both radii are measured from the body's centre (m_dv3RootBody), which
          // is not Root's origin when Root is a terrestrial object (whose origin
          // can sit more than 100 km below the surface) or another body's node.
          double m_dRootRadius = 0.0;
@@ -163,13 +163,8 @@ namespace SNEEZE
 
       struct CAMERA
       {
-         double   aPosition[3] = { 0.0, 0.0, 0.0 };
-         double   aRotation[4] = { 0.0, 0.0, 0.0, 1.0 };
-
-         // 0: aPosition is world metres. Otherwise the pose is in that
-         // fabric's root frame, and the compositor converts it once the
-         // root's world matrix has been published.
-         uint64_t twFabricIx   = 0;
+         double aPosition[3] = { 0.0, 0.0, 0.0 };
+         double aRotation[4] = { 0.0, 0.0, 0.0, 1.0 };
       };
 
       // --- Per-frame input state ---
@@ -328,30 +323,6 @@ namespace SNEEZE
       // this is where the picture is, including after the user orbits. Falls
       // back to the stored pose before that basis exists.
       void   Camera_Live       (double aPosition[3], double aRotation[4]) const;
-
-      // Each fabric root's world matrix (metres, local to world), published
-      // by the compositor every frame. The set replaces the last one, so a
-      // fabric of an earlier scene, or one that has closed, is never found.
-      void   Fabric_Frames     (const uint64_t* atwFabricIx, const ECLIPS3::DMATRIX44* amWorld, int nFrame);
-
-      // The live eye in the fabric root's frame: where that fabric builds its
-      // nodes. World metres until the root's matrix has been published.
-      void   Camera_Fabric     (uint64_t twFabricIx, double aPosition[3], double aRotation[4]) const;
-
-      // Fills Camera with the camera as the fabric root's frame sees it: the
-      // pose a guest wrote that the compositor has not taken yet, else the live
-      // eye, in that frame, with twFabricIx set. A guest that changes only the
-      // position or only the rotation starts from this, so the half it leaves
-      // alone is in the same frame as the half it writes. Until the root's
-      // matrix is published the values are world metres.
-      void   Camera_Overlay    (uint64_t twFabricIx, CAMERA& Camera) const;
-
-      // Rewrites a guest pose from the fabric root's frame into world metres.
-      // False when the pose names a fabric whose matrix is not published yet;
-      // the pose stays active for the next frame. A world pose (twFabricIx 0)
-      // is left as it is. twFabricIx is left set, so the caller can tell a pose
-      // that came from a fabric's frame, already in the scene's spread world.
-      bool   Camera_World      (CAMERA& Camera) const;
 
       // --- Presentation (per tab) ---
       //

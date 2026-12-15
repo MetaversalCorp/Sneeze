@@ -463,7 +463,7 @@ void MAPSVC::Expand (uint64_t qwComposed)
          std::string sLog;
 
          sLog = "Open Model: " + std::to_string (qwComposed);
-         m_pImpl->m_pContainer->Context ()->Engine ()->Log (IENGINE::kLOGLEVEL_Info, "MAPSVC", sLog);
+         m_pImpl->m_pContainer->Context ()->Engine ()->Log (IENGINE::kLOGLEVEL_Trace, "MAPSVC", sLog);
 
          pRMXSub = dynamic_cast<RMAP::CORE::MODEL_OBJECT*> (m_pImpl->m_pLnG->Model_Open (sID, std::to_string (Item.pRMXObject->twObjectIx ())));
       }
@@ -512,7 +512,7 @@ void MAPSVC::Collapse (uint64_t qwComposed)
                std::string sLog;
 
                sLog = "Close Model: " + std::to_string (qwComposed);
-               m_pImpl->m_pContainer->Context ()->Engine ()->Log (IENGINE::kLOGLEVEL_Info, "MAPSVC", sLog);
+               m_pImpl->m_pContainer->Context ()->Engine ()->Log (IENGINE::kLOGLEVEL_Trace, "MAPSVC", sLog);
 
                Item.pRMXSub->Detach (this);
                m_mpHandleByRMX.erase (Item.pRMXSub);

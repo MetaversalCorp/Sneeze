@@ -418,6 +418,9 @@ or texture rebuilds the scene.
   orientation + position). A move commits only the instance transform.
 - **Untextured sphere** -- an ANARI `"sphere"` geometry on a direct world
   surface; a move re-commits its geometry.
+- A sphere's texture pixels and its colour are sRGB-encoded and are decoded to
+  linear before they reach the material, as a model's base colour is by its
+  sampler.
 - **Curve** -- `"curve"` geometry plus an `"unlit"` material (its colour,
   untouched by any light) on a direct world surface. It is re-tessellated only when its
   points differ from the last commit (compared field by field; `CURVE_POINT`

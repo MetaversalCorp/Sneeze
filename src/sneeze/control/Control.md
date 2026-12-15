@@ -203,6 +203,15 @@ child positions it measures, and the orbit-trail build to every trail point, so
 a trail always passes through its body. The position math itself stays in the map object; the
 compositor only scales the result.
 
+**Fabric roots.** A fabric's root node is the fabric's world: `Node_LocalTRS`
+keeps only its scale (no position, rotation or counterweight), it draws no orbit
+trail, and it is no barycenter owner (`Node_IsRoot`). Its data places it in a
+parent that is either not in the scene (a primary fabric's root, such as the
+Solar System taken from the map service with its place in the Milky Way) or
+already placed by its attachment point (an attached fabric's root). So a primary
+fabric's root sits at the world origin, and its camera pose is authored in the
+root's own frame.
+
 **Counterweight.** A system's orbital elements are primary-centric, so its
 origin is moved to its barycentre: `Node_Counterweight` asks the parent system's
 object for its shift (`MAP_OBJECT_CELESTIAL::Counterweight`, reaching the
@@ -381,17 +390,20 @@ true size (the scaled metres), with no magnification or per-type boost. The
 viewport's spread slider (`Spread_Factor`) is the only thing that moves bodies
 off their true positions, and at its default of 1 it does nothing.
 
-**Surfaces draw from their own object.** A `SURFACE` is drawn as a sphere of its
-own radius (`Radius()`, its own bound), wrapped in its own texture. Its parent
+**Surfaces draw from their own object,** as whatever its resource is. An image
+wraps a sphere of the surface's own radius (`Radius()`, its own bound); a model
+or a 3D Tiles tileset draws in the surface's frame, like any other node's (see
+"Models" and "3D Tiles"), and no sphere is drawn. Its parent
 body contributes only its type (a star's surface is emissive; a planet's or
 moon's is terrestrial and may carry the camera). Only
 the surface of a body (star, planet, moon, debris) is a sphere; a satellite or
 transport is not spherical and draws through its 3D model. A planet's or
 moon's surface draws nothing until its resource has arrived, and nothing at all
-without one. A star's surface draws at once, in its star's colour until it has a
-texture (see "Stars"). Its
-sphere is still gathered from the moment the surface is resident, so the
-anchor, the altitude and the surface floor see the body before it is drawn.
+without one. A star's surface draws at once, in its star's colour until it has
+an image (see "Stars"). Its
+sphere is still gathered from the moment the surface is resident, whatever its
+resource, so the anchor, the altitude and the surface floor see the body before
+it is drawn.
 
 **Pixel gates.** At the flatten seam each body is measured by its drawn
 diameter in pixels (`Sphere_Pixels`, using the pixels per radian at
@@ -609,10 +621,11 @@ asked for this frame are released and `Frame_End` lets the manager free what
 has gone unused long enough. `VIEWPORT::Deactivate` releases every hold.
 "Big enough" depends only on size and distance, never on view direction:
 
-- A body's surface asks for its texture once its sphere passes the sphere
-  pixel gate (a star's always). A planet's or moon's sphere is drawn only with
-  its texture; a star's is drawn at once, in its temperature's colour until the
-  texture arrives.
+- A body's surface asks for its resource once its sphere passes the sphere
+  pixel gate (a star's always). A planet's or moon's sphere is drawn only when
+  the resource is an image; a star's is drawn at once, in its temperature's
+  colour until an image arrives. The surface is also gathered as a model
+  (below), which draws the resource when it is a model or a tileset.
 - A ring asks for its texture as described under "Rings".
 - Any other node with a resource (or a model of its own) is gathered as a
   `MODEL_BUILD` with its bound radius in metres: the distance from its origin
@@ -707,7 +720,10 @@ does not hide the GLBs under it. A content URL that is itself a tileset is
 walked the same way. Content URLs are resolved with `UrlResolve::Resolve_Tile`,
 which also keeps the base's `session` and `key` query parameters on a
 same-origin result that does not name them (Google's tiles reject a request
-without either); no other URL is changed this way.
+without either); no other URL is changed this way. Content is asked for as
+`kRESOURCE_READ_TILE`, so it is lit by the scene's lights even where its
+materials say unlit, as photogrammetry's do (their daylight is baked in): a
+planet's ground is lit by its star.
 
 Holds live in `m_mapHold_Tile`, per node and then per URL, each with its
 meshes' renderer slots (`TILE_HOLD::aDrawIx`) and when the selection last
@@ -776,10 +792,13 @@ renders 1:1, so its planets sit AU (~1e11 m) away and a fixed intensity would fa
 to nothing. At the flatten seam its intensity is set from the camera's distance
 `d` to the star, clamped to `[1, STAR_REF_MAX = 1e13]` metres: `I = E * d^2`,
 with `E = E0 * (STAR_REF_AU / d)^STAR_FALLOFF` and `E0 = fIntensity * STAR_GAIN`
-(`STAR_GAIN = 10.0`, `STAR_REF_AU` = 1 AU, `STAR_FALLOFF = 0.4`). The `d^2`
+(`STAR_GAIN = 35.0`, `STAR_REF_AU` = 1 AU, `STAR_FALLOFF = 0.5`). With the
+Sun's `fIntensity` (0.09), `E0` is about pi lux: under Filament's diffuse
+shading (albedo / pi, exposure 1), a surface facing the Sun from Earth's
+distance shows in its texture's own colour. The `d^2`
 cancels the `1/r^2` at the camera, so bodies near the camera, the only ones big
-enough to see, are lit at `E`: `E0` at Earth's distance, about half of that at
-Jupiter, two fifths at Saturn and under a quarter at Pluto. The true inverse square (a power of 2) would leave the
+enough to see, are lit at `E`: `E0` at Earth's distance, about two fifths of
+that at Jupiter, a third at Saturn and a sixth at Pluto. The true inverse square (a power of 2) would leave the
 outer planets black under Halogen's fixed exposure. The distance changes smoothly,
 so the light never jumps. The ceiling keeps a star seen from galaxy scale from
 overflowing float32. See `Viewport.md` "Lighting" for the ANARI side.

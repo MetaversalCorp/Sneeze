@@ -17,7 +17,6 @@
 
 #include <atomic>
 #include <cmath>
-#include <unordered_map>
 
 using namespace SNEEZE;
 using namespace ECLIPS3;
@@ -453,11 +452,6 @@ public:
    CAMERA                  m_Camera;
    bool                    m_bCamera_Active = false;
 
-   // Fabric root world matrices, published by the compositor, read by a guest
-   // camera call. Keyed by fabric index.
-   std::mutex                              m_mxFabric;
-   std::unordered_map<uint64_t, DMATRIX44> m_mapFabric;
-
    // Presentation (set from any thread, read by the compositor). The clock
    // read m_ttBase at m_tpBase and advances at m_fTimeScale from there.
    mutable std::mutex                    m_mxPresent;
@@ -838,19 +832,6 @@ bool VIEWPORT::Reorient_Consume ()
    return m_pImpl->m_bReorient.exchange (false);
 }
 
-// Where the quaternion sends identity +X, the look direction.
-static void Quat_X (const double aRotation[4], double aForward[3])
-{
-   double dX = aRotation[0];
-   double dY = aRotation[1];
-   double dZ = aRotation[2];
-   double dW = aRotation[3];
-
-   aForward[0] = 1.0 - 2.0 * (dY * dY + dZ * dZ);
-   aForward[1] = 2.0 * (dW * dZ + dX * dY);
-   aForward[2] = 2.0 * (dX * dZ - dW * dY);
-}
-
 static void Quat_From_Forward (double dX, double dY, double dZ, double aRotation[4])
 {
    double dLen = std::sqrt (dX * dX + dY * dY + dZ * dZ);
@@ -887,140 +868,6 @@ static void Quat_From_Forward (double dX, double dY, double dZ, double aRotation
       aRotation[2] = dQz / dNorm;
       aRotation[3] = dW  / dNorm;
    }
-}
-
-void VIEWPORT::Fabric_Frames (const uint64_t* atwFabricIx, const DMATRIX44* amWorld, int nFrame)
-{
-   std::lock_guard<std::mutex> guard (m_pImpl->m_mxFabric);
-
-   m_pImpl->m_mapFabric.clear ();
-
-   for (int n = 0; n < nFrame; n++)
-      m_pImpl->m_mapFabric[atwFabricIx[n]] = amWorld[n];
-}
-
-// Rewrites a world pose into the fabric root's frame. False, and the pose left
-// alone, when that root's matrix is not published or cannot be inverted.
-static bool Pose_To_Fabric (const std::unordered_map<uint64_t, DMATRIX44>& mapFabric, std::mutex& mxFabric, uint64_t twFabricIx, double aPosition[3], double aRotation[4])
-{
-   DMATRIX44 mWorld;
-   bool      bFrame = false;
-
-   {
-      std::lock_guard<std::mutex> guard (mxFabric);
-      std::unordered_map<uint64_t, DMATRIX44>::const_iterator it = mapFabric.find (twFabricIx);
-
-      if (it != mapFabric.end ()  &&  it->second.Determinant () != 0.0)
-      {
-         mWorld = it->second;
-         bFrame = true;
-      }
-   }
-
-   if (bFrame)
-   {
-      DMATRIX44 mInv = mWorld.Inverse ();
-      double    aFwd[3];
-
-      Quat_X (aRotation, aFwd);
-
-      DPOINT3  pEye = mInv * DPOINT3 { aPosition[0], aPosition[1], aPosition[2] };
-      DVECTOR3 vFwd = mInv * DVECTOR3 { aFwd[0], aFwd[1], aFwd[2] };
-
-      aPosition[0] = pEye.dX;
-      aPosition[1] = pEye.dY;
-      aPosition[2] = pEye.dZ;
-      Quat_From_Forward (vFwd.dX, vFwd.dY, vFwd.dZ, aRotation);
-   }
-
-   return bFrame;
-}
-
-void VIEWPORT::Camera_Fabric (uint64_t twFabricIx, double aPosition[3], double aRotation[4]) const
-{
-   Camera_Live (aPosition, aRotation);
-   Pose_To_Fabric (m_pImpl->m_mapFabric, m_pImpl->m_mxFabric, twFabricIx, aPosition, aRotation);
-}
-
-void VIEWPORT::Camera_Overlay (uint64_t twFabricIx, CAMERA& Camera) const
-{
-   CAMERA Pending;
-   double aPosition[3];
-   double aRotation[4];
-   bool   bPending = false;
-
-   // A pose a guest has written and the compositor has not taken yet wins over
-   // the live eye. It may be in another fabric's frame (or the world's), so it
-   // goes through world metres on its way into this fabric's.
-   if (Camera_Active (Pending)  &&  Camera_World (Pending))
-   {
-      aPosition[0] = Pending.aPosition[0];
-      aPosition[1] = Pending.aPosition[1];
-      aPosition[2] = Pending.aPosition[2];
-      aRotation[0] = Pending.aRotation[0];
-      aRotation[1] = Pending.aRotation[1];
-      aRotation[2] = Pending.aRotation[2];
-      aRotation[3] = Pending.aRotation[3];
-      bPending     = true;
-   }
-
-   if (!bPending)
-      Camera_Live (aPosition, aRotation);
-
-   if (twFabricIx != 0)
-      Pose_To_Fabric (m_pImpl->m_mapFabric, m_pImpl->m_mxFabric, twFabricIx, aPosition, aRotation);
-
-   Camera.aPosition[0] = aPosition[0];
-   Camera.aPosition[1] = aPosition[1];
-   Camera.aPosition[2] = aPosition[2];
-   Camera.aRotation[0] = aRotation[0];
-   Camera.aRotation[1] = aRotation[1];
-   Camera.aRotation[2] = aRotation[2];
-   Camera.aRotation[3] = aRotation[3];
-   Camera.twFabricIx   = twFabricIx;
-}
-
-bool VIEWPORT::Camera_World (CAMERA& Camera) const
-{
-   bool bReady = true;
-
-   if (Camera.twFabricIx != 0)
-   {
-      DMATRIX44 mWorld;
-      bool      bFrame = false;
-
-      {
-         std::lock_guard<std::mutex> guard (m_pImpl->m_mxFabric);
-         std::unordered_map<uint64_t, DMATRIX44>::const_iterator it = m_pImpl->m_mapFabric.find (Camera.twFabricIx);
-
-         if (it != m_pImpl->m_mapFabric.end ())
-         {
-            mWorld = it->second;
-            bFrame = true;
-         }
-      }
-
-      if (bFrame)
-      {
-         double aFwd[3];
-
-         Quat_X (Camera.aRotation, aFwd);
-
-         DPOINT3  pEye = mWorld * DPOINT3 { Camera.aPosition[0], Camera.aPosition[1], Camera.aPosition[2] };
-         DVECTOR3 vFwd = mWorld * DVECTOR3 { aFwd[0], aFwd[1], aFwd[2] };
-
-         Camera.aPosition[0] = pEye.dX;
-         Camera.aPosition[1] = pEye.dY;
-         Camera.aPosition[2] = pEye.dZ;
-         Quat_From_Forward (vFwd.dX, vFwd.dY, vFwd.dZ, Camera.aRotation);
-      }
-      else
-      {
-         bReady = false;
-      }
-   }
-
-   return bReady;
 }
 
 void VIEWPORT::Camera_Live (double aPosition[3], double aRotation[4]) const

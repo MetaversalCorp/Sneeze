@@ -28,6 +28,9 @@ const RESOURCE* pResource = pResource_Manager->Want (Hold, pCache, sUrl, kRESOUR
   becomes a `kRESOURCE_KIND_TILESET`. glTF/GLB/VRM bytes, and the GLB inside a
   b3dm, become a `kRESOURCE_KIND_MODEL`. Anything else is decoded by stb_image
   into a `kRESOURCE_KIND_TEXTURE`, RGBA8.
+  `kRESOURCE_READ_TILE` reads 3D Tiles content the same way, but builds
+  every glTF material lit (`KHR_materials_unlit` is ignored), so the scene's
+  lights shade it.
   `kRESOURCE_READ_ANIMATION` parses a VRMA file (`kRESOURCE_KIND_ANIMATION`).
   `kRESOURCE_READ_BYTES` keeps the file's bytes (`kRESOURCE_KIND_BYTES`,
   `paBytes`); the manager uses it for the files a glTF names.

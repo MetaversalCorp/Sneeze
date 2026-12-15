@@ -363,9 +363,10 @@ with orbit data).
 
 Neither a MAP_OBJECT nor a NODE holds its resource's texture or model. The
 compositor asks the `RESOURCE_MANAGER` for them each frame it draws the node
-and uses what comes back for that frame only (see `Control.md`). A body's
-surface or a ring takes its resource as a texture; any other node takes it as
-a model. A node's own model (`Model_Own`) is wrapped as a manager resource too,
+and uses what comes back for that frame only (see `Control.md`). A ring takes
+its resource as a texture. A body's surface draws whatever its resource is: an
+image wraps its sphere, a model or a 3D Tiles tileset draws in its frame. Any
+other node takes its resource as a model or a tileset. A node's own model (`Model_Own`) is wrapped as a manager resource too,
 so it is drawn and animated the same way.
 
 The animation state lives on the **NODE**. `Model_Bind` names the model drawn
@@ -586,7 +587,9 @@ connection info from the MSF payload) and delegates scene population to
 the browser. The browser manages the root node and all map objects on the
 fabric's behalf. The WASM code does not directly create or modify nodes
 in the branch — if it wants something changed, it sends a request to the
-map service, which pushes the change back through the browser.
+map service, which pushes the change back through the browser. The root object
+keeps its place in its parent from the database, but a fabric's root is drawn
+at the fabric's origin with no rotation (see "Fabric roots" in `Control.md`).
 
 **Proximity-driven lazy loading.** `MAPSVC` (`MapSvc.cpp`) does not load the
 whole map tree up front. The root's first tier always loads (so the view is
