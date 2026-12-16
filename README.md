@@ -418,7 +418,7 @@ The build itself runs the same gate in **offline** mode (no network): configurin
 
 `-Sync` is the one command that moves a checkout. For every dep in scope it:
 
-1. **Reconciles the checkout** to the manifest ref — a tag or SHA is fetched and checked out detached; a branch is fetched and **fast-forwarded** (never a hard reset, so local commits worked ahead of a branch are preserved; a genuinely diverged branch is left alone with a warning).
+1. **Reconciles the checkout** to the manifest ref — a tag or SHA is fetched and checked out detached; a branch is fetched and **fast-forwarded** (never a hard reset, so local commits worked ahead of a branch are preserved; a genuinely diverged branch is left alone with a warning). A shallow clone is reset to the remote tip, because a depth-1 history cannot prove the fast-forward.
 2. **Rebuilds in both Debug and Release** every dep that needs it: anything that moved, anything missing a build stamp, and anything that transitively depends on a dep being rebuilt (rebuilding a dep invalidates its dependents' cached libs, so they come along automatically).
 
 It is **resumable**: the rebuild set is scrubbed up front in both configs, so a build that fails partway leaves honest "not built" state, and re-running `-Sync` picks up exactly where it stopped rather than starting over.

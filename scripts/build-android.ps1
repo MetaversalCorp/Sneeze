@@ -57,7 +57,9 @@
 #                 dep invalidates its dependents' cached libs). A tag/SHA ref is fetched and
 #                 checked out; a branch ref is fetched and fast-forwarded (never a
 #                 hard reset -- local commits worked ahead of the branch are
-#                 preserved; a diverged branch is left as-is with a warning). This
+#                 preserved; a diverged branch is left as-is with a warning). A
+#                 shallow clone is reset to the remote tip: a depth-1 history
+#                 cannot prove the fast-forward. This
 #                 is the ONLY path that moves a checkout. With -Only <dep>, scope
 #                 is that dep + its transitive dependents (not its dependencies).
 #                 The rebuild set is scrubbed in the current config up front, so a build
@@ -500,7 +502,18 @@ function Sync-Dep ([string] $Dep) {
             $script:SyncMoved += $Dep
          }
          else {
-            Write-Warning "${Dep}: branch '$($pin.Ref)' cannot fast-forward (diverged); left as-is."
+            $shallow = (& git -C $pin.Repo rev-parse --is-shallow-repository 2>$null)
+            if ($shallow -eq 'true') {
+               # A depth-1 clone does not contain the commits between the old tip
+               # and the new one, so both ancestor checks fail on a fast-forward.
+               Write-Host "  [sync] $Dep shallow clone; resetting '$($pin.Ref)' -> $($remoteTip.Substring(0, [Math]::Min(10, $remoteTip.Length)))"
+               & git -C $pin.Repo checkout -B $pin.Ref "origin/$($pin.Ref)" 2>&1 | Write-Host
+               if ($LASTEXITCODE -ne 0) { Write-Error "Could not check out ${Dep} at origin/$($pin.Ref)"; exit 1 }
+               $script:SyncMoved += $Dep
+            }
+            else {
+               Write-Warning "${Dep}: branch '$($pin.Ref)' cannot fast-forward (diverged); left as-is."
+            }
          }
          return
       }
