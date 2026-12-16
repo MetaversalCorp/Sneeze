@@ -72,11 +72,17 @@
 //
 // The compositor keeps at most TILESET_LOAD_MAX content files loading at
 // once per tileset node (Cesium's maximumSimultaneousTileLoads), nearest
-// first. A load the selection stops asking for runs on for
+// first. Tiles in view take those slots before a sibling just outside the
+// view, and a sibling load counts against the same cap, so only the nearest
+// siblings start. A load the selection stops asking for runs on for
 // TILESET_HOLD_KEEP_SEC, so a turn does not throw away a file half fetched.
 // Loaded tiles the selection no longer draws are kept, up to
 // TILESET_HOLD_SPARE per node, least recently asked let go first, so looking
-// or stepping back does not reload them.
+// or stepping back does not reload them. Once the replacement tiles are
+// drawn and the renderer has admitted them, a parent kept underneath is no
+// longer asked for and joins that spare set. Spare holds are also released,
+// oldest first, while the tile models this viewport holds exceed
+// TILESET_MEMORY_MAX_MB.
 
 #define TILESET_SSE_MAX         32.0
 // Added to an out-of-view sibling's priority so it loads after every tile in view.
@@ -85,6 +91,7 @@
 #define TILESET_LOAD_MAX        20
 #define TILESET_HOLD_KEEP_SEC   5
 #define TILESET_HOLD_SPARE      2048
+#define TILESET_MEMORY_MAX_MB   512
 // Frames a replaced tile stays drawn while the renderer admits the tiles that
 // replace it (a few new meshes a frame). It is lowered towards the tileset
 // origin by a fraction of its own radius, between TILESET_LINGER_DROP_MIN_M
@@ -192,7 +199,10 @@ namespace SNEEZE
    // semi-axis, or tiles the eye can see would be skipped. dAltitude is the
    // eye's height above that body's surface, in the same metres (negative when
    // unknown). It floors the screen-space distance, and is 0 on the ground.
-   void Tileset_Select (const TILESET& Tileset, const ECLIPS3::DMATRIX44& mNode, const double adEye[3], double dPixelPerRad, double dOccluder, double dAltitude, const TILESET_FRUSTUM* pFrustum, FN_TILESET_CONTENT fnContent, FN_TILESET_HELD fnHeld, void* pUser, std::vector<TILESET_DRAW>& aDraw, double* pdReach);
+   // bKeepReplaced asks for a replaced parent while its children are drawn, so
+   // a child that has not arrived can fall back to it. Pass false once those
+   // children have been admitted.
+   void Tileset_Select (const TILESET& Tileset, const ECLIPS3::DMATRIX44& mNode, const double adEye[3], double dPixelPerRad, double dOccluder, double dAltitude, const TILESET_FRUSTUM* pFrustum, FN_TILESET_CONTENT fnContent, FN_TILESET_HELD fnHeld, void* pUser, std::vector<TILESET_DRAW>& aDraw, double* pdReach, bool bKeepReplaced);
 
    // Splits a b3dm payload (3D Tiles batched model: header, feature table,
    // batch table, then a GLB). pGlb points into pData. mPlacement is the

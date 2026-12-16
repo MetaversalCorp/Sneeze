@@ -2293,7 +2293,8 @@ namespace
    //
    // Display-time governor: the compositor reports the previous presented
    // frame's wall time (scene + submit + present, before the 60 Hz sleep).
-   // While unique geometry is still pending, admit four meshes per frame.
+   // While unique geometry is still pending, admit at least four meshes per
+   // frame, and more while the last frame stayed inside the time budget.
    // Skinned VRM copies stay at one instance per create frame. EndFrame
    // skips anariRenderFrame after any GPU create so Filament can present
    // the previous swapchain image on the next tick instead of stacking
@@ -2322,8 +2323,32 @@ namespace
 
       if (nPendingUnique > 0  ||  nPendingInstance > 0)
       {
+         // Rigid uploads may climb toward the ceiling while the last frame
+         // stayed inside the time budget. A slow frame halves the budget, and
+         // it does not fall below the streaming floor. Skinned copies stay at
+         // one instance a frame.
          if (nPendingUnique > 0)
-            nAdmitGeometry = MAX_MESH_CREATES_PER_FRAME;
+         {
+            if (nAdmitGeometry < MAX_MESH_CREATES_PER_FRAME)
+               nAdmitGeometry = MAX_MESH_CREATES_PER_FRAME;
+
+            if (dLastDisplaySeconds > TARGET_DISPLAY_SECONDS)
+            {
+               if (nAdmitCreatesLast > 0)
+               {
+                  nAdmitGeometry = nAdmitGeometry / 2;
+                  if (nAdmitGeometry < MAX_MESH_CREATES_PER_FRAME)
+                     nAdmitGeometry = MAX_MESH_CREATES_PER_FRAME;
+               }
+            }
+            else if (dLastDisplaySeconds > 0.0  &&  nAdmitCreatesLast > 0)
+            {
+               nAdmitGeometry += 2;
+               if (nAdmitGeometry > MAX_MESH_CREATES_CEILING)
+                  nAdmitGeometry = MAX_MESH_CREATES_CEILING;
+            }
+         }
+
          nAdmitInstance = MAX_MESH_INSTANCES_PER_FRAME;
       }
       else if (dLastDisplaySeconds > TARGET_DISPLAY_SECONDS)

@@ -714,12 +714,13 @@ just outside the view (but not past the horizon) has its own content asked
 for too, at `TILESET_SIBLING_PRIORITY` plus its distance so it loads after
 everything in view, and is not drawn: like 3DTilesRendererJS's
 `loadSiblings`, a turn then finds it loaded instead of uncovering a hole.
-A sibling is kept loading but takes none of the frame's load slots.
-This tile's content is asked for even while its children are drawn, so it
-stays loaded underneath them: a child that has not arrived falls back one
-level, not to a continent-sized ancestor. Google's coarsest tiles bulge up to
-about 27 km above sea level, so from near the ground only their edges face
-the eye.
+A sibling load counts against the frame's load slots, after the tiles in view.
+This tile's content is asked for while its children are drawn and the
+renderer is still admitting them, so it stays loaded underneath them: a child
+that has not arrived falls back one level, not to a continent-sized ancestor.
+Once those children have been admitted, the parent is no longer asked for.
+Google's coarsest tiles bulge up to about 27 km above sea level, so from near
+the ground only their edges face the eye.
 
 The renderer admits only a few new meshes a frame, so a tile can be ready
 before it is on screen. A tile that was drawn and is no longer selected stays
@@ -753,14 +754,18 @@ asked for it. A URL the node already holds is asked again every frame it is
 selected. Any other becomes a candidate with its priority (the eye's distance
 to the tile's volume); after the walk, candidates start nearest first while
 fewer than `TILESET_LOAD_MAX` (20) of the node's holds are loading for this
-frame (a failed load does not count, and neither does one the selection has
-turned away from or a prefetched sibling; those are still polled so they land
-or are dropped on their own). A hold still loading that has not
-been asked for in `TILESET_HOLD_KEEP_SEC` (5) is released, which drops its
-load. Loaded holds the selection does not draw are kept, up to
+frame. A failed load does not count, and neither does one the selection has
+turned away from. A prefetched sibling does count, so tiles in view take the
+slots first and only the nearest siblings start. Those turned-away loads are
+still polled so they land or are dropped on their own. A hold still loading
+that has not been asked for in `TILESET_HOLD_KEEP_SEC` (5) is released, which
+drops its load. Loaded holds the selection does not draw are kept, up to
 `TILESET_HOLD_SPARE` (2048) per node with the least recently asked released
 first, so turning or stepping back draws them again without reopening the
-file. A returned model
+file. Once the replacement tiles are drawn and the renderer has admitted
+them, a parent kept underneath is no longer asked for and joins that spare
+set. Spare holds are also released, oldest first, while the tile models this
+viewport holds exceed `TILESET_MEMORY_MAX_MB` (512). A returned model
 is drawn under the node's world frame times the tile's accumulated transform,
 with its own Y-up conversion still inside the model. `asset.gltfUpAxis` `"Z"`
 cancels that conversion. The tileset's root volume extends `dMaxReach` before

@@ -530,8 +530,9 @@ namespace SNEEZE
       // with the renderer slot of each of its meshes and when the selection
       // last asked for it, and when it was last drawn. A loading one not asked
       // for is released TILESET_HOLD_KEEP_SEC later; loaded ones not drawn are kept up to
-      // TILESET_HOLD_SPARE per node, oldest released first. Nodes are
-      // compared, never dereferenced.
+      // TILESET_HOLD_SPARE per node, oldest released first, and spare holds
+      // are also released while tile models exceed TILESET_MEMORY_MAX_MB.
+      // Nodes are compared, never dereferenced.
       // nFrameDrawn and mDrawn are the last frame this tile was selected and
       // its transform relative to the tileset node. A replaced tile stays up a
       // few frames, lowered, and mDrawn is composed with the node's current

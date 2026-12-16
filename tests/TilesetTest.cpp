@@ -136,7 +136,7 @@ static void Select (const SNEEZE::TILESET& Tileset, const double adEye[3], READY
    aDraw.clear ();
    Ready.aAsked.clear ();
    Ready.aPriority.clear ();
-   SNEEZE::Tileset_Select (Tileset, mNode, adEye, TILESET_SSE_MAX, dOccluder, dAltitude, Ready.pFrustum, Query_Ready, Query_Held, &Ready, aDraw, nullptr);
+   SNEEZE::Tileset_Select (Tileset, mNode, adEye, TILESET_SSE_MAX, dOccluder, dAltitude, Ready.pFrustum, Query_Ready, Query_Held, &Ready, aDraw, nullptr, true);
 }
 
 static void Test_Parse ()

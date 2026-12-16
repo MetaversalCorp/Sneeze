@@ -365,8 +365,10 @@ instance per skeleton so Halogen calls `setBones`. Placement uses the same
 instance commit (`setTransform`). Neither path rebinds the world's instance
 array. Base-color textures are
 uploaded once per unique CPU pixel pointer (`mapTexture`) and held by the shared
-group. New unique geometry is **admitted** four uploads per frame while any unique
-mesh is still pending (`nAdmitGeometry = 4`, matching texture cap). Skinned copies
+group. New unique geometry is **admitted** at least four uploads per frame while any unique
+mesh is still pending (`nAdmitGeometry` starts at 4, matching the texture cap).
+While the last frame stayed inside the time budget the budget climbs by 2, up to
+32. A slow frame halves it, and it does not fall below 4. Skinned copies
 stay at **one instance per create frame**. After any geometry, instance, or
 texture create, `EndFrame` skips `anariRenderFrame` and presents on the next
 tick so Filament does not stack `Builder.skinning` work until presents drop

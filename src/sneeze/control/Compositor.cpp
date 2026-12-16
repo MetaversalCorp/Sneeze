@@ -2437,8 +2437,8 @@ static eTILESET_CONTENT Tile_Content (const std::string& sUrl, double dPriority,
       VIEWPORT::COMPOSITOR_STATE::TILE_HOLD& Tile      = it->second;
       const RESOURCE*                        pResource = Tile.Hold.pResource ? Tile.Hold.pResource : pQuery->pManager->Want (Tile.Hold, pQuery->pCache, sUrl, kRESOURCE_READ_TILE);
 
-      // A prefetched sibling is kept loading but is not on screen, so it does
-      // not take one of this frame's load slots.
+      // A prefetched sibling is kept loading but is not on screen. It still
+      // counts against the load slots; tiles in view take those slots first.
       if (dPriority < TILESET_SIBLING_PRIORITY)
          Tile.Hold.nFrame = pQuery->pState->m_nFrame;
       Tile.tpAsked = pQuery->tpNow;
@@ -2604,8 +2604,9 @@ static void Session_Recover (VIEWPORT::COMPOSITOR_STATE& rState, RESOURCE_MANAGE
 // Walks a 3D Tiles tileset for this node and draws the GLBs the camera's
 // distance selects. Each content URL is its own hold, asked again every frame
 // it is still wanted. New loads start nearest first, while fewer than
-// TILESET_LOAD_MAX of this node's are loading.
-static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset, VIEWPORT::COMPOSITOR_STATE& rState, RESOURCE_MANAGER* pResource_Manager, const DPOINT3& dp3Eye, double dPixelPerRad, double dAltitude, const TILESET_FRUSTUM* pFrustum, std::vector<MESH_BUILD>& aMesh, double& dMaxReach)
+// TILESET_LOAD_MAX of this node's are loading. A sibling just outside the
+// view counts against that cap, so in-view tiles take the slots first.
+static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset, VIEWPORT::COMPOSITOR_STATE& rState, RESOURCE_MANAGER* pResource_Manager, bool bStreaming, const DPOINT3& dp3Eye, double dPixelPerRad, double dAltitude, const TILESET_FRUSTUM* pFrustum, std::vector<MESH_BUILD>& aMesh, double& dMaxReach)
 {
    NODE*          pNode      = Model_Build.pNode;
    FABRIC*        pFabric    = pNode->Fabric ();
@@ -2623,7 +2624,7 @@ static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset
    Query.pmapHold = &mapHold;
    Query.tpNow    = std::chrono::steady_clock::now ();
 
-   Tileset_Select (Tileset, Model_Build.mWorld, adEye, dPixelPerRad, Body_Occluder (pNode), dAltitude, pFrustum, Tile_Content, Tile_Held, &Query, aDraw, &dReach);
+   Tileset_Select (Tileset, Model_Build.mWorld, adEye, dPixelPerRad, Body_Occluder (pNode), dAltitude, pFrustum, Tile_Content, Tile_Held, &Query, aDraw, &dReach, bStreaming);
    if (dReach > dMaxReach)
       dMaxReach = dReach;
 
@@ -2633,10 +2634,10 @@ static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset
 
       if (Hold.pResource == nullptr  &&  Hold.nFrame != rState.m_nFrame)
          pResource_Manager->Want (Hold, Query.pCache, Entry.first, kRESOURCE_READ_TILE);
-      // A download the view has turned away from keeps going, but it does not
-      // take one of this frame's slots. Otherwise a turn waits behind tiles
-      // that are no longer on screen.
-      if (Hold.nFrame == rState.m_nFrame  &&  Hold.pResource == nullptr  &&  !pResource_Manager->IsFailed (Hold))
+      // A sibling asked this frame is still loading even though it does not
+      // stamp nFrame. A load the selection has turned away from keeps an
+      // older tpAsked and does not take a slot.
+      if (Hold.pResource == nullptr  &&  !pResource_Manager->IsFailed (Hold)  &&  (Hold.nFrame == rState.m_nFrame  ||  Entry.second.tpAsked == Query.tpNow))
          nLoading++;
    }
 
@@ -2651,11 +2652,9 @@ static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset
          pResource_Manager->Want (Tile.Hold, Query.pCache, Candidate.sUrl, kRESOURCE_READ_TILE);
          Tile.tpAsked = Query.tpNow;
          if (Candidate.dPriority < TILESET_SIBLING_PRIORITY)
-         {
             Tile.Hold.nFrame = rState.m_nFrame;
-            if (Tile.Hold.pResource == nullptr)
-               nLoading++;
-         }
+         if (Tile.Hold.pResource == nullptr)
+            nLoading++;
       }
    }
 
@@ -2755,6 +2754,22 @@ static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset
 
          Emit (Tile, mTile);
          Tile.Hold.nFrame = rState.m_nFrame;
+      }
+   }
+
+   // A parent kept underneath its children stays asked while those children
+   // are still being admitted, so a child that has not arrived can fall back
+   // to it. Once the renderer has admitted the replacement, the parent is no
+   // longer asked and joins the spare holds.
+   if (!bStreaming)
+   {
+      for (std::pair<const std::string, VIEWPORT::COMPOSITOR_STATE::TILE_HOLD>& Entry : mapHold)
+      {
+         VIEWPORT::COMPOSITOR_STATE::TILE_HOLD& Tile = Entry.second;
+         bool bLinger = Tile.nFrameDrawn != 0  &&  Tile.nFrameDrawn != rState.m_nFrame  &&  rState.m_nFrame - Tile.nFrameDrawn <= TILESET_LINGER_FRAMES;
+
+         if (Tile.Hold.nFrame == rState.m_nFrame  &&  Tile.Hold.pResource != nullptr  &&  Tile.nFrameDrawn != rState.m_nFrame  &&  !bLinger)
+            Tile.Hold.nFrame = 0;
       }
    }
 }
@@ -2870,7 +2885,7 @@ static void External_Emit (NODE* pNode, const GLTF_RENDER_MODEL* pModel, const D
 // resource from the resource manager once that has been built as a model,
 // with any VRMA animation retargeted onto it. A node too small to draw is not
 // asked for; its holds are released at the end of the frame.
-static void Model_Emit (const MODEL_BUILD& Model_Build, VIEWPORT::COMPOSITOR_STATE& rState, RESOURCE_MANAGER* pResource_Manager, VIEWPORT* pViewport, const DPOINT3& dp3Eye, double dPixelPerRad, double dAltitude, const TILESET_FRUSTUM* pFrustum, bool bPoseReady, std::vector<MESH_BUILD>& aMesh, double& dMaxReach)
+static void Model_Emit (const MODEL_BUILD& Model_Build, VIEWPORT::COMPOSITOR_STATE& rState, RESOURCE_MANAGER* pResource_Manager, VIEWPORT* pViewport, bool bStreaming, const DPOINT3& dp3Eye, double dPixelPerRad, double dAltitude, const TILESET_FRUSTUM* pFrustum, bool bPoseReady, std::vector<MESH_BUILD>& aMesh, double& dMaxReach)
 {
    NODE*           pNode     = Model_Build.pNode;
    const RESOURCE* pResource = pNode->Model_Own ();
@@ -2885,7 +2900,7 @@ static void Model_Emit (const MODEL_BUILD& Model_Build, VIEWPORT::COMPOSITOR_STA
    }
 
    if (pResource  &&  pResource->eKind == kRESOURCE_KIND_TILESET  &&  pResource->pTileset != nullptr)
-      Tileset_Emit (Model_Build, *pResource->pTileset, rState, pResource_Manager, dp3Eye, dPixelPerRad, dAltitude, pFrustum, aMesh, dMaxReach);
+      Tileset_Emit (Model_Build, *pResource->pTileset, rState, pResource_Manager, bStreaming, dp3Eye, dPixelPerRad, dAltitude, pFrustum, aMesh, dMaxReach);
    else if (pResource  &&  pResource->eKind == kRESOURCE_KIND_MODEL)
    {
       const RESOURCE*    pRetarget = nullptr;
@@ -4892,7 +4907,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
 
       // Models draw before the reach is taken, since they extend it.
       for (const MODEL_BUILD& Model_Build : aModelBuild)
-         Model_Emit (Model_Build, rState, pResource_Manager, pViewport, dp3Eye, dPixelPerRad, Tile_Altitude (Model_Build.pNode, aFrameBuild, dp3Eye), &Frustum, bPoseReady, aMeshBuild, dMaxReach);
+         Model_Emit (Model_Build, rState, pResource_Manager, pViewport, pRenderer->Mesh_Streaming (), dp3Eye, dPixelPerRad, Tile_Altitude (Model_Build.pNode, aFrameBuild, dp3Eye), &Frustum, bPoseReady, aMeshBuild, dMaxReach);
 
       // Collapse/Expand drain after EndFrame. Collapsed meshes are omitted from
       // this frame's submit list so incremental ANARI sync releases their
@@ -5649,8 +5664,12 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       // it is asked for again soon, and is let go otherwise. Loaded tiles not
       // drawn this frame are kept up to TILESET_HOLD_SPARE per node, so
       // turning or stepping back draws them without opening the file again.
+      // Spare holds are also released, oldest first, while the tile models
+      // this viewport holds exceed TILESET_MEMORY_MAX_MB.
       std::chrono::steady_clock::time_point tpTile_Now = std::chrono::steady_clock::now ();
       std::vector<std::pair<std::chrono::steady_clock::time_point, std::string>> aSpare;
+      std::unordered_set<const SNEEZE::RESOURCE*>                                setTile;
+      size_t                                                                     nBytes_Tile = 0;
 
       for (auto itNode = rState.m_mapHold_Tile.begin (); itNode != rState.m_mapHold_Tile.end ();)
       {
@@ -5694,6 +5713,65 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
             itNode = rState.m_mapHold_Tile.erase (itNode);
          else
             ++itNode;
+      }
+
+      nBytes_Tile = 0;
+      setTile.clear ();
+      for (auto& NodeHold : rState.m_mapHold_Tile)
+      {
+         for (auto& Entry : NodeHold.second)
+         {
+            if (Entry.second.Hold.pResource != nullptr  &&  setTile.insert (Entry.second.Hold.pResource).second)
+               nBytes_Tile += Entry.second.Hold.pResource->nBytes;
+         }
+      }
+
+      while (nBytes_Tile > static_cast<size_t> (TILESET_MEMORY_MAX_MB) * 1024 * 1024)
+      {
+         const NODE* pNode_Old  = nullptr;
+         std::string sUrl_Old;
+         std::chrono::steady_clock::time_point tpOld = tpTile_Now;
+         bool        bFound = false;
+
+         for (auto& NodeHold : rState.m_mapHold_Tile)
+         {
+            for (auto& Entry : NodeHold.second)
+            {
+               VIEWPORT::COMPOSITOR_STATE::TILE_HOLD& Tile = Entry.second;
+
+               if (Tile.Hold.nFrame != rState.m_nFrame  &&  Tile.Hold.pResource != nullptr  &&  (!bFound  ||  Tile.tpAsked < tpOld))
+               {
+                  pNode_Old = NodeHold.first;
+                  sUrl_Old  = Entry.first;
+                  tpOld     = Tile.tpAsked;
+                  bFound    = true;
+               }
+            }
+         }
+
+         if (bFound)
+         {
+            auto itNode = rState.m_mapHold_Tile.find (pNode_Old);
+            auto it     = itNode->second.find (sUrl_Old);
+
+            pResource_Manager->Release (it->second.Hold);
+            itNode->second.erase (it);
+            if (itNode->second.empty ())
+               rState.m_mapHold_Tile.erase (itNode);
+
+            nBytes_Tile = 0;
+            setTile.clear ();
+            for (auto& NodeHold : rState.m_mapHold_Tile)
+            {
+               for (auto& Entry : NodeHold.second)
+               {
+                  if (Entry.second.Hold.pResource != nullptr  &&  setTile.insert (Entry.second.Hold.pResource).second)
+                     nBytes_Tile += Entry.second.Hold.pResource->nBytes;
+               }
+            }
+         }
+         else
+            nBytes_Tile = 0;
       }
 
       for (auto itNode = rState.m_mapHold_External.begin (); itNode != rState.m_mapHold_External.end ();)
