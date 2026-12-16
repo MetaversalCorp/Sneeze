@@ -683,7 +683,7 @@ bound, or the body's own when it has no surface child). Inside a volume the
 gap is 0, which would refine to the leaves from any height; the altitude holds
 the coarser tile until the eye is nearer the ground. On the ground the
 altitude is 0, so the leaves are selected. With no body in this frame's walk
-the altitude is not applied. The cutoff is `TILESET_SSE_MAX` (64). A 2.0 tileset's geometric error is already metres and is not
+the altitude is not applied. The cutoff is `TILESET_SSE_MAX` (32). A 2.0 tileset's geometric error is already metres and is not
 scaled, and the tileset's own error hides the whole tree while it is at or
 under that cutoff. Above the cutoff the tile refines. A
 finer level that is already loaded stays until the error falls under half of

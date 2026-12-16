@@ -44,9 +44,9 @@
 // (EXT_geospatial_crs) is refused. Implicit tiling is not walked.
 //
 // Selection is Cesium's base traversal. A tile refines when
-// geometricError * pixelsPerRadian / distance exceeds TILESET_SSE_MAX (64,
-// four times Cesium's maximumScreenSpaceError of 16, so two levels coarser
-// and about a sixteenth of the tiles). distance is the metres from the eye to
+// geometricError * pixelsPerRadian / distance exceeds TILESET_SSE_MAX (32,
+// twice Cesium's maximumScreenSpaceError of 16, so one level coarser
+// and about a quarter of the tiles). distance is the metres from the eye to
 // the bounding volume, and at least the eye's altitude above the body when
 // that altitude is given. Inside a volume the gap is 0, which would refine
 // to the leaves from any height; the altitude holds the coarser tile until
@@ -78,7 +78,7 @@
 // TILESET_HOLD_SPARE per node, least recently asked let go first, so looking
 // or stepping back does not reload them.
 
-#define TILESET_SSE_MAX         64.0
+#define TILESET_SSE_MAX         32.0
 // Added to an out-of-view sibling's priority so it loads after every tile in view.
 #define TILESET_SIBLING_PRIORITY 1.0e15
 #define TILESET_SSE_HYSTERESIS  0.5
