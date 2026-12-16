@@ -512,6 +512,10 @@ namespace SNEEZE
 
       uint64_t                             m_nFrame              = 0;
 
+      // Terrestrial cull ratio for this tab (see Cull_Terrestrial_Adjust).
+      // 0 means the next frame starts it at TERRESTRIAL_LOAD_ANGULAR_RATIO.
+      double                               m_dCull_Terrestrial   = 0.0;
+
       std::unordered_map<uint64_t, double>        m_mapExtent;
       std::unordered_map<uint64_t, TRAIL_CACHE>   m_mapTrail;
       std::unordered_map<uint64_t, SURFACE_CACHE> m_mapSurface;

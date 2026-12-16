@@ -868,8 +868,29 @@ static constexpr double PROXIMITY_UNLOAD_ANGULAR_RATIO = 0.01;
 // viewing distance. Lower = finer detail but heavier traversal (expanding more of
 // the frustum per frame); higher = coarser but lighter. 0.05 keeps county- and
 // town-scale tiles resident at comfortable zoom; drop toward 0.01 for maximum
-// detail. Kept >= PROXIMITY_UNLOAD_ANGULAR_RATIO so the hysteresis band is valid.
+// detail. This is the finest terrestrial cull. The walk raises it while more than
+// TERRESTRIAL_NODE_MAX terrestrial nodes are resident, and lowers it back
+// toward this value when the count falls. A terrestrial node loads at the
+// current ratio and unloads at TERRESTRIAL_UNLOAD_FRACTION of that ratio, so a
+// tile sitting on the load threshold does not blink. See Cull_Terrestrial_Adjust.
 static constexpr double TERRESTRIAL_LOAD_ANGULAR_RATIO = 0.05;
+
+// Unload ratio as a fraction of the current terrestrial cull. 0.2 keeps the
+// original 0.05 / 0.01 band, and the band rises with the adaptive cull so a
+// tighter cull still unloads tiles.
+static constexpr double TERRESTRIAL_UNLOAD_FRACTION = 0.2;
+
+// Resident terrestrial nodes the cull tries to stay under. Above this the cull
+// ratio rises; under half of it the ratio eases back toward
+// TERRESTRIAL_LOAD_ANGULAR_RATIO.
+static constexpr int TERRESTRIAL_NODE_MAX = 4096;
+
+// Ceiling on the adaptive terrestrial cull. A node the eye is inside of still
+// passes, whatever the ratio.
+static constexpr double TERRESTRIAL_CULL_MAX = 2.0;
+
+static constexpr double TERRESTRIAL_CULL_RAISE = 1.08;
+static constexpr double TERRESTRIAL_CULL_EASE  = 0.97;
 
 // Drawable leaf bodies (star / planet / moon / debris) get their own appear /
 // persist thresholds on their true radius. The system thresholds above would
@@ -2932,7 +2953,46 @@ static void Model_Emit (const MODEL_BUILD& Model_Build, VIEWPORT::COMPOSITOR_STA
    }
 }
 
-static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, double dSpread, SNEEZE::ENGINE* pEngine, std::vector<SPHERE_BUILD>& aSphere, std::vector<TRAIL_BUILD>& aTrail_Build, std::vector<GUIDE_BUILD>& aGuide, std::vector<LIGHT_BUILD>& aLight, std::vector<BOX_BUILD>& aBox, std::vector<PANEL_BUILD>& aPanel, std::vector<MODEL_BUILD>& aModel, std::vector<RING_BUILD>& aRing, std::vector<BOUND_BUILD>& aBound, std::vector<FRAME_BUILD>& aFrame, std::vector<LABEL_BUILD>& aLabel, double& dMaxReach, const DPOINT3& dp3EyeMetre, double dAngularRatio, std::vector<std::pair<CONTAINER*, uint64_t>>& aExpand, std::vector<std::pair<CONTAINER*, uint64_t>>& aCollapse, bool bGuides_Body, bool bGuides_Orbit, bool bLabels_Body, std::unordered_map<uint64_t, double>& mapExtent)
+static int Terrestrial_Count (NODE* pNode)
+{
+   int nCount = 0;
+
+   if (pNode)
+   {
+      if (pNode->Map_Object ()  &&  pNode->Map_Object ()->m_wClass == RMAP::MAP::MAP_OBJECT_CLASS_TERRESTRIAL)
+         nCount++;
+
+      for (int i = 0; i < pNode->Node_Count (); i++)
+         nCount += Terrestrial_Count (pNode->Child (i));
+
+      FABRIC* pAttached = pNode->Fabric_Attachment ();
+
+      if (pAttached  &&  pAttached->Node_Root ())
+         nCount += Terrestrial_Count (pAttached->Node_Root ());
+   }
+
+   return nCount;
+}
+
+static void Cull_Terrestrial_Adjust (double& dCull, int nNode)
+{
+   if (nNode > TERRESTRIAL_NODE_MAX)
+   {
+      dCull *= TERRESTRIAL_CULL_RAISE;
+
+      if (dCull > TERRESTRIAL_CULL_MAX)
+         dCull = TERRESTRIAL_CULL_MAX;
+   }
+   else if (nNode < TERRESTRIAL_NODE_MAX / 2  &&  dCull > TERRESTRIAL_LOAD_ANGULAR_RATIO)
+   {
+      dCull *= TERRESTRIAL_CULL_EASE;
+
+      if (dCull < TERRESTRIAL_LOAD_ANGULAR_RATIO)
+         dCull = TERRESTRIAL_LOAD_ANGULAR_RATIO;
+   }
+}
+
+static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, double dSpread, SNEEZE::ENGINE* pEngine, std::vector<SPHERE_BUILD>& aSphere, std::vector<TRAIL_BUILD>& aTrail_Build, std::vector<GUIDE_BUILD>& aGuide, std::vector<LIGHT_BUILD>& aLight, std::vector<BOX_BUILD>& aBox, std::vector<PANEL_BUILD>& aPanel, std::vector<MODEL_BUILD>& aModel, std::vector<RING_BUILD>& aRing, std::vector<BOUND_BUILD>& aBound, std::vector<FRAME_BUILD>& aFrame, std::vector<LABEL_BUILD>& aLabel, double& dMaxReach, const DPOINT3& dp3EyeMetre, double dAngularRatio, double dCull_Terrestrial, std::vector<std::pair<CONTAINER*, uint64_t>>& aExpand, std::vector<std::pair<CONTAINER*, uint64_t>>& aCollapse, bool bGuides_Body, bool bGuides_Orbit, bool bLabels_Body, std::unordered_map<uint64_t, double>& mapExtent)
 {
    RMAP::MAP::MAP_OBJECT* pObj = pNode->Map_Object ();
    WORLD_FRAME wfChild = frame;
@@ -3112,10 +3172,11 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
          }
          else if (pObj->m_wClass == RMAP::MAP::MAP_OBJECT_CLASS_TERRESTRIAL)
          {
-            // Surface quadtree tiles expand from much farther than system nodes
-            // so county / town / street tiers populate at normal zoom instead of
-            // bottoming out at county. See TERRESTRIAL_LOAD_ANGULAR_RATIO.
-            dLoadRatio = TERRESTRIAL_LOAD_ANGULAR_RATIO;
+            // Surface quadtree tiles use the tab's adaptive cull, with an unload
+            // band under it so a tile on the threshold stays loaded. See
+            // Cull_Terrestrial_Adjust.
+            dLoadRatio   = dCull_Terrestrial;
+            dUnloadRatio = dCull_Terrestrial * TERRESTRIAL_UNLOAD_FRACTION;
          }
 
          // Visible when the eye is inside the node's radius, or the node subtends
@@ -3151,6 +3212,21 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
                   else if (pNode->Node_Count () > 0)
                   {
                      aCollapse.push_back ({ pContainer, qwComposed });
+
+                     // The map root never collapses, so its children would stay
+                     // loaded and, because an unloading node is not descended,
+                     // never be asked to collapse themselves. Collapse each child too.
+                     if (pObj->m_wClass == RMAP::MAP::MAP_OBJECT_CLASS_TERRESTRIAL)
+                     {
+                        for (int iChild = 0; iChild < pNode->Node_Count (); iChild++)
+                        {
+                           NODE* pChild = pNode->Child (iChild);
+
+                           if (pChild  &&  pChild->Map_Object ()  &&  pChild->Node_Count () > 0)
+                              aCollapse.push_back ({ pContainer, OBJECTIX_COMPOSE (pChild->Map_Object ()->m_wClass, pChild->ObjectIx ()) });
+                        }
+                     }
+
                      bSkipChildren = true;
                   }
                }
@@ -3666,7 +3742,7 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
       {
          NODE* pChild = pNode->Child (i);
          if (pChild)
-            TraverseNode (pChild, wfChild, ttNow, dSpread, pEngine, aSphere, aTrail_Build, aGuide, aLight, aBox, aPanel, aModel, aRing, aBound, aFrame, aLabel, dMaxReach, dp3EyeMetre, dAngularRatio, aExpand, aCollapse, bGuides_Body, bGuides_Orbit, bLabels_Body, mapExtent);
+            TraverseNode (pChild, wfChild, ttNow, dSpread, pEngine, aSphere, aTrail_Build, aGuide, aLight, aBox, aPanel, aModel, aRing, aBound, aFrame, aLabel, dMaxReach, dp3EyeMetre, dAngularRatio, dCull_Terrestrial, aExpand, aCollapse, bGuides_Body, bGuides_Orbit, bLabels_Body, mapExtent);
       }
 
       // An attachment point spawns a child fabric; traverse it in this node's own
@@ -3674,7 +3750,7 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
       FABRIC* pAttached = pNode->Fabric_Attachment ();
 
       if (pAttached  &&  pAttached->Node_Root ())
-         TraverseNode (pAttached->Node_Root (), wfChild, ttNow, dSpread, pEngine, aSphere, aTrail_Build, aGuide, aLight, aBox, aPanel, aModel, aRing, aBound, aFrame, aLabel, dMaxReach, dp3EyeMetre, dAngularRatio, aExpand, aCollapse, bGuides_Body, bGuides_Orbit, bLabels_Body, mapExtent);
+         TraverseNode (pAttached->Node_Root (), wfChild, ttNow, dSpread, pEngine, aSphere, aTrail_Build, aGuide, aLight, aBox, aPanel, aModel, aRing, aBound, aFrame, aLabel, dMaxReach, dp3EyeMetre, dAngularRatio, dCull_Terrestrial, aExpand, aCollapse, bGuides_Body, bGuides_Orbit, bLabels_Body, mapExtent);
    }
 }
 
@@ -4620,6 +4696,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
          rState.m_dReach      = 0.0;
          rState.m_bFramed     = false;
          rState.m_mapExtent.clear ();
+         rState.m_dCull_Terrestrial = TERRESTRIAL_LOAD_ANGULAR_RATIO;
          rState.m_mapTrail.clear ();
          rState.m_mapSurface.clear ();
 
@@ -4764,7 +4841,12 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       if (pSomRoot)
       {
          WORLD_FRAME rootFrame;
-         TraverseNode (pSomRoot, rootFrame, ttNow, dSpread, pEngine, aSphereBuild, aTrail_Build, aGuide_Build, aLightBuild, aBoxBuild, aPanelBuild, aModelBuild, aRingBuild, aBoundBuild, aFrameBuild, aLabel_Build, dMaxReach, dp3EyeMetre, PROXIMITY_LOAD_ANGULAR_RATIO, aExpand, aCollapse, bGuides_Body, bGuides_Orbit, bLabels_Body, rState.m_mapExtent);
+         if (rState.m_dCull_Terrestrial < TERRESTRIAL_LOAD_ANGULAR_RATIO)
+            rState.m_dCull_Terrestrial = TERRESTRIAL_LOAD_ANGULAR_RATIO;
+
+         TraverseNode (pSomRoot, rootFrame, ttNow, dSpread, pEngine, aSphereBuild, aTrail_Build, aGuide_Build, aLightBuild, aBoxBuild, aPanelBuild, aModelBuild, aRingBuild, aBoundBuild, aFrameBuild, aLabel_Build, dMaxReach, dp3EyeMetre, PROXIMITY_LOAD_ANGULAR_RATIO, rState.m_dCull_Terrestrial, aExpand, aCollapse, bGuides_Body, bGuides_Orbit, bLabels_Body, rState.m_mapExtent);
+
+         Cull_Terrestrial_Adjust (rState.m_dCull_Terrestrial, Terrestrial_Count (pSomRoot));
       }
 
       // The eye rides with its root to where that node stands this frame (the

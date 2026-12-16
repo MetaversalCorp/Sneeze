@@ -354,9 +354,21 @@ the camera. A node is visible when the camera is inside it or its extent over
 distance exceeds the load ratio, and it unloads when the camera is outside it and
 the ratio drops under the unload ratio. The gap between the two ratios is
 hysteresis. The default ratios are `PROXIMITY_LOAD_ANGULAR_RATIO = 0.15` and
-`PROXIMITY_UNLOAD_ANGULAR_RATIO = 0.01`. Terrestrial tiles load at
-`TERRESTRIAL_LOAD_ANGULAR_RATIO = 0.05` so county, town, and street tiers
-populate at a normal viewing distance. A body (star, planet, moon, debris) uses
+`PROXIMITY_UNLOAD_ANGULAR_RATIO = 0.01`. Terrestrial tiles load at the tab's
+current cull ratio, which starts at `TERRESTRIAL_LOAD_ANGULAR_RATIO = 0.05`
+so county, town, and street tiers populate at a normal viewing distance, and
+unload at `TERRESTRIAL_UNLOAD_FRACTION` (0.2) of that ratio. The gap is the
+band that keeps a tile on the load threshold from blinking. The unload ratio
+rises with the cull, so a tighter cull still sheds tiles. A map-managed
+terrestrial node still inside the band is walked, so its children can unload
+on their own. A node under the unload ratio is not descended, and its children
+collapse on that frame. The map root never collapses, so when the root falls
+under the unload ratio each of its children is collapsed as well. After the walk,
+if more than `TERRESTRIAL_NODE_MAX` (4096) terrestrial nodes are resident, the
+ratio rises by `TERRESTRIAL_CULL_RAISE` (1.08), up to `TERRESTRIAL_CULL_MAX`
+(2). When the count is under half that maximum, the ratio eases back by
+`TERRESTRIAL_CULL_EASE` (0.97) toward 0.05. A node the eye is inside of still
+passes. A body (star, planet, moon, debris) uses
 `BODY_LOAD_ANGULAR_RATIO = 0.0009` / `BODY_UNLOAD_ANGULAR_RATIO = 0.0008`, and a
 planet, moon or debris system uses `BODY_SYSTEM_LOAD_ANGULAR_RATIO = 0.011` /
 `BODY_SYSTEM_UNLOAD_ANGULAR_RATIO = 0.01`, so a body appears and disappears at
