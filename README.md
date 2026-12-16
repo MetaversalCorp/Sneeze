@@ -572,7 +572,7 @@ A **ref** is a git tag (immutable), a raw commit SHA (immutable), or a branch na
 | websocketpp | `0.8.2` (tag) | [zaphoyd/websocketpp](https://github.com/zaphoyd/websocketpp) | Header-only WebSocket client layered on asio (used directly by `NETWORK`'s SOCKET, and by socket.io / RMAP) |
 | socket.io-client-cpp | `3b7be7e…` (commit) | [socketio/socket.io-client-cpp](https://github.com/socketio/socket.io-client-cpp) | Socket.IO client (`sioclient_tls`, TLS via BoringSSL; consumed by RMAP) |
 | RMAP | `main` (branch) | [MetaversalCorp/RMAP](https://github.com/MetaversalCorp/RMAP) | Realtime model-access / networking library (`RMAP.lib`, target `RMAP::RMAP`; folds in SB, REST, SocketIO service modules; linked into `Sneeze.lib`). Consumes Sneeze's copies of nlohmann/json, asio, websocketpp, BoringSSL, curl, and socket.io-client-cpp (full sharing — no re-fetch/rebuild). |
-| Map | `phase2-celestial` (branch, temporary until Phase 2 merges it to `main`) | [MetaversalCorp/Map](https://github.com/MetaversalCorp/Map) | Metaversal C++ library built on RMAP (`Map.lib`, target `Map::Map`; mirrors RMAP's full-sharing dependency policy — reuses Sneeze's RMAP + shared deps rather than rebuilding its own). |
+| Map | `main` (branch) | [MetaversalCorp/Map](https://github.com/MetaversalCorp/Map) | Metaversal C++ library built on RMAP (`Map.lib`, target `Map::Map`; mirrors RMAP's full-sharing dependency policy — reuses Sneeze's RMAP + shared deps rather than rebuilding its own). |
 
 ---
 

@@ -358,7 +358,7 @@ Refs below are copied from `deps/dependencies.json` (the authoritative source �
 | websocketpp | 0.8.2 (tag) | WebSocket client on asio (used directly by NETWORK's SOCKET; also dep of socketio/RMAP) |
 | socket.io-client-cpp | 3b7be7e… (commit) | Socket.IO client (dep of RMAP) |
 | RMAP | main (branch, Metaversal) | Realtime model-access/networking (`RMAP::RMAP`) |
-| Map | phase2-celestial (branch, Metaversal; temporary until Phase 2 merges it to main) | C++ library on RMAP (`Map::Map`) |
+| Map | main (branch, Metaversal) | C++ library on RMAP (`Map::Map`) |
 | XYZRP | main (branch, Metaversal; Gezundheit only, see "Gezundheit-only differences") | Map-service login protocol on RMAP (`RMAP::XYZRP`) |
 
 Build-time tools required: CMake 3.20+, C++17 compiler, Rust/Cargo (Wasmtime), Python 3 (**required by the build scripts themselves** — the manifest/`depgraph.py` tooling runs on every invocation — and by glslang codegen), Go + NASM (BoringSSL on Windows), Git.
@@ -1029,8 +1029,8 @@ read-product.sh, workflows and Jenkins/CI scripts. Artemis's
 `pkg/android/build-quest-apk.sh` passes `--quest`, which `build-apk.sh` does
 not handle yet.
 
-Both engines pin Map by branch (`phase2-celestial`); see "Commit state" for the
-commit the checkouts sit on.
+Both engines pin Map to `main`, which carries all the Phase 2 Map work; see
+"Commit state" for the commit the checkouts sit on.
 
 ### Phase 2 - where the plan lives
 
@@ -1093,7 +1093,7 @@ run by Dean on 2026-12-07 and committed.
   the fabric keys, the DB columns `Orbit_Spin_dtxPeriod`/`_dtxOrigin`, the map-service
   JSON keys); `tm` stays ticks since 1601 UTC. Old fabrics with `tmPeriod`/`tmOrigin`
   load without orbits. The live DB is migrated by `msf_convert\rename_dtx.sql`.
-- Map surface spin (`MAP_OBJECT_CELESTIAL::Rotation`, Map `phase2-celestial` `a8b5de4`)
+- Map surface spin (`MAP_OBJECT_CELESTIAL::Rotation`, Map `a8b5de4`)
   is now the contract's: angle = 2 pi frac ((dtxOrigin + ttNow) / |dtxPeriod|) in exact
   integer ticks about the body's +Z, negated for a negative (retrograde) period. The old
   W0 = `Orbit.dA` term and the 1601-based J2000 constant are gone (no surface carries
@@ -1274,7 +1274,7 @@ object's methods, not the compositor.
   The `solar_system` wasm test module (celestial nodes hard-coded in the module) and
   `tools/assets/msf/solar-system.*` were deleted from both engines.
 
-### Celestial type renumber (Map `phase2-celestial` `e7a2aa8`, committed + pushed with Dean's OK)
+### Celestial type renumber (Map `e7a2aa8`)
 
 | Type | Old | New |
 |---|---|---|
@@ -1288,11 +1288,7 @@ object's methods, not the compositor.
 | `SURFACE` | 17 | 20 |
 
 Types 0-12 unchanged (STARSYSTEM 9, STAR 10, PLANETSYSTEM 11, PLANET 12). The engines and
-the Artemis inspector use enum names, so they follow automatically. Sneeze's
-`deps/dependencies.json` Map pin moved from `main` to `phase2-celestial` (Gezundheit's
-manifest comment was updated to match; both manifests are identical). Dean confirmed people on the
-committed Sneeze/Rubidium keep the old Map until they pull - they don't pick it up
-automatically. Both engines were `-Sync`ed and rebuilt. Dean: "Sneeze & Gezundheit
+the Artemis inspector use enum names, so they follow automatically. Dean: "Sneeze & Gezundheit
 should be algorithmically identical when it comes to data interpretation."
 
 ### Per-tab presentation values (viewport) and the Settings sliders
@@ -1568,7 +1564,7 @@ The anchor file log (`anchor_diag.log`) was deleted from Gezundheit on 2026-12-0
 
 ### Commit state (2026-12-09)
 
-- **Pushed:** Map `phase2-celestial` `7d7a4e1` (2026-12-07) and Halogen
+- **Pushed:** Map `main` `fd6688a` (2026-12-16) and Halogen
   `v1.1.30` (`227bec9` on `master`, 2026-12-09: Yinch's `line-primitive`
   merged onto `v1.1.29`; both manifests pin it). Both checkouts of Map and of
   Halogen sit on those commits, built in Debug and Release.
