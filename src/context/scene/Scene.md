@@ -680,8 +680,12 @@ the WASM code is the driver.
 ## Threading
 
 SCENE uses `m_mxScene` (recursive_mutex) to protect the fabric map
-(`m_umpFabric` / `m_twFabricIx_Next`). The guard is held during `Fabric_Open`,
-`Fabric_Close`, `Fabric_Find`, and the fabric-creation block in `OnMsfReady`.
+(`m_umpFabric` / `m_twFabricIx_Next`). The guard is held for the map insert
+in `Fabric_Open`, the map erase in `Fabric_Close`, `Fabric_Find`, and the
+fabric-creation block in `OnMsfReady`. `Fabric_Close` drops the guard before
+deleting the fabric. The destructor closes the fabric's WASM instances and
+takes the store lock, while a timer or network delivery holds that lock
+across a guest call that re-enters `Fabric_Find`.
 
 CONTAINER uses `m_mxContainer` (recursive_mutex) to protect its node handle
 table (`m_umpNode` / `m_apMap_Object` / `m_twObjectIx_Next`). The guard is held

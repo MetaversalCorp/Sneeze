@@ -646,13 +646,18 @@ public:
       CONTAINER* pContainer = pFabric->Container ();
       uint64_t   twFabricIx = pFabric->FabricIx  ();
 
+      // Erase under the lock, then delete outside it. The destructor closes
+      // this fabric's WASM instances, and that takes the store lock. A timer
+      // or network delivery holds the store lock across the guest call, and
+      // the guest re-enters Fabric_Find, which takes m_mxScene. Deleting
+      // while m_mxScene is held inverts those two locks and hangs navigation.
       {
          std::lock_guard<std::recursive_mutex> guard (m_mxScene);
 
-         delete pFabric;
-
          m_umpFabric.erase (twFabricIx);
       }
+
+      delete pFabric;
 
       m_pContext->Container_Close (pContainer);
 
