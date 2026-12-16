@@ -134,6 +134,11 @@ MAPSVC::MAPSVC (CONTAINER* pContainer, uint64_t twFabricIx, const std::string& s
 
 MAPSVC::~MAPSVC ()
 {
+   // Stop socket replies before any listener is detached. An ack that lands
+   // in a destroyed subscription is what crashed a reload.
+   if (m_pImpl->m_pLnG)
+      m_pImpl->m_pLnG->Close_Wait ();
+
    // Detach Expand subscriptions, then Model_Close every handle we Model_Open'd.
    // pRMXOpen is the Node_Open pairing (closed here if Unregister did not run).
    // pRMXSub is Expand's attach of that same handle, or a second Model_Open when
