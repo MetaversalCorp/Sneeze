@@ -367,7 +367,12 @@ compositor asks the `RESOURCE_MANAGER` for them each frame it draws the node
 and uses what comes back for that frame only (see `Control.md`). A ring takes
 its resource as a texture. A body's surface draws whatever its resource is: an
 image wraps its sphere, a model or a 3D Tiles tileset draws in its frame. Any
-other node takes its resource as a model or a tileset. A node's own model (`Model_Own`) is wrapped as a manager resource too,
+other node takes its resource as a model or a tileset. `NODE::Model` copies
+the glTF/GLB bytes and builds the render model on a RESOURCE agent, so the
+wasm thread is not held for the parse. It returns once the build is posted.
+A parse failure is logged then, and the node keeps the model it already had.
+The compositor draws the new model only after the build publishes it. A
+node's own model (`Model_Own`) is wrapped as a manager resource too,
 so it is drawn and animated the same way.
 
 The animation state lives on the **NODE**. `Model_Bind` names the model drawn
@@ -573,7 +578,7 @@ every field. In a fabric's node tree the panel's keys sit on the node:
 | `nWidth`, `nHeight` | Raster size in CSS pixels. `0` on an axis follows the quad aspect. Both `0` uses a reference height of 512 and a width of `512 * aspect`. One axis set: the other follows aspect. Both set is exact, and the image stretches when that aspect differs from the quad. Each axis is capped at 4096, and `bDensity` is lowered until the raster (CSS size times density) also fits in 4096 on each axis. |
 | `bDensity` | `0` or `1` is 1x. `2`..`4` multiplies the raster and sets RmlUi's dp ratio. CSS `dp` keeps its layout and gains texels. CSS `px` is one texture pixel, so a `px` document does not get larger type from density; raise `nHeight` and the font size together, or author fonts in `dp`. |
 | `bScale` | `0` (default) is FOV size: height is `0.26` times this frame's scene reach in metres, width follows `Bound.x / Bound.y`. `Transform.Scale` is ignored. `1` is node size: metres are `Bound.xy` times the accumulated world-matrix column lengths (this node's scale composed with its ancestors). `Bound` stays the intrinsic size; scale multiplies it. Scale defaults to 1, so `sScale: "node"` makes the panel `Bound` metres. Both modes need `Bound.x` and `Bound.y` > 0. The quad is then placed submit-relative with the rest of the scene. |
-| `bBillboard` | `0` (default) looks at the eye with world up `(0,0,1)`. `1` looks at the eye and rolls so panel up matches the camera's screen up (the view-plane up, not world up). A look direction parallel to that up hint falls back to world up. `2` turns billboarding off and honors the node's world rotation. Position is the world translation in metres. |
+| `bBillboard` | `0` (default) looks at the eye with the current up (the same up the camera uses: a body's surface or nearest terrestrial object inside its atmosphere, otherwise the star system, galaxy, or universe). `1` looks at the eye and rolls so panel up matches the camera's screen up (the view-plane up, not the current up). A look direction parallel to that up hint falls back to an axis across the panel. `2` turns billboarding off and honors the node's world rotation. Position is the world translation in metres. |
 | `bFilter` | `0` (default) samples linearly across a mip chain, so a panel drawn smaller than its raster reads from a lower mip (steady glyphs while moving and at a distance). `1` is nearest, with no mips (texel-exact, blocky when enlarged, aliased when small). `2` samples linearly from the full-size level only (crisp at about one texel per screen pixel, swims when small); it uses Halogen's `mipmap` sampler extension, and other devices keep mipmaps. Other values are treated as `0`. A change on a live node rebuilds the panel's renderer entry. |
 
 The unit quad is `[-0.5, 0.5]` in XY with `+Z` as the normal, so the X column length is the full width. Panels do not contribute to `dMaxReach` (see `Control.md`).

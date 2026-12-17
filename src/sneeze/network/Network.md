@@ -243,6 +243,8 @@ blocking curl downloads.
 
 All FILE notifications (OnFileReady/OnFileFailed) are asynchronous — even for
 cached files, delivered via notify-only JOB_FETCH jobs to prevent re-entrancy.
+A cached asset stays READY between opens, so the next open does not reload
+the sidecar.
 
 ## Notifications (ICONTEXT)
 
@@ -351,17 +353,18 @@ When a FILE attaches to an ASSET that is already READY or FAILED, a notify-only
 `ASSET_FETCH` job is posted to the fetch pool instead of delivering the callback
 synchronously. This prevents re-entrancy during `File_Open` / `Initialize`.
 
-The notify-only path sets `m_bState = kASSET_STATE_FETCHING` while the job is
-in flight to prevent overlapping jobs from overwriting `m_pAsset_Fetch`. If
-additional FILEs attach during this window, they land in the FETCHING branch
-and wait. When the notify-only job fires, `Fetch_Complete` iterates **all**
-files in `m_apFiles` — not just the original requester — so every FILE that
-arrived during the window receives its SnapshotFinal, Notify_Changed, and
-listener callback.
+The asset stays READY or FAILED while that job is in flight. Each attaching
+FILE is queued, and one notify job delivers the queue: SnapshotFinal,
+Notify_Changed, and the listener callback for those files only. A FILE that
+attaches while the job is running joins the same queue. A real fetch that
+finishes clears the queue, because its completion already notified every open
+file.
 
-The trade-off: FILEs that piggy-back on a notify-only job inherit the same
-fetch timing and served-from-cache values as the original. This is a minor
-reporting approximation — the data they receive is identical.
+A READY asset stays in memory after its last FILE closes. The sidecar is
+written when the asset is destroyed, or when `Reset` marks it. The next open
+of that URL reuses the loaded meta and does not read the sidecar again. A
+FAILED asset is reset and dropped when its last FILE closes, so the next open
+tries the fetch again.
 
 ## WebSockets
 

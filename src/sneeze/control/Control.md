@@ -649,7 +649,9 @@ has gone unused long enough. `VIEWPORT::Deactivate` releases every hold.
   `Model_Emit` asks for it once it spans `MODEL_MIN_PX` (1) and keeps it until
   it falls under `PIXEL_GATE_HYSTERESIS` of that.
 
-**Models.** Once a node's resource comes back as a model (or it has its own,
+**Models.** A node whose world scale is zero draws nothing; fabrics hide a
+mesh that way, and a node-owned model would otherwise skip the size gate.
+Once a node's resource comes back as a model (or it has its own,
 `NODE::Model_Own`), `Model_Emit` asks for any `"vrma"` supplementary and its
 retarget, binds them with `NODE::Model_Bind` (a new model raises
 `VIEWPORT::Mesh_Notify` and is posed from the next frame), calls
@@ -754,8 +756,10 @@ After the walk, each tile draw whose bounds overlap a cut is clipped on the
 CPU (`Cut_Mesh`): triangles outside stay, triangles inside are dropped, and
 triangles that cross the prism are split, with position, normal, and UVs
 interpolated. Inner rings restore the part of the draw that lies inside them.
-The clipped buffers stay on the tile hold while the tile transform and the
-cuts stay the same, because the renderer keys geometry by pointer. Coarse
+The clipped buffers stay on the tile hold while the tile's pose relative to
+each cut, and the cuts themselves, stay the same, because the renderer keys
+geometry by pointer. A parent that turns, such as Earth, moves the tile and
+the cut together, so the relative pose holds and the clip is reused. Coarse
 parents and lingering tiles are clipped too, so an unclipped parent cannot
 fill the hole. The replacement mesh is an ordinary model draw and is not
 clipped. Stored tile models stay uncut.
@@ -796,7 +800,7 @@ billboard come from `PANEL_PROPERTIES` on the node (see `Scene.md`). The default
 is FOV size: height is `PANEL_FOV_HEIGHT` (0.26) times this frame's scene reach,
 and the width follows the `Bound` aspect. Node scale uses `Bound.xy` metres times the
 accumulated world-matrix scale, at 1:1. Billboard `0` looks at the eye with
-world up; `1` rolls to the camera's screen up; `2` keeps the node's rotation.
+the current up; `1` rolls to the camera's screen up; `2` keeps the node's rotation.
 The anchor is the node translation in real metres, made submit-relative with
 the rest of the scene.
 

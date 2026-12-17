@@ -368,12 +368,13 @@ uploaded once per unique CPU pixel pointer (`mapTexture`) and held by the shared
 group. New unique geometry is **admitted** at least four uploads per frame while any unique
 mesh is still pending (`nAdmitGeometry` starts at 4, matching the texture cap).
 While the last frame stayed inside the time budget the budget climbs by 2, up to
-32. A slow frame halves it, and it does not fall below 4. Skinned copies
-stay at **one instance per create frame**. After any geometry, instance, or
-texture create, `EndFrame` skips `anariRenderFrame` and presents on the next
-tick so Filament does not stack `Builder.skinning` work until presents drop
-to 1 Hz. A skipped present stays present-only until one lands. Unique texture
-uploads track the geometry cap. While unique
+32. A slow frame halves it, and it does not fall below 4. A rigid copy of
+geometry already on the GPU uses that same budget. Skinned copies stay at
+**one instance per create frame**. After a skinned create, `EndFrame` skips
+`anariRenderFrame` and presents on the next tick so Filament does not stack
+`Builder.skinning` work until presents drop to 1 Hz. A skipped present stays
+present-only until one lands. Rigid geometry and texture creates present on
+the same frame. Unique texture uploads track the geometry cap. While unique
 geometry or copies are still streaming, the compositor **skips `Animation_Tick`**
 (nodes keep the bind-pose palettes and rest rigid worlds copied at attach); pose starts on the first
 frame after `Mesh_Streaming()` is false. `VIEWPORT::Mesh_Notify` (fetch thread, when

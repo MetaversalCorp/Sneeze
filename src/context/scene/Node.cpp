@@ -15,13 +15,57 @@
 #include "context/viewport/Viewport.h"
 #include "Context.h"
 #include "ui/Ui_Panel.h"
+#include "control/Control.h"
+#include "Sneeze.h"
 
 #include <chrono>
+#include <condition_variable>
+#include <memory>
+#include <mutex>
+#include <vector>
 
 using namespace SNEEZE;
 using namespace ECLIPS3;
 
 using CONTAINER = SNEEZE::CONTAINER;
+
+// One in-flight NODE::Model build. The node and the job share it, so a build
+// that finishes after the node is gone drops the model instead of touching it.
+struct NODE_MODEL_BUILD
+{
+   std::mutex               m_mutex;
+   std::condition_variable  m_cv;
+   void                   (*m_fnPublish) (void*, uint32_t, GLTF_RENDER_MODEL*, const std::string&, size_t) = nullptr;
+   void*                    m_pOwner  = nullptr;
+   uint32_t                 m_nSerial = 0;
+   int                      m_nJob    = 0;
+};
+
+class JOB_NODE_MODEL : public JOB_RESOURCE
+{
+public:
+   JOB_NODE_MODEL (std::shared_ptr<NODE_MODEL_BUILD> pBuild, uint32_t nSerial, std::vector<uint8_t> aData) :
+      m_pBuild  (std::move (pBuild)),
+      m_nSerial (nSerial),
+      m_aData   (std::move (aData))
+   {
+   }
+
+   ~JOB_NODE_MODEL ()
+   {
+      std::lock_guard<std::mutex> lock (m_pBuild->m_mutex);
+
+      m_pBuild->m_nJob--;
+      m_pBuild->m_cv.notify_all ();
+   }
+
+   void Execute () override;
+
+private:
+   std::shared_ptr<NODE_MODEL_BUILD>  m_pBuild;
+   uint32_t                           m_nSerial;
+   std::vector<uint8_t>               m_aData;
+};
 
 // The node's resource, resolved against its fabric. An attachment point's
 // reference names a fabric (spawned instead), and action: references are
@@ -125,8 +169,12 @@ public:
       m_dTime_Anim         (0.0),
       m_nClip_Anim         (0),
       m_bAnim_Clock        (false),
-      m_pPanel             (nullptr)
+      m_pPanel             (nullptr),
+      m_pModel_Build       (std::make_shared<NODE_MODEL_BUILD> ())
    {
+      m_pModel_Build->m_fnPublish = Publish;
+      m_pModel_Build->m_pOwner    = this;
+
       if (m_pNode_Parent)
          m_pNode_Parent->Node_Add (m_pNode);
       else m_pFabric->Node_Root (m_pNode);
@@ -163,6 +211,14 @@ public:
 
    ~Impl ()
    {
+      {
+         std::unique_lock<std::mutex> lock (m_pModel_Build->m_mutex);
+
+         m_pModel_Build->m_fnPublish = nullptr;
+         m_pModel_Build->m_pOwner    = nullptr;
+         m_pModel_Build->m_cv.wait (lock, [this] { return m_pModel_Build->m_nJob == 0; });
+      }
+
       // A child the container cannot close is dropped from the list, or this
       // loop would never end.
       while (!m_apNode.empty ())
@@ -290,6 +346,26 @@ public:
       const RESOURCE*   pModel_Own        = pModel ? pResource_Manager->Own (pModel) : nullptr;
 
       pResource_Manager->Own_Release (m_pModel_Own.exchange (pModel_Own, std::memory_order_acq_rel));
+   }
+
+   // Publishes a model built on a RESOURCE agent, if this node still wants
+   // that build. A newer NODE::Model, or the node's close, drops it.
+   void Model_Built (uint32_t nSerial, GLTF_RENDER_MODEL* pModel)
+   {
+      if (pModel  &&  nSerial == m_pModel_Build->m_nSerial)
+         Model_Own (pModel);
+      else
+         delete pModel;
+   }
+
+   static void Publish (void* pOwner, uint32_t nSerial, GLTF_RENDER_MODEL* pModel, const std::string& sError, size_t nSize)
+   {
+      Impl* pImpl = static_cast<Impl*> (pOwner);
+
+      if (pModel)
+         pImpl->Model_Built (nSerial, pModel);
+      else
+         pImpl->m_pFabric->Scene ()->Engine ()->Log (IENGINE::kLOGLEVEL_Error, "GLTF", sError.empty () ? ("glTF produced no drawable primitives (" + std::to_string (nSize) + " bytes)") : ("glTF load failed (" + std::to_string (nSize) + " bytes): " + sError));
    }
 
    const std::string& Resource_Supplementary (const std::string& sKey) const
@@ -522,7 +598,35 @@ public:
    bool                                m_bAnim_Clock;
 
    DEP::UI_PANEL*                      m_pPanel;
+   std::shared_ptr<NODE_MODEL_BUILD>   m_pModel_Build;
 };
+
+void JOB_NODE_MODEL::Execute ()
+{
+   DEP::GLTF_MODEL     model;
+   std::string         sError;
+   GLTF_RENDER_MODEL*  pModel = nullptr;
+
+   if (DEP::GLTF::Load (m_aData.data (), m_aData.size (), model, sError))
+   {
+      pModel = new GLTF_RENDER_MODEL ();
+
+      if (!Gltf_Render_Model_Build (std::move (model), DMATRIX44::Identity (), *pModel))
+      {
+         delete pModel;
+         pModel = nullptr;
+      }
+   }
+
+   {
+      std::lock_guard<std::mutex> lock (m_pBuild->m_mutex);
+
+      if (m_pBuild->m_fnPublish)
+         m_pBuild->m_fnPublish (m_pBuild->m_pOwner, m_nSerial, pModel, sError, m_aData.size ());
+      else
+         delete pModel;
+   }
+}
 
 // ---------------------------------------------------------------------------
 // NODE
@@ -713,25 +817,18 @@ bool NODE::Model (const uint8_t* pData, size_t nSize)
 
    if (pData != nullptr  &&  nSize > 0)
    {
-      DEP::GLTF_MODEL model;
-      std::string     sError;
+      std::vector<uint8_t> aData (pData, pData + nSize);
+      uint32_t             nSerial = 0;
 
-      if (DEP::GLTF::Load (pData, nSize, model, sError))
       {
-         GLTF_RENDER_MODEL* pModel = new GLTF_RENDER_MODEL ();
+         std::lock_guard<std::mutex> lock (m_pImpl->m_pModel_Build->m_mutex);
 
-         if (Gltf_Render_Model_Build (std::move (model), DMATRIX44::Identity (), *pModel))
-         {
-            m_pImpl->Model_Own (pModel);
-            bResult = true;
-         }
-         else
-         {
-            delete pModel;
-            m_pImpl->m_pFabric->Scene ()->Engine ()->Log (IENGINE::kLOGLEVEL_Error, "GLTF", "glTF produced no drawable primitives (" + std::to_string (nSize) + " bytes)");
-         }
+         nSerial = ++m_pImpl->m_pModel_Build->m_nSerial;
+         m_pImpl->m_pModel_Build->m_nJob++;
       }
-      else m_pImpl->m_pFabric->Scene ()->Engine ()->Log (IENGINE::kLOGLEVEL_Error, "GLTF", "glTF load failed (" + std::to_string (nSize) + " bytes): " + sError);
+
+      m_pImpl->m_pFabric->Scene ()->Engine ()->Queue_Post_Resource (new JOB_NODE_MODEL (m_pImpl->m_pModel_Build, nSerial, std::move (aData)));
+      bResult = true;
    }
 
    return bResult;

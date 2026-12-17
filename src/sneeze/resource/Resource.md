@@ -151,8 +151,8 @@ the longest-unused are freed early. All three are `#define`s in `Resource.h`.
 
 ## Models a node holds itself
 
-`Own (pModel)` wraps a model built outside the manager (an in-memory glTF
-handed to `NODE::Model`, or a preview) as a resource with one reference;
+`Own (pModel)` wraps a model built outside the manager (the model a
+`NODE::Model` build publishes, or a preview) as a resource with one reference;
 `Own_Release` gives it up and it is freed at the next `Frame_End`. The node
 keeps it as `NODE::Model_Own` and the compositor draws and animates it the same
 way as a loaded model.

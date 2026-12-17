@@ -161,12 +161,14 @@ namespace SNEEZE
       // Lifecycle
       void        Open   (FILE* pFile);
       uint32_t    Close  (FILE* pFile);
+      uint32_t    Count_Open () const;
 
       bool        Attach (FILE* pFile, bool bFetch_Allowed, const std::string& sStaleAt);
       void        Detach (FILE* pFile);
 
       // Fetch completion (called by FETCH thread)
       void        Fetch_Complete (const FETCH_RESULT& Fetch_Result, eASSET_STATE bState);
+      void        Fetch_Notify   ();
 
       // Hash verification
       bool        VerifyHash (const std::string& sFilePath, const std::string& sHash) const;

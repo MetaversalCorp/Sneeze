@@ -40,7 +40,7 @@ Panels do not change how the 3D scene is framed. Their position is the node's wo
 | `nWidth`, `nHeight` | CSS pixels, or `0` for automatic | Aspect-correct canvas, 512 px tall |
 | `bDensity` | `0` or `1` = 1x; `2`, `3`, or `4` = that many times the pixels | 1x |
 | `sScale` | `"fov"` FOV size, `"node"` node size | FOV size |
-| `sBillboard` | `"world"` world up, `"camera"` camera up, `"off"` | Look at the eye, world up |
+| `sBillboard` | `"world"` current up, `"camera"` camera up, `"off"` | Look at the eye, current up |
 | `sFilter` | `"mipmap"` linear with mipmaps, `"nearest"`, `"linear"` without mipmaps | Linear with mipmaps |
 
 `sScale` and `sBillboard` are independent. FOV size can still face the camera, and a node-sized panel can still be turned by its rotation.
@@ -125,9 +125,9 @@ Example: a 3.2 m by 0.9 m sign.
 
 ## Facing
 
-`"sBillboard": "world"`. The panel looks at the eye. Up is world up `(0, 0, 1)`. A panel off to the side still tips toward the eye, so its top stays level with the horizon and can look rolled against the camera picture.
+`"sBillboard": "world"`. The panel looks at the eye. Up is the current up, the same up the camera uses. A panel off to the side still tips toward the eye, so its top stays level with the local horizon and can look rolled against the camera picture.
 
-`"sBillboard": "camera"`. The panel looks at the eye, and its up matches the camera's screen up, including camera pitch. If the view direction is parallel to that up, it falls back to world up.
+`"sBillboard": "camera"`. The panel looks at the eye, and its up matches the camera's screen up, including camera pitch. If the view direction is parallel to that up, the panel takes an axis across itself.
 
 `"sBillboard": "off"`. The node's `dq4Rotation` is used. The panel can be mounted on a wall. It can be seen edge-on. The renderer draws both sides.
 

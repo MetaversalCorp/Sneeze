@@ -476,19 +476,12 @@ void SNEEZE::CUT_MESH::Bind ()
    Mesh.uCount_Index  = static_cast<uint32_t> (aIndex.size ());
 }
 
-uint64_t SNEEZE::Cut_Key (const DMATRIX44& mWorld, const std::vector<CUT_PRISM>& aCut)
+uint64_t SNEEZE::Cut_Key (const std::vector<CUT_PRISM>& aCut)
 {
    uint64_t qw = 1469598103934665603ull;
-   int      j;
-
-   for (j = 0; j < 16; j++)
-      Hash_Double (qw, mWorld.adElement[j]);
 
    for (const CUT_PRISM& Prism : aCut)
    {
-      for (j = 0; j < 16; j++)
-         Hash_Double (qw, Prism.mWorld.adElement[j]);
-
       Hash_Double (qw, Prism.Cut.dMin);
       Hash_Double (qw, Prism.Cut.dMax);
 
@@ -503,6 +496,38 @@ uint64_t SNEEZE::Cut_Key (const DMATRIX44& mWorld, const std::vector<CUT_PRISM>&
    }
 
    return qw;
+}
+
+void SNEEZE::Cut_Relative (const DMATRIX44& mWorld, const std::vector<CUT_PRISM>& aCut, std::vector<DMATRIX44>& aRelative)
+{
+   aRelative.clear ();
+   aRelative.reserve (aCut.size ());
+
+   for (const CUT_PRISM& Prism : aCut)
+      aRelative.push_back (Mat4_Inverse (Prism.mWorld) * mWorld);
+}
+
+bool SNEEZE::Cut_Moved (const std::vector<DMATRIX44>& aWas, const std::vector<DMATRIX44>& aNow)
+{
+   bool   bMoved = aWas.size () != aNow.size ();
+   size_t i;
+   int    j;
+
+   if (!bMoved)
+   {
+      for (i = 0; i < aNow.size (); i++)
+      {
+         for (j = 0; j < 16; j++)
+         {
+            double dTol = (j == 12  ||  j == 13  ||  j == 14) ? 1.0e-3 : 1.0e-6;
+
+            if (std::fabs (aWas[i].adElement[j] - aNow[i].adElement[j]) > dTol)
+               bMoved = true;
+         }
+      }
+   }
+
+   return bMoved;
 }
 
 bool SNEEZE::Cut_Mesh (const MESH_DATA& Src, const DMATRIX44& mWorld, const std::vector<CUT_PRISM>& aCut, CUT_MESH& Out)

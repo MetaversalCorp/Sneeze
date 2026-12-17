@@ -147,6 +147,7 @@ namespace SNEEZE
       double m_dLastRenderSeconds;
       bool   m_bLastPresented;
       bool   m_bPresentAfterCreate;
+      bool   m_bSkinCreateLast;
    };
 }
 #endif // SNEEZE_RENDERER_ANARIRENDERER_H

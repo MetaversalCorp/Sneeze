@@ -62,7 +62,7 @@ namespace SNEEZE
 
       enum eBILLBOARD : uint8_t
       {
-         kWORLD  = 0,   // look at the eye, world up
+         kWORLD  = 0,   // look at the eye, current up
          kCAMERA = 1,   // look at the eye, roll to the camera's screen up
          kOFF    = 2,   // honor the node's world rotation
       };

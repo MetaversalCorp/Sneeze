@@ -226,7 +226,12 @@ namespace SNEEZE
    // was removed, so the caller can keep the shared tile buffers.
    bool Cut_Mesh (const MESH_DATA& Src, const ECLIPS3::DMATRIX44& mWorld, const std::vector<CUT_PRISM>& aCut, CUT_MESH& Out);
 
-   uint64_t Cut_Key (const ECLIPS3::DMATRIX44& mWorld, const std::vector<CUT_PRISM>& aCut);
+   // Shape of the cuts, independent of where they sit. The tile pose relative
+   // to each cut is compared separately, so a parent that turns does not
+   // invalidate a clip whose hole stays fixed on that parent.
+   uint64_t Cut_Key (const std::vector<CUT_PRISM>& aCut);
+   void Cut_Relative (const ECLIPS3::DMATRIX44& mWorld, const std::vector<CUT_PRISM>& aCut, std::vector<ECLIPS3::DMATRIX44>& aRelative);
+   bool Cut_Moved (const std::vector<ECLIPS3::DMATRIX44>& aWas, const std::vector<ECLIPS3::DMATRIX44>& aNow);
 
    // A loaded glTF model prepared for rendering. Owns all backing storage: the
    // source CPU model (vertex/index/material/skin data) and the decoded textures.
@@ -576,6 +581,7 @@ namespace SNEEZE
          ECLIPS3::DMATRIX44                    mDrawn       = {};
          bool                                  bDrawnZUp    = false;
          uint64_t                              qwCut        = 0;
+         std::vector<ECLIPS3::DMATRIX44>       aCutRel;
          std::vector<std::unique_ptr<CUT_MESH>> aCut;
       };
 

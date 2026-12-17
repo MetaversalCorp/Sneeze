@@ -141,8 +141,11 @@ namespace SNEEZE
       // palettes and rest aMesh stay. Compositor thread, after Model_Bind.
       void                     Animation_Tick ();
 
-      // Replace this node's own model with a glTF/GLB held in memory.
-      // False when the bytes do not produce a drawable model.
+      // Accept a glTF/GLB held in memory and build it on a RESOURCE agent.
+      // True once the bytes are copied and the build is posted. False when
+      // there are no bytes. A parse failure is logged later; the node keeps
+      // whatever model it already had, and the compositor draws the new one
+      // only after the build publishes it.
       bool           Model (const uint8_t* pData, size_t nSize);
 
       void           Source (const std::string& sSource);

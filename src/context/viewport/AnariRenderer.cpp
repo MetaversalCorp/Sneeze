@@ -582,7 +582,8 @@ RENDERER::ANARI::ANARI (ENGINE* pEngine, const std::string& sLibrary) :
    m_dLastSubmitSeconds (0.0),
    m_dLastRenderSeconds (0.0),
    m_bLastPresented     (true),
-   m_bPresentAfterCreate (false)
+   m_bPresentAfterCreate (false),
+   m_bSkinCreateLast    (false)
 {
 }
 
@@ -2295,10 +2296,12 @@ namespace
    // frame's wall time (scene + submit + present, before the 60 Hz sleep).
    // While unique geometry is still pending, admit at least four meshes per
    // frame, and more while the last frame stayed inside the time budget.
-   // Skinned VRM copies stay at one instance per create frame. EndFrame
-   // skips anariRenderFrame after any GPU create so Filament can present
-   // the previous swapchain image on the next tick instead of stacking
-   // Builder.skinning work until presents drop to 1 Hz.
+   // A rigid copy of geometry already on the GPU is admitted with that same
+   // budget. Skinned VRM copies stay at one instance per create frame.
+   // EndFrame skips anariRenderFrame only after a skinned create, so
+   // Filament can present the previous swapchain image on the next tick
+   // instead of stacking Builder.skinning work until presents drop to 1 Hz.
+   // Rigid uploads present on the same frame.
    static constexpr size_t   MAX_MESH_CREATES_PER_FRAME     = 4;
    static constexpr size_t   MAX_MESH_CREATES_CEILING       = 32;
    static constexpr size_t   MAX_MESH_INSTANCES_PER_FRAME   = 1;
@@ -2431,8 +2434,10 @@ namespace
          else
             bAdmit = true;
       }
-      else
+      else if (Mesh_Data.nSkin >= 0)
          bAdmit = nCreate_Instance < Budget.nMaxInstance;
+      else
+         bAdmit = nCreate_Geometry < Budget.nMaxGeometry;
 
       return bAdmit;
    }
@@ -2509,8 +2514,10 @@ namespace
 
          Mesh_LogGpuUpload (pEngine, Mesh_Data, nTriangles, nCreate_Geometry, Budget, S, aMesh_Data, dLoadElapsed);
       }
-      else
+      else if (Mesh_Data.nSkin >= 0)
          nCreate_Instance++;
+      else
+         nCreate_Geometry++;
 
       if (bNeedsTexture)
          nCreate_Texture++;
@@ -2640,7 +2647,7 @@ namespace
       }
    }
 
-   bool SyncMeshes (ANARIDevice pDevice, RENDERER::ANARI::SCENE_STATE& S, const std::vector<MESH_DATA>& aMesh_Data, SNEEZE::ENGINE* pEngine, double dLoadElapsed, double dLastDisplaySeconds, bool bLastPresented, size_t& nAdmitGeometry, size_t& nAdmitInstance, size_t& nAdmitCreatesLast, size_t& nPendingUnique, size_t& nPendingInstance)
+   bool SyncMeshes (ANARIDevice pDevice, RENDERER::ANARI::SCENE_STATE& S, const std::vector<MESH_DATA>& aMesh_Data, SNEEZE::ENGINE* pEngine, double dLoadElapsed, double dLastDisplaySeconds, bool bLastPresented, size_t& nAdmitGeometry, size_t& nAdmitInstance, size_t& nAdmitCreatesLast, size_t& nPendingUnique, size_t& nPendingInstance, bool& bSkinCreate)
    {
       bool              bDirty            = false;
       size_t            nCreate_Geometry  = 0;
@@ -2649,6 +2656,8 @@ namespace
       uint32_t          nCreate_Triangles = 0;
       MESH_ADMIT_BUDGET Budget;
       std::vector<MESH_CLUSTER> aCluster;
+
+      bSkinCreate = false;
 
       Mesh_Cluster (aMesh_Data, aCluster);
       nPendingUnique   = Mesh_PendingUnique (S, aMesh_Data);
@@ -2689,6 +2698,7 @@ namespace
                if (!aAdd.empty ())
                {
                   MeshEntry_AddSkinSurfaces (pDevice, S, Mesh_Entry, aAdd);
+                  bSkinCreate = true;
                   bDirty = true;
                }
 
@@ -2719,6 +2729,7 @@ namespace
                      if (bNeedInstanceSlot)
                         nCreate_Instance++;
                      aNext.push_back (Mesh_Entry);
+                     bSkinCreate = true;
                      bDirty = true;
                   }
                }
@@ -3600,7 +3611,7 @@ void RENDERER::ANARI::EndFrame ()
 
       m_bSceneDirty    = false;
       m_bLightingDirty = false;
-      bGpuCreate    = (m_nAdmitCreatesLast > 0);
+      bGpuCreate    = m_bSkinCreateLast;
    }
    else
    {
@@ -3621,7 +3632,7 @@ void RENDERER::ANARI::EndFrame ()
          bool bBind = bSphereBind;
          bBind = SyncBoxes (m_pDevice, *m_pSceneState, m_pUnitBox, m_bUnitBoxReady, m_aBox_Data)  ||  bBind;
          bBind = SyncPanels (m_pDevice, *m_pSceneState, m_aPanel_Data)  ||  bBind;
-         bBind = SyncMeshes (m_pDevice, *m_pSceneState, m_aMesh_Data, m_pEngine, m_dLoadElapsed, m_dLastDisplaySeconds, m_bLastPresented, m_nAdmitGeometry, m_nAdmitInstance, m_nAdmitCreatesLast, m_nPendingUnique, m_nPendingInstance)  ||  bBind;
+         bBind = SyncMeshes (m_pDevice, *m_pSceneState, m_aMesh_Data, m_pEngine, m_dLoadElapsed, m_dLastDisplaySeconds, m_bLastPresented, m_nAdmitGeometry, m_nAdmitInstance, m_nAdmitCreatesLast, m_nPendingUnique, m_nPendingInstance, m_bSkinCreateLast)  ||  bBind;
          size_t nBoxBind = m_bBoundingBoxOverlay ? m_aBox_Data.size () : 0;
          if (nBoxBind > m_pSceneState->aBox_Entry.size ())
             nBoxBind = m_pSceneState->aBox_Entry.size ();
@@ -3629,12 +3640,15 @@ void RENDERER::ANARI::EndFrame ()
          if (bBind  ||  nBoxBind != m_pSceneState->nBox_Bound)
             BindWorldInstances (m_pDevice, m_pWorld, *m_pSceneState, nBoxBind);
 
-         bGpuCreate = (m_nAdmitCreatesLast > 0);
+         bGpuCreate = m_bSkinCreateLast;
       }
       else
       {
          if (m_bPresentAfterCreate)
+         {
             m_nAdmitCreatesLast = 0;
+            m_bSkinCreateLast   = false;
+         }
 
          if (bSphereBind)
             BindWorldInstances (m_pDevice, m_pWorld, *m_pSceneState, m_pSceneState->nBox_Bound);
@@ -3656,7 +3670,7 @@ void RENDERER::ANARI::EndFrame ()
       m_dLastRenderSeconds  = 0.0;
 
       if (m_pEngine)
-         m_pEngine->Log (IENGINE::kLOGLEVEL_Info, "ANARI", "skip present after GPU create");
+         m_pEngine->Log (IENGINE::kLOGLEVEL_Info, "ANARI", "skip present after skinned create");
    }
    else
    {
@@ -3924,7 +3938,7 @@ void RENDERER::ANARI::BuildScene (const std::vector<BOX_DATA>& aBox_Data, const 
    // admitted a few uploads per frame; instance-only creates of an already-
    // resident primitive are capped separately. Later frames finish via SyncMeshes.
 
-   SyncMeshes (m_pDevice, S, aMesh_Data, m_pEngine, m_dLoadElapsed, m_dLastDisplaySeconds, m_bLastPresented, m_nAdmitGeometry, m_nAdmitInstance, m_nAdmitCreatesLast, m_nPendingUnique, m_nPendingInstance);
+   SyncMeshes (m_pDevice, S, aMesh_Data, m_pEngine, m_dLoadElapsed, m_dLastDisplaySeconds, m_bLastPresented, m_nAdmitGeometry, m_nAdmitInstance, m_nAdmitCreatesLast, m_nPendingUnique, m_nPendingInstance, m_bSkinCreateLast);
 
    // --- World instance array (textured spheres, boxes, panels, meshes) ---
 
