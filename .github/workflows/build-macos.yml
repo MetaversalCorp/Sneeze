@@ -2,7 +2,7 @@ name: Build macOS
 
 on:
   push:
-    branches: [main]
+    branches: [openxr-main-merge]
   pull_request:
   workflow_dispatch:
     inputs:
