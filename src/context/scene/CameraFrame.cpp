@@ -280,38 +280,32 @@ namespace
    {
       VIEWPORT::VIEW& View = pViewport->View ();
 
-      RMAP::MAP::MAP_OBJECT::VEC3 vEye = { CameraPose.aPosition[0] * dRenderScale, CameraPose.aPosition[1] * dRenderScale, CameraPose.aPosition[2] * dRenderScale };
-      RMAP::MAP::MAP_OBJECT::QUAT qPose = { CameraPose.aRotation[0], CameraPose.aRotation[1], CameraPose.aRotation[2], CameraPose.aRotation[3] };
-      RMAP::MAP::MAP_OBJECT::VEC3 vT;
-
-      vT.dX = 2.0 * (qPose.dY * 0.0 - qPose.dZ * 0.0);
-      vT.dY = 2.0 * (qPose.dZ * 1.0 - qPose.dX * 0.0);
-      vT.dZ = 2.0 * (qPose.dX * 0.0 - qPose.dY * 1.0);
-
-      RMAP::MAP::MAP_OBJECT::VEC3 vDir;
-
-      vDir.dX = 1.0 + qPose.dW * vT.dX + (qPose.dY * vT.dZ - qPose.dZ * vT.dY);
-      vDir.dY = 0.0 + qPose.dW * vT.dY + (qPose.dZ * vT.dX - qPose.dX * vT.dZ);
-      vDir.dZ = 0.0 + qPose.dW * vT.dZ + (qPose.dX * vT.dY - qPose.dY * vT.dX);
-
-      double dLen = vDir.Length ();
+      double dQX = CameraPose.aRotation[0];
+      double dQY = CameraPose.aRotation[1];
+      double dQZ = CameraPose.aRotation[2];
+      double dQW = CameraPose.aRotation[3];
+      double dTX = 2.0 * (dQY * 0.0 - dQZ * 0.0);
+      double dTY = 2.0 * (dQZ * 1.0 - dQX * 0.0);
+      double dTZ = 2.0 * (dQX * 0.0 - dQY * 1.0);
+      double dDirX = 1.0 + dQW * dTX + (dQY * dTZ - dQZ * dTY);
+      double dDirY = 0.0 + dQW * dTY + (dQZ * dTX - dQX * dTZ);
+      double dDirZ = 0.0 + dQW * dTZ + (dQX * dTY - dQY * dTX);
+      double dLen  = std::sqrt (dDirX * dDirX + dDirY * dDirY + dDirZ * dDirZ);
 
       if (dLen > 1e-9)
       {
-         vDir.dX /= dLen;
-         vDir.dY /= dLen;
-         vDir.dZ /= dLen;
+         dDirX /= dLen;
+         dDirY /= dLen;
+         dDirZ /= dLen;
       }
 
-      double dDistance = vEye.Length ();
-
-      if (dDistance < 1e-6)
-         dDistance = 10.0;
-
-      View.m_vTarget   = vEye + vDir * dDistance;
-      View.m_dDistance = static_cast<float> (dDistance);
-      View.m_dPhi      = static_cast<float> (std::asin (std::max (-1.0, std::min (1.0, -vDir.dZ))));
-      View.m_dTheta    = static_cast<float> (std::atan2 (-vDir.dY, -vDir.dX));
+      // The free-fly eye is an offset from the root, not a pivot plus a
+      // distance. A seeded pose has no root yet, so the offset is the eye.
+      View.m_qwRoot        = 0;
+      View.m_dp3Root       = { 0.0, 0.0, 0.0 };
+      View.m_dv3Position   = { CameraPose.aPosition[0] * dRenderScale, CameraPose.aPosition[1] * dRenderScale, CameraPose.aPosition[2] * dRenderScale };
+      View.m_dPhi          = static_cast<float> (std::asin (std::max (-1.0, std::min (1.0, -dDirZ))));
+      View.m_dTheta        = static_cast<float> (std::atan2 (-dDirY, -dDirX));
    }
 
 }

@@ -25,7 +25,8 @@
 #   moves a checkout. A tag/SHA ref is fetched and checked out; a branch ref is
 #   fetched and fast-forwarded ONLY (never a hard reset, so local commits worked
 #   ahead of the branch are preserved; a diverged branch is left as-is with a
-#   warning). With --only <dep>, scope is that dep + its transitive dependents
+#   warning). A shallow clone is reset to the remote tip: a depth-1 history
+#   cannot prove the fast-forward. With --only <dep>, scope is that dep + its transitive dependents
 #   (not its dependencies). The rebuild set is scrubbed in both configs up front,
 #   so a build that fails partway leaves honest "not built" state -- fix the
 #   error and re-run --sync to RESUME (rebuilds only what is still unbuilt).
@@ -275,6 +276,12 @@ sync_dep() {
          || git -C "$repo" merge-base --is-ancestor "$remote_tip" "$head" 2>/dev/null; then
          git -C "$repo" checkout -B "$ref" "origin/$ref" >/dev/null 2>&1
          echo "  [sync] $dep branch '$ref' -> ${remote_tip:0:10}"
+         SYNC_MOVED+=("$dep")
+      elif [[ "$(git -C "$repo" rev-parse --is-shallow-repository 2>/dev/null || true)" == "true" ]]; then
+         # A depth-1 clone does not contain the commits between the old tip and
+         # the new one, so both ancestor checks fail on a fast-forward.
+         git -C "$repo" checkout -B "$ref" "origin/$ref" >/dev/null 2>&1
+         echo "  [sync] $dep shallow clone; resetting '$ref' -> ${remote_tip:0:10}"
          SYNC_MOVED+=("$dep")
       else
          echo "WARNING: $dep: branch '$ref' cannot fast-forward (diverged); left as-is." >&2

@@ -2,7 +2,7 @@
 
 The `sneeze` module is the heart of the Sneeze engine. It owns the ENGINE class
 (the single entry point for the host application), the THREAD base class for
-managed thread lifecycle, and the foundational types (VEC3, QUAT, constants).
+managed thread lifecycle, and the foundational types (Eclips3 geometry, colours, constants).
 
 ## ENGINE
 
@@ -25,8 +25,8 @@ auto* pViewportHost = new VIEWPORT_HOST ();   // implements IVIEWPORT
 pContext->Viewport ()->Activate (pViewportHost);
 
 // Application event loop feeds input to the viewport
-pContext->Viewport ()->Input_Mouse (dx, dy, scroll, bLeft, bRight);
-pContext->Viewport ()->Input_Key (bSpace, bPlus, bMinus);
+pContext->Viewport ()->Input_Mouse (x, y, dx, dy, scroll, bLeft, bRight);
+pContext->Viewport ()->Input_Key (bSpace, bPlus, bMinus, bA, bS, bD, bW, bCtrl, bShift);
 
 // Teardown
 pContext->Viewport ()->Deactivate ();
@@ -129,16 +129,25 @@ in `Thread.cpp`. All managed threads (CONTROL, every AGENT) inherit THREAD.
 
 ## Types
 
-`Types.h` defines foundational types used across all modules:
+Geometry comes from Eclips3 (`<Eclips3/Geometry.h>`, namespace `ECLIPS3`),
+which `Types.h` includes: matrices (`DMATRIX44`, `FMATRIX44`; column-major,
+translation in `adElement[12..14]` / `afElement[12..14]`), points, vectors,
+quaternions, and `PI` / `TWO_PI` / `HALF_PI`. `Types.h` adds the colour and
+size types and the engine's constants:
 
 ```cpp
-struct VEC3 { double dX, dY, dZ; };
-struct QUAT { double dX, dY, dZ, dW; };
+struct RGB   { float fR, fG, fB; };       // layout of ANARI_FLOAT32_VEC3
+struct RGBA  { float fR, fG, fB, fA; };   // layout of ANARI_FLOAT32_VEC4
+struct DIM2  { int    nW, nH; };
+struct DIM2F { float  fW, fH; };
+struct DIM2D { double dW, dH; };
 
-constexpr double PI      = 3.14159265358979323846;
-constexpr double TWO_PI  = 6.28318530717958647692;
-constexpr double AU_M    = 149597870700.0;
+constexpr double DEG_TO_RAD = ECLIPS3::PI / 180.0;
+constexpr double AU_M       = 149597870700.0;
 ```
+
+plus `GM_SUN_M3S2`, `JULIAN_YEAR`, `G_M3_KG_S2`, `TICKS_PER_S` (64),
+`TICKS_PER_CY` and `OBLIQUITY_J2000`.
 
 ## Files
 
@@ -147,4 +156,4 @@ constexpr double AU_M    = 149597870700.0;
 | `Engine.cpp` | ENGINE::Impl (pimpl body, subsystem lifecycle, context management, paths) |
 | `Engine.h` | THREAD base class declaration |
 | `Thread.cpp` | THREAD implementation (spawn, signal, wait, shutdown, join) |
-| `Types.h` | VEC3, QUAT, constants |
+| `Types.h` | Eclips3 geometry include, RGB/RGBA, DIM2/DIM2F/DIM2D, constants |

@@ -32,6 +32,7 @@ set (TEST_SOURCES
    StorageTest.cpp
    ConsoleTest.cpp
    GltfTest.cpp
+   TilesetTest.cpp
    UrlResolveTest.cpp
    CameraFrameTest.cpp
 )

@@ -29,26 +29,122 @@ namespace SNEEZE
    public:
       class RENDERER;
 
+      // Persistent compositor state -- defined in the engine-private viewport
+      // header. It describes the SCENE and camera VIEW, both of which outlive the
+      // transient JOB_COMPOSITOR (destroyed on viewport Deactivate, recreated on
+      // Activate). Holding it here, not on the job, keeps a tab switch from
+      // resetting it. See CompositorState ().
+      struct COMPOSITOR_STATE;
+
    public:
 
-      // --- Camera orbit state ---
+      // --- Camera free-fly state ---
 
       class VIEW
       {
       public:
-         float m_dTheta    = 0.3f;
-         float m_dPhi      = 0.4f;
-         float m_dDistance = 5.0f;
-         RMAP::MAP::MAP_OBJECT::VEC3  m_vTarget   = { 0.0, 0.0, 0.0 };
+         // Free-fly camera state, all relative to Root (the node the eye rides
+         // with -- inside a body's bound, the node that says which way is up
+         // there; otherwise the star, planet or moon that looks largest from
+         // the eye):
+         //   m_dv3Position  the eye offset from Root's origin, in WORLD axes
+         //                (metres). The compositor re-roots as the eye moves,
+         //                so the eye travels with its body while it orbits.
+         //   m_adFrame    the up frame, in WORLD axes: unit columns X, Y and Z
+         //                (Z is up), three doubles each. The compositor sets it
+         //                from the node that says which way is up (see "Which
+         //                way is up" in Viewport.md). Identity until then.
+         //   m_dTheta     yaw (azimuth about the frame's +Z); m_dPhi pitch from
+         //                its XY plane. The view has no roll, so the horizon
+         //                never tips. The look direction derives from these; the
+         //                eye never derives from a pivot + distance.
+         float  m_dTheta     = 0.3f;
+         float  m_dPhi       = 0.4f;
+         ECLIPS3::DVECTOR3            m_dv3Position = { 0.0, 0.0, 0.0 };
+         double m_adFrame[9] = { 1.0, 0.0, 0.0,  0.0, 1.0, 0.0,  0.0, 0.0, 1.0, };
+
+         // Set when the eye has crossed into a region whose up differs: the
+         // wheel and keys do nothing until the user accepts the new up
+         // (VIEWPORT::Reorient). Looking around still works.
+         bool m_bHalted = false;
+
+         // Root: the compositor's identity key for the root node (0 = none;
+         // m_dv3Position is then relative to m_dp3Root as it last stood), and the
+         // root's origin in world metres as of the last frame. The eye in
+         // world metres is m_dp3Root + m_dv3Position.
+         uint64_t                     m_qwRoot  = 0;
+         ECLIPS3::DPOINT3             m_dp3Root = { 0.0, 0.0, 0.0 };
+
+         // The centre of Root's body as an offset from Root's origin (WORLD
+         // axes, metres): the body Root is or belongs to (a terrestrial
+         // object's or a surface's). The surface floor and the speed measure
+         // from it. Zero when Root is a body or belongs to none.
+         ECLIPS3::DVECTOR3 m_dv3RootBody = { 0.0, 0.0, 0.0 };
+
+         // The view key of that body's node (0 when Root has none), so the
+         // altitude can tell which drawn sphere is the body the eye is over.
+         uint64_t          m_qwRootBody  = 0;
+
+         // The distance (real metres) from the eye to the centre of Root's
+         // body (see m_dv3RootBody). -1 = not yet measured.
+         double m_dRootDistance = -1.0;
+
+         // Navigation speed governor: the eye's height (metres) above the
+         // nearest surface of any star, planet or moon the last frame walked, or
+         // above the bounding sphere of any celestial node whose contents have
+         // not streamed in, never more than its height above the root's surface.
+         // WASD travel and the wheel step scale with THIS, so approaching any
+         // body slows the eye whatever it is anchored to and before the body
+         // has loaded, and a change of root leaves the speed alone. -1 = not yet
+         // measured (fall back to the height above the root's surface).
+         double m_dAltitude = -1.0;
+
+         // The root body's ATMOSPHERE radius (metres) -- its bounding sphere.
+         // Read by the movement diagnostic. 0 = no root body.
+         // Both radii are measured from the body's centre (m_dv3RootBody), which
+         // is not Root's origin when Root is a terrestrial object (whose origin
+         // can sit more than 100 km below the surface) or another body's node.
+         double m_dRootRadius = 0.0;
+
+         // The root body's SURFACE radius (metres) -- its drawn sphere. 0 = no
+         // root body, or one not drawn as a sphere. This is the sphere of the
+         // equatorial radius, used only where the ellipsoid below is missing;
+         // the hard floor and the travel speed measure from the ellipsoid.
+         double m_dRootSurfaceRadius = 0.0;
+
+         // Surface ellipsoid semi-axes in the surface node's local frame
+         // (metres), and that frame's axes in world (column-major 3x3, each
+         // column a unit local axis). The hard floor stops on this ellipsoid,
+         // along the ray from the body centre through the eye. Zero semi-axes
+         // leave the floor off.
+         double m_adRootSurfaceSemi[3]   = { 0.0, 0.0, 0.0 };
+         double m_adRootSurfaceOrient[9] = { 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0 };
+
+         // Final look basis in WORLD axes, recomputed every Update from yaw,
+         // pitch and the up frame. The compositor builds the camera from THESE
+         // (not from yaw/pitch) so the view and WASD share one frame.
+         ECLIPS3::DVECTOR3 m_dv3LookForward = { 0.0, 0.0, -1.0 };
+         ECLIPS3::DVECTOR3 m_dv3LookUp      = { 0.0, 0.0,  1.0 };
+
+         // TEMPORARY movement-speed diagnostics -- set each Update, read by the
+         // compositor to log live travel speed while tuning. Remove when settled.
+         double m_dDiag_SpeedMps     = 0.0;   // travel speed used this frame (m/s)
+         double m_dDiag_AltSurface   = 0.0;   // eye altitude above the SURFACE sphere (m)
+         double m_dDiag_AltPlanet    = 0.0;   // eye altitude above the ATMOSPHERE sphere (m)
+         double m_dDiag_RootDist     = 0.0;   // eye distance to the root's origin (m)
+         bool   m_bDiag_Moving       = false; // whether any movement input was active
 
          // dMoveScale is the host-supplied WASD travel multiplier (1.0 = default).
          // The application owns the user preference; the engine just applies it on
-         // top of the distance-relative KEY_PAN_FRACTION step.
+         // top of the altitude-relative travel speed.
          // dDeltaSeconds is the elapsed time since the last compositor camera update;
-         // movement is scaled to a 60 Hz reference so refresh rate does not change speed.
-         void Update (int nDX, int nDY, float dScrollY, bool bMouseLeft, bool bMouseRight,
+         // key travel is a speed (metres per second), so refresh rate does not change it.
+         // dPointerX / dPointerY are the pointer's offset from the view centre
+         // (see INPUT); the wheel glides along the ray through it. bKeyShift is
+         // turbo: the keys travel as fast as a steady spin of the wheel.
+         void Update (int nDX, int nDY, float dScrollY, double dPointerX, double dPointerY, bool bMouseLeft, bool bMouseRight,
                       bool bKeyA, bool bKeyS, bool bKeyD, bool bKeyW,
-                      bool bKeySpace, bool bKeyCtrl, float dMoveScale, float dDeltaSeconds);
+                      bool bKeySpace, bool bKeyCtrl, bool bKeyShift, float dMoveScale, float dDeltaSeconds);
 
          // Analog strafe. dStrafe/dForward/dUp are -1..1 (already deadzoned).
          // dLookX/dLookY is horizontal facing in world XY; a zero look falls
@@ -58,13 +154,23 @@ namespace SNEEZE
 
          // Positive dRadians turns the camera to the right, holding the eye fixed.
          void Yaw (float dRadians);
+
+         // Sets the up frame (see m_adFrame). bKeepLook keeps the look pointing
+         // where it was in the world; otherwise the look turns by the shortest
+         // arc that carries the old up onto the new, as a body standing on the
+         // ground tilts with it. Either way yaw and pitch are re-derived in the
+         // new frame, pitch held short of the poles.
+         void Frame (const double adFrame[9], bool bKeepLook);
+
+         // The look direction in WORLD axes, from yaw, pitch and the up frame.
+         ECLIPS3::DVECTOR3 Forward () const;
       };
 
       // --- Camera absolute world pose ---
       //
       // The long-term camera model: an absolute world position (metres) plus an
-      // orientation quaternion (x, y, z, w). The orbit VIEW above is a temporary
-      // interaction stop-gap; the compositor seeds it from this pose on change.
+      // orientation quaternion (x, y, z, w). The compositor seeds the free-fly
+      // VIEW above from this pose on change.
 
       struct CAMERA
       {
@@ -97,6 +203,13 @@ namespace SNEEZE
          int   nMouseDY    = 0;
          float dScrollY    = 0.0f;
          bool  bMouseLeft  = false;
+
+         // The pointer's offset from the view centre along the camera's right
+         // and up axes, per unit of forward (the tangent of its angle off the
+         // centre). A level, not a delta. 0, 0 = the centre, until the
+         // compositor has published its first camera basis.
+         double dPointerX  = 0.0;
+         double dPointerY  = 0.0;
          bool  bMouseRight = false;
 
          bool  bKeySpace   = false;
@@ -107,6 +220,7 @@ namespace SNEEZE
          bool  bKeyD       = false;
          bool  bKeyW       = false;
          bool  bKeyCtrl    = false;
+         bool  bKeyShift   = false;
 
          // Host-supplied WASD travel multiplier (application-owned preference).
          // A level, not a delta -- it persists across Input_Consume().
@@ -163,18 +277,19 @@ namespace SNEEZE
 
       // --- Input (called by application) ---
 
-      void  Input_Mouse   (int nDX, int nDY, float dScrollY, bool bMouseLeft, bool bMouseRight);
+      // nX, nY: the pointer's viewport pixel (as for Ray_From_Pointer).
+      void  Input_Mouse   (int nX, int nY, int nDX, int nDY, float dScrollY, bool bMouseLeft, bool bMouseRight);
       void  Input_Key     (bool bKeySpace, bool bKeyPlus, bool bKeyMinus,
-                           bool bKeyA, bool bKeyS, bool bKeyD, bool bKeyW, bool bKeyCtrl);
+                           bool bKeyA, bool bKeyS, bool bKeyD, bool bKeyW, bool bKeyCtrl, bool bKeyShift);
 #ifdef TEMPORARY_DIGIT_KEYS
       void  Input_Digit   (unsigned nDigits);
       void  Input_KeyEdge (unsigned nCode);
 #endif
       void  Input_MoveScale (float dScale);
 
-      // Queue a pointer ray. Origin and direction are world metres (the scene
-      // graph, before the per-frame render scale). The compositor intersects
-      // it with panel quads and, on a click, notifies that panel's fabric.
+      // Queue a pointer ray in world metres, the frame the scene tree is
+      // walked in. The compositor moves that ray onto the camera-relative
+      // panel quads and, on a click, notifies that panel's fabric.
       void  Input_Ray (double dOx, double dOy, double dOz, double dDx, double dDy, double dDz, int ePhase);
 
       // World-metre ray through a viewport pixel, from the camera basis the
@@ -191,7 +306,7 @@ namespace SNEEZE
                            double dTanHalf, double dAspect, int nWidth, int nHeight);
 
       // A press that landed on a panel holds the pointer until release, so
-      // the orbit camera does not also turn. Compositor thread only.
+      // the free-fly camera does not also turn. Compositor thread only.
       bool  Ray_Captured () const;
       void  Ray_Captured (bool bCaptured);
       uint64_t Ray_Panel () const;
@@ -213,6 +328,13 @@ namespace SNEEZE
       // --- Camera ---
 
       VIEW& View ();
+
+      // Persistent per-view compositor state: the one-shot placement latch, the
+      // scene-swap detector, the last frame's scene reach, and the learned
+      // per-node extents. Lives on the viewport (via Impl) so a detach/reattach
+      // -- which destroys and recreates the JOB_COMPOSITOR -- does not reset it
+      // and re-place the camera on a tab switch.
+      COMPOSITOR_STATE& CompositorState ();
 
       // Absolute world pose. Setting it (any thread) makes the pose "active": the
       // compositor applies position, look, and up from it every frame until the
@@ -236,6 +358,77 @@ namespace SNEEZE
       void Alignment_Set   (const ALIGNMENT& Alignment);
       bool Alignment       (ALIGNMENT& Alignment) const;
       void Alignment_Clear ();
+
+
+      // Eye in world metres and the quaternion that turns identity +X onto the
+      // look direction. Uses the basis the compositor published last frame, so
+      // this is where the picture is, including after the user orbits. Falls
+      // back to the stored pose before that basis exists.
+      void   Camera_Live       (double aPosition[3], double aRotation[4]) const;
+
+      // --- Presentation (per tab) ---
+      //
+      // How this tab presents its scene. SCENE seeds every value from the
+      // primary fabric each time it loads (Primary.Ambient, Primary.Celestial);
+      // the host's Settings sliders read and write them afterwards. Set from any
+      // thread; the compositor reads them every frame.
+      //
+      //   Ambient    scene-ambient intensity in [AMBIENT_MIN, AMBIENT_MAX]. The
+      //              compositor maps AMBIENT_MAX to the brightest useful
+      //              renderer ambient and keeps the fabric-authored colour.
+      //   Spread     celestial distance multiplier in [SPREAD_MIN, SPREAD_MAX].
+      //              The compositor scales each celestial system's position in
+      //              its parent by a power of it that depends on the type.
+      //   TimeScale  simulated seconds per real second. 0 freezes the clock and
+      //              a negative value runs it backward. A change continues from
+      //              the current simulated time, so the scene never jumps.
+      //   TrailLength share of a full orbit each orbit trail covers, in
+      //              [TRAIL_LENGTH_MIN, TRAIL_LENGTH_MAX]; 0 draws no trails.
+
+      static constexpr float AMBIENT_MIN      = 0.0f;
+      static constexpr float AMBIENT_MAX      = 1.0f;
+      static constexpr float SPREAD_MIN       = 0.1f;
+      static constexpr float SPREAD_MAX       = 1.0f;
+      static constexpr float TRAIL_LENGTH_MIN = 0.0f;
+      static constexpr float TRAIL_LENGTH_MAX = 1.0f;
+
+      void    Ambient     (float fAmbient);
+      float   Ambient     () const;
+      void    Spread      (float fSpread);
+      float   Spread      () const;
+      void    TimeScale   (float fTimeScale);
+      float   TimeScale   () const;
+      void    TrailLength (float fTrailLength);
+      float   TrailLength () const;
+
+      // Simulation clock in ticks (1/64 s of TT since J2000.0). Time_Reset
+      // sets it to the wall clock and Time (ttNow) to a given instant; Time ()
+      // returns it, advanced since the last set or rate change by the elapsed
+      // real time times TimeScale.
+      void    Time_Reset ();
+      void    Time       (int64_t ttNow);
+      int64_t Time       () const;
+
+      // UTC as ISO-8601 ("2027-01-01T00:00:00Z") to and from the clock's
+      // ticks. Time_Parse takes an optional fraction of a second and needs the
+      // trailing Z; it returns false, leaving ttTime alone, for anything else.
+      // Time_Format writes whole seconds.
+      static bool        Time_Parse  (const std::string& sTime, int64_t& ttTime);
+      static std::string Time_Format (int64_t ttTime);
+
+      // The user accepts the new up after crossing a boundary (see
+      // IVIEWPORT::OnReorient). The compositor applies it on its next frame
+      // and movement resumes; a call while nothing is waiting does nothing.
+      // Any thread.
+      void   Reorient             ();
+      bool   Reorient_Consume     ();
+
+      // Primary-fabric gate. The compositor makes no attempt to place or frame
+      // the camera until the primary fabric has been resolved -- i.e. its
+      // presentation block has been applied, whether or not it authored a camera
+      // pose. Set once by SCENE when the primary MSF loads; read every frame.
+      void   Primary_Resolved     ();
+      bool   IsPrimaryResolved    () const;
 
       // --- Renderer ---
 
@@ -288,7 +481,7 @@ namespace SNEEZE
 
       std::chrono::steady_clock::time_point     m_tpLastFrame;
       std::chrono::steady_clock::time_point     m_tpLastCameraUpdate;
-      int64_t                                   m_tmNow;
+      int64_t                                   m_ttNow;
 
       int    m_nFrameCount;
       int    m_nPresentCount;

@@ -35,10 +35,9 @@ void AGENT::NETWORK::Main ()
 }
 
 // Drains every queued network event, then reports shutdown to end the wait
-// until the next metronome signal. Claim hands each agent a distinct event, so
-// several agents share the drain and never deliver the same event twice; the
-// per-store lock inside Notify_Network serializes same-store deliveries while
-// different stores proceed in parallel.
+// until the next metronome signal. Claim hands each agent a distinct event from
+// a store no other agent is delivering to, so several agents share the drain,
+// never deliver the same event twice, and never wait on each other's store.
 bool AGENT::NETWORK::Tick ()
 {
    DEP::WASM_NETWORK* pNetwork = Engine ()->Wasm_Runtime ()->Network ();

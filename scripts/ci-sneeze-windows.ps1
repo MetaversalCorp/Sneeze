@@ -14,7 +14,11 @@
 #      + rebuilds affected deps in Debug and Release).
 #   5. ABI canary: if installed sneeze_abi.h is missing current symbols, force
 #      -Only sneeze-sdk -Sync -Rebuild (catches "Verify OK but install stale").
-#   6. Build Sneeze (default: -Fresh -Rebuild).
+#   6. Build Sneeze (default: -Fresh -Rebuild). -Incremental skips that
+#      and runs a plain cmake --build when Sneeze.lib and CMakeCache.txt
+#      already exist. Missing either one falls through to -All (one configure).
+#      -All overrides -Incremental. The Sneeze-on-changes job does not pass
+#      -Incremental, so its default stays -Fresh -Rebuild.
 #
 # Prerequisites: VS 2022, CMake 3.24+, Git, Rust (for wasmtime), Python 3
 # (depgraph / verify scripts). No DEP_GIT_TOKEN required.
@@ -46,7 +50,8 @@ param (
    [switch] $SkipDepVerify,
    [switch] $All,
    [switch] $Fresh,
-   [switch] $Rebuild
+   [switch] $Rebuild,
+   [switch] $Incremental
 )
 
 $ErrorActionPreference = 'Stop'
@@ -364,12 +369,29 @@ On the agent (SSH deploy key must reach MetaversalCorp/SneezeSDK):
 $buildArgs = @{
    Config  = $Config
 }
+$SneezeLib = Join-Path $SneezeDir "builds\windows-x64\install\$ConfigLower\lib\Sneeze.lib"
+$SneezeCache = Join-Path $SneezeDir 'builds\windows-x64\build\CMakeCache.txt'
+if ($Incremental -and $All) {
+   Write-Host '  -All overrides -Incremental'
+   $Incremental = $false
+}
+if ($Incremental -and -not (Test-Path -LiteralPath $SneezeLib)) {
+   Write-Host "  Sneeze.lib missing at $SneezeLib; using -All"
+   $Incremental = $false
+   $All = $true
+}
+if ($Incremental -and -not (Test-Path -LiteralPath $SneezeCache)) {
+   Write-Host "  Sneeze CMakeCache missing; using -All"
+   $Incremental = $false
+   $All = $true
+}
 if ($All)     { $buildArgs['All']     = $true }
 if ($Fresh)   { $buildArgs['Fresh']   = $true }
 if ($Rebuild) { $buildArgs['Rebuild'] = $true }
 
 # Default CI path: configure fresh + full rebuild when caller did not specify mode.
-if (-not ($All -or $Fresh -or $Rebuild)) {
+# -Incremental: Verify/Sync deps, then plain cmake --build (no -All/-Fresh/-Rebuild).
+if (-not ($All -or $Fresh -or $Rebuild -or $Incremental)) {
    $buildArgs['Fresh']   = $true
    $buildArgs['Rebuild'] = $true
 }

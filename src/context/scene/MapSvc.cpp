@@ -463,7 +463,7 @@ void MAPSVC::Expand (uint64_t qwComposed)
          std::string sLog;
 
          sLog = "Open Model: " + std::to_string (qwComposed);
-         m_pImpl->m_pContainer->Context ()->Engine ()->Log (IENGINE::kLOGLEVEL_Info, "MAPSVC", sLog);
+         m_pImpl->m_pContainer->Context ()->Engine ()->Log (IENGINE::kLOGLEVEL_Trace, "MAPSVC", sLog);
 
          pRMXSub = dynamic_cast<RMAP::CORE::MODEL_OBJECT*> (m_pImpl->m_pLnG->Model_Open (sID, std::to_string (Item.pRMXObject->twObjectIx ())));
       }
@@ -512,7 +512,7 @@ void MAPSVC::Collapse (uint64_t qwComposed)
                std::string sLog;
 
                sLog = "Close Model: " + std::to_string (qwComposed);
-               m_pImpl->m_pContainer->Context ()->Engine ()->Log (IENGINE::kLOGLEVEL_Info, "MAPSVC", sLog);
+               m_pImpl->m_pContainer->Context ()->Engine ()->Log (IENGINE::kLOGLEVEL_Trace, "MAPSVC", sLog);
 
                Item.pRMXSub->Detach (this);
                m_mpHandleByRMX.erase (Item.pRMXSub);
@@ -546,16 +546,13 @@ void MAPSVC::Collapse (uint64_t qwComposed)
                uint64_t qwChild = OBJECTIX_COMPOSE (pChild->Map_Object ()->m_wClass, pChild->ObjectIx ());
 
                // Descendants first: unsubscribe their models and close *their*
-               // children with composed handles (NODE's destructor closes
-               // children by raw ObjectIx, which misses the composed-key table).
+               // children.
                Collapse (qwChild);
 
-               // Close the node BEFORE unregistering its map model. Node_Close
-               // runs the node's teardown, whose Resource_Release synchronizes
-               // with any in-flight fetch completion (FILE::Close blocks until
-               // OnFileReady returns). Unregister's Model_Close then frees the
-               // MAP_OBJECT; doing it first frees it out from under a concurrent
-               // OnFileReady -> SetTexture (use-after-free).
+               // Close the node BEFORE unregistering its map model.
+               // Unregister's Model_Close frees the MAP_OBJECT, which the
+               // compositor reaches through the node until Node_Close (under
+               // the live lock) removes it.
                bool bClosed = m_pImpl->m_pContainer->Node_Close (qwChild);
 
                {

@@ -57,7 +57,10 @@ public:
 
    void OnFetch_Complete (const FETCH_RESULT& Fetch_Result) override
    {
-      m_pAsset->Fetch_Complete (Fetch_Result, m_bState);
+      if (m_bState == kASSET_STATE_FETCHING)
+         m_pAsset->Fetch_Complete (Fetch_Result, m_bState);
+      else
+         m_pAsset->Fetch_Notify ();
    }
 
 private:
@@ -89,7 +92,9 @@ public:
       m_bReset           (false),
       m_nCount_Open      (0),
       m_nCount_Attach    (0),
-      m_pAsset_Fetch     (nullptr)
+      m_bMeta_Dirty      (false),
+      m_pAsset_Fetch     (nullptr),
+      m_pAsset_Notify    (nullptr)
    {
       m_sCreatedAt      = NowIso8601 ();
       m_sLastAccessedAt = m_sCreatedAt;
@@ -97,10 +102,19 @@ public:
 
    ~Impl ()
    {
+      if (m_bMeta_Dirty  &&  m_bState == kASSET_STATE_READY)
+         Meta_Save ();
+
       if (m_pAsset_Fetch)
       {
          m_pAsset_Fetch->Cancel ();
          m_pAsset_Fetch = nullptr;
+      }
+
+      if (m_pAsset_Notify)
+      {
+         m_pAsset_Notify->Cancel ();
+         m_pAsset_Notify = nullptr;
       }
    }
 
@@ -457,7 +471,18 @@ public:
          auto it = std::find (m_apFile.begin (), m_apFile.end (), pFile);
          if (it != m_apFile.end ())
             m_apFile.erase (it);
+
+         auto itNotify = std::find (m_apFile_Notify.begin (), m_apFile_Notify.end (), pFile);
+         if (itNotify != m_apFile_Notify.end ())
+            m_apFile_Notify.erase (itNotify);
       }
+
+      return m_nCount_Open;
+   }
+
+   uint32_t Count_Open () const
+   {
+      std::lock_guard<std::recursive_mutex> guard (m_mxAsset);
 
       return m_nCount_Open;
    }
@@ -472,7 +497,7 @@ public:
       {
          m_nCount_Attach++;
 
-         if (m_nCount_Attach == 1)
+         if (m_nCount_Attach == 1  &&  m_bState == kASSET_STATE_IDLE)
             Meta_Load ();
 
          std::string sHash         = pFile->OpenHash ();
@@ -587,15 +612,20 @@ public:
          }
          else if (bReady  ||  bFailed)
          {
-            m_bState = kASSET_STATE_FETCHING;
+            // Stay READY or FAILED. The notify job delivers this file after
+            // File_Open returns; other files already heard the result.
+            m_apFile_Notify.push_back (pFile);
 
-            m_nCount_Open++;
-            m_nCount_Attach++;
+            if (m_pAsset_Notify == nullptr)
+            {
+               m_nCount_Open++;
+               m_nCount_Attach++;
 
-            auto* pJob = new ASSET_FETCH (m_pAsset, bState);
+               auto* pJob = new ASSET_FETCH (m_pAsset, bState);
 
-            m_pAsset_Fetch = pJob;
-            m_pINetwork_Impl->Queue_Post_Fetch (pJob);
+               m_pAsset_Notify = pJob;
+               m_pINetwork_Impl->Queue_Post_Fetch (pJob);
+            }
          }
 
          bResult = true;
@@ -617,11 +647,14 @@ public:
       if (m_nCount_Attach == 0)
       {
          if (m_bState == kASSET_STATE_READY)
-            Meta_Save ();
+            m_bMeta_Dirty = true;
          else if (m_bState == kASSET_STATE_FAILED)
+         {
             Meta_Reset ();
-
-         Evict ();
+            Evict ();
+         }
+         else if (m_bState != kASSET_STATE_FETCHING)
+            Evict ();
       }
    }
 
@@ -634,8 +667,24 @@ public:
          m_bReset = true;
 
          Meta_Save ();
+         m_bMeta_Dirty = false;
       }
       else Meta_Reset ();
+   }
+
+   // Drop a cached GET that is not being fetched, so the next open fetches it.
+   // Closed files stay on m_apFile as history, so they do not count. A fetch
+   // in flight is left as it is.
+   bool Expire ()
+   {
+      std::lock_guard<std::recursive_mutex> guard (m_mxAsset);
+
+      bool bExpired = (m_bState != kASSET_STATE_FETCHING);
+
+      if (bExpired)
+         Meta_Reset ();
+
+      return bExpired;
    }
 
    // ---------------------------------------------------------------------------
@@ -671,6 +720,7 @@ public:
          }
 
          m_bState = bState;
+         m_apFile_Notify.clear ();
 
          // Copy and pin before any listener runs. A callback may close the
          // cache, and the deferred Close below runs after this lock drops.
@@ -709,6 +759,56 @@ public:
 
       for (auto* pFile : apPin)
          pFile->Release ();
+   }
+
+   // Cache-hit delivery. The asset stays READY or FAILED, and only the files
+   // that attached since the last delivery are told.
+   void Fetch_Notify ()
+   {
+      std::vector<FILE*> apNotify;
+      std::vector<FILE*> apDelete;
+
+      {
+         std::lock_guard<std::recursive_mutex> guard (m_mxAsset);
+
+         while (!m_apFile_Notify.empty ())
+         {
+            apNotify.swap (m_apFile_Notify);
+
+            for (FILE* pFile : apNotify)
+            {
+               if (std::find (m_apFile.begin (), m_apFile.end (), pFile) != m_apFile.end ()  &&  (m_bState == kASSET_STATE_READY  ||  m_bState == kASSET_STATE_FAILED))
+               {
+                  pFile->Guard (true);
+
+                  pFile->SnapshotFinal ();
+                  pFile->Notify_Changed ();
+
+                  IFILE* pListener = pFile->Listener ();
+                  if (pListener)
+                  {
+                     if (m_bState == kASSET_STATE_READY)
+                        pListener->OnFileReady (pFile);
+                     else
+                        pListener->OnFileFailed (pFile);
+                  }
+
+                  if (!pFile->Guard (false))
+                     apDelete.push_back (pFile);
+               }
+            }
+
+            apNotify.clear ();
+         }
+
+         m_pAsset_Notify = nullptr;
+      }
+
+      for (FILE* pFile : apDelete)
+         pFile->Close ();
+
+      Detach (nullptr);
+      m_pINetwork_Impl->Asset_Close (nullptr, m_pAsset);
    }
 
    // ---------------------------------------------------------------------------
@@ -797,13 +897,16 @@ public:
    bool                          m_bReset;
    uint32_t                      m_nCount_Open;
    uint32_t                      m_nCount_Attach;
+   bool                          m_bMeta_Dirty;
 
    std::string                   m_sRemoteAddress;
    std::string                   m_sError;
 
    IJOB*                         m_pAsset_Fetch;
+   IJOB*                         m_pAsset_Notify;
 
    std::vector<FILE*>            m_apFile;
+   std::vector<FILE*>            m_apFile_Notify;
 
    mutable std::recursive_mutex  m_mxAsset;
 
@@ -831,9 +934,11 @@ ASSET::~ASSET ()
 
 void        ASSET::Open          (FILE* pFile)                                                   {        m_pImpl->Open   (pFile); }
 uint32_t    ASSET::Close         (FILE* pFile)                                                   { return m_pImpl->Close  (pFile); }
+uint32_t    ASSET::Count_Open    () const                                                        { return m_pImpl->Count_Open (); }
 bool        ASSET::Attach        (FILE* pFile, bool bFetch_Allowed, const std::string& sStaleAt) { return m_pImpl->Attach (pFile, bFetch_Allowed, sStaleAt); }
 void        ASSET::Detach        (FILE* pFile)                                                   {        m_pImpl->Detach (pFile); }
 void        ASSET::Reset         ()                                                              {        m_pImpl->Reset  (); }
+bool        ASSET::Expire        ()                                                              { return m_pImpl->Expire (); }
 
 std::unique_lock<std::recursive_mutex> ASSET::Lock () { return std::unique_lock<std::recursive_mutex> (m_pImpl->m_mxAsset); }
 
@@ -842,6 +947,7 @@ std::unique_lock<std::recursive_mutex> ASSET::Lock () { return std::unique_lock<
 // ---------------------------------------------------------------------------
 
 void        ASSET::Fetch_Complete (const FETCH_RESULT& Fetch_Result, eASSET_STATE bState) { m_pImpl->Fetch_Complete (Fetch_Result, bState); }
+void        ASSET::Fetch_Notify   ()                                                      {        m_pImpl->Fetch_Notify (); }
 
 // ---------------------------------------------------------------------------
 // Data access

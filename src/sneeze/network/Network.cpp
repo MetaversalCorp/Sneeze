@@ -184,7 +184,7 @@ public:
       // than to wait for the assets to drain naturally. If all [leaked or otherwise] files have been deleted, 
       // then all of the assets should eventually drain unless there is a bug in the asset code.
 
-      size_t nSize;
+      size_t nBusy;
       do
       {
          std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -192,10 +192,24 @@ public:
          {
             std::lock_guard<std::recursive_mutex> guard (m_mxNetwork_Asset);
 
-            nSize = m_umpAsset.size ();
+            nBusy = 0;
+            for (auto& Item : m_umpAsset)
+            {
+               if (Item.second->Count_Open () > 0)
+                  nBusy++;
+            }
          }
       }
-      while (nSize > 0);
+      while (nBusy > 0);
+
+      {
+         std::lock_guard<std::recursive_mutex> guard (m_mxNetwork_Asset);
+
+         for (auto& Item : m_umpAsset)
+            delete Item.second;
+
+         m_umpAsset.clear ();
+      }
 
       RMAP::CORE::Unstall ();
       RMAP::SVC_SB::Unstall ();
@@ -537,11 +551,32 @@ public:
       return pAsset;
    }
 
+   bool Asset_Discard (const std::string& sPathname) override
+   {
+      std::lock_guard<std::recursive_mutex> guard (m_mxNetwork_Asset);
+
+      bool bFound = false;
+      std::unordered_map<std::string, ASSET*>::iterator it = m_umpAsset.find (sPathname);
+
+      if (it != m_umpAsset.end ())
+      {
+         bFound = true;
+
+         bool bExpired = it->second->Expire ();
+
+         m_pEngine->Log (IENGINE::kLOGLEVEL_Info, "NETWORK", std::string (bExpired ? "discarded cached " : "kept (fetch in flight) ") + it->second->Url ());
+      }
+      else
+         m_pEngine->Log (IENGINE::kLOGLEVEL_Info, "NETWORK", "discarded cached files for " + sPathname);
+
+      return bFound;
+   }
+
    void Asset_Close (FILE* pFile, ASSET* pAsset) override
    {
       std::lock_guard<std::recursive_mutex> guard (m_mxNetwork_Asset);
 
-      if (pAsset->Close (pFile) == 0)
+      if (pAsset->Close (pFile) == 0  &&  pAsset->State () != kASSET_STATE_READY)
       {
          m_umpAsset.erase (pAsset->Pathname ()); // should be the same as pFile->Pathname ()
 

@@ -85,10 +85,10 @@ namespace
 }
 
 // Structural key of the SOM node schema: a node's child array. Unlike the flat
-// RMCOBJECT field keys (which live in scene/RmcObject.cpp), "aChildren" is the
+// RMCOBJECT field keys (which live in scene/RmcObject.cpp), "aChild" is the
 // tree's concern -- the branch walker reads it to recurse; it is not part of the
 // wire object.
-#define NODE_KEY_CHILDREN "aChildren"
+#define NODE_KEY_CHILD    "aChild"
 
 // ============================================================================
 // CONTAINER::CID
@@ -279,8 +279,11 @@ public:
          m_pStream = nullptr;
       }
 
+      // The resource manager's loads through this cache are cancelled and
+      // their files closed before the cache itself goes.
       if (m_pCache)
       {
+         m_pContext->Engine ()->Resource_Manager ()->Cache_Close (m_pCache);
          m_pContext->Network ()->Cache_Close (m_pContainer, m_pCache);
          m_pCache = nullptr;
       }
@@ -505,7 +508,7 @@ public:
    // Build a scene subtree from a JSON node branch (an MSF "Data" tree, or any
    // JSON of the same shape). The entrypoint attaches the branch as a new
    // fabric root; the NODE* overload is the recursion, attaching a node's
-   // "aChildren" under an already-created parent and returning the count of
+   // "aChild" under an already-created parent and returning the count of
    // nodes it added. Both run under m_mxContainer (the entrypoint takes it;
    // the recursion is only ever reached from there).
    // -----------------------------------------------------------------------
@@ -519,11 +522,12 @@ public:
       if (jBranch.is_object ())
       {
          RMAP::MAP::MAP_OBJECT_POD           Map_Object_Pod;
+         RMAP::MAP::MAP_OBJECT_TYPE          Type_Parent = {};
          uint16_t                            wClass;
          uint64_t                            twObjectIx;
          std::vector<RESOURCE_SUPPLEMENT>    aSupplementary;
 
-         MOCelestial_FromJson (jBranch, wClass, twObjectIx, Map_Object_Pod, aSupplementary);
+         MOCelestial_FromJson (jBranch, 0, Type_Parent, wClass, twObjectIx, Map_Object_Pod, aSupplementary);
 
          RMAP::MAP::MAP_OBJECT* pMap_Object = RMAP::MAP::MAP_OBJECT::Create (wClass, twObjectIx, Map_Object_Pod);
 
@@ -534,12 +538,17 @@ public:
             NODE* pRoot = Node_Find (twRootIx);
             if (pRoot)
             {
+               NODE_CUT Cut;
+
                for (const RESOURCE_SUPPLEMENT& Supplement : aSupplementary)
                   pRoot->Resource_Supplementary (Supplement.sKey, Supplement.sReference);
                Panel_Document (pRoot);
+
+               if (Cut_FromJson (jBranch, Cut))
+                  pRoot->Cut (Cut);
             }
 
-            uint32_t nCount = 1 + Branch_Add_Aux (pRoot, jBranch);
+            uint32_t nCount = 1 + Branch_Add_Aux (pRoot, wClass, Map_Object_Pod.Type, jBranch);
 
             m_pContext->Scene ()->Engine ()->Log (IENGINE::kLOGLEVEL_Info, "MAP", "Injected " + std::to_string (nCount) + " nodes");
 
@@ -557,20 +566,20 @@ public:
       return twResult;
    }
 
-   uint32_t Branch_Add_Aux (NODE* pParent, const nlohmann::json& jParent)
+   uint32_t Branch_Add_Aux (NODE* pParent, uint16_t wClass_Parent, const RMAP::MAP::MAP_OBJECT_TYPE& Type_Parent, const nlohmann::json& jParent)
    {
       uint32_t nCount = 0;
 
-      if (pParent  &&  jParent.contains (NODE_KEY_CHILDREN)  &&  jParent[NODE_KEY_CHILDREN].is_array ())
+      if (pParent  &&  jParent.contains (NODE_KEY_CHILD)  &&  jParent[NODE_KEY_CHILD].is_array ())
       {
-         for (const auto& jChild : jParent[NODE_KEY_CHILDREN])
+         for (const auto& jChild : jParent[NODE_KEY_CHILD])
          {
             RMAP::MAP::MAP_OBJECT_POD           Map_Object_Pod;
             uint16_t                            wClass;
             uint64_t                            twObjectIx;
             std::vector<RESOURCE_SUPPLEMENT>    aSupplementary;
 
-            MOCelestial_FromJson (jChild, wClass, twObjectIx, Map_Object_Pod, aSupplementary);
+            MOCelestial_FromJson (jChild, wClass_Parent, Type_Parent, wClass, twObjectIx, Map_Object_Pod, aSupplementary);
 
             RMAP::MAP::MAP_OBJECT* pMap_Object = RMAP::MAP::MAP_OBJECT::Create (wClass, twObjectIx, Map_Object_Pod);
 
@@ -581,11 +590,16 @@ public:
                NODE* pChild = Node_Find (twChildIx);
                if (pChild)
                {
+                  NODE_CUT Cut;
+
                   for (const RESOURCE_SUPPLEMENT& Supplement : aSupplementary)
                      pChild->Resource_Supplementary (Supplement.sKey, Supplement.sReference);
                   Panel_Document (pChild);
+
+                  if (Cut_FromJson (jChild, Cut))
+                     pChild->Cut (Cut);
                }
-               nCount += 1 + Branch_Add_Aux (pChild, jChild);
+               nCount += 1 + Branch_Add_Aux (pChild, wClass, Map_Object_Pod.Type, jChild);
             }
             else delete pMap_Object;
          }

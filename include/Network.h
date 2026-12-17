@@ -118,6 +118,9 @@ namespace SNEEZE
       FILE (ICACHE_IMPL* pICache_Impl, uint32_t nFileIx, const std::string& sUrl, const std::string& sHash, bool bCacheEnabled, const REQUEST& Request);
       ~FILE ();
 
+      // Disk key of a cacheable GET of sUrl: the same key FILE uses for that URL.
+      static std::string DiskKey (const std::string& sUrl);
+
       // --- Snapshot fields (always available, even after Close) ---
 
       eASSET_STATE     State             () const;
@@ -174,6 +177,7 @@ namespace SNEEZE
       // --- Listener ---
 
       IFILE* Listener () const;
+      void   Listener (IFILE* pListener);
 
       // --- Open-time state (locked in at construction) ---
 
@@ -260,6 +264,10 @@ namespace SNEEZE
       bool  IsCacheEnabled () const;
 
       void  Clear ();
+
+      // Drop one cached GET so the next open fetches it again. Saved copies of
+      // other URLs are left alone. An in-flight fetch of sUrl is left to finish.
+      void  Discard (const std::string& sUrl);
 
       // --- Paths ---
 

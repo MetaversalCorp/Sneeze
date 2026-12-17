@@ -248,8 +248,9 @@ namespace SNEEZE
       //
       // Concurrency: m_mxTimer guards the entry list only - it is never held while
       // a store's wasmtime context is entered (that is the store lock's job, taken
-      // inside WASM_STORE::Notify_Timer). Claim marks an entry in-flight; Complete
-      // clears/reschedules it. Store_Close cancels a store's entries and blocks
+      // inside WASM_STORE::Notify_Timer). Claim marks an entry in-flight, at most
+      // one per store; Complete clears/reschedules it. Store_Close cancels a
+      // store's entries and blocks
       // until any in-flight fire finishes, so WASM_RUNTIME can safely delete the
       // store afterwards with no timer agent still touching it.
       // ---------------------------------------------------------------------------
@@ -715,7 +716,7 @@ namespace SNEEZE
          uint64_t                                           m_twRequest_Next;
          uint64_t                                           m_twSocket_Next;
          uint64_t                                           m_twSocketIO_Next;
-         int                                                m_nInFlight;
+         std::vector<WASM_STORE*>                           m_apStore_InFlight;
 
          WASM_NETWORK            (const WASM_NETWORK&) = delete;
          WASM_NETWORK& operator= (const WASM_NETWORK&) = delete;

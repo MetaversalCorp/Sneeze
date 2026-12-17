@@ -57,6 +57,9 @@ namespace SNEEZE
       void SetSceneLighting (const SCENE_LIGHT& Ambient, const SCENE_LIGHT& Directional) override;
       void SubmitSpheres (const std::vector<SPHERE_DATA>& aSphere_Data) override;
       void SubmitCurves  (const std::vector<CURVE_DATA>&  aCurve_Data)  override;
+#ifdef STARFIELD
+      void SubmitStarfield (const std::vector<STARFIELD_POINT>& aStarfield_Data) override;
+#endif
       void SubmitBoxes   (const std::vector<BOX_DATA>&    aBox_Data)    override;
       void BoundingBoxOverlay (bool bEnable) override;
       void SubmitPanels  (const std::vector<PANEL_DATA>&  aPanel_Data)  override;
@@ -104,11 +107,14 @@ namespace SNEEZE
 
       std::vector<uint32_t> m_aPixels;
 
-      std::vector<SPHERE_DATA> m_aSphere_Data;
-      std::vector<CURVE_DATA>  m_aCurve_Data;
-      std::vector<BOX_DATA>    m_aBox_Data;
-      std::vector<PANEL_DATA>  m_aPanel_Data;
-      std::vector<MESH_DATA>   m_aMesh_Data;
+      std::vector<SPHERE_DATA>    m_aSphere_Data;
+      std::vector<CURVE_DATA>     m_aCurve_Data;
+#ifdef STARFIELD
+      std::vector<STARFIELD_POINT> m_aStarfield_Data;
+#endif
+      std::vector<BOX_DATA>       m_aBox_Data;
+      std::vector<PANEL_DATA>     m_aPanel_Data;
+      std::vector<MESH_DATA>      m_aMesh_Data;
 
       UV_SPHERE m_pUnitSphere;
       bool      m_bUnitSphereReady;
@@ -120,6 +126,7 @@ namespace SNEEZE
       SCENE_STATE* m_pSceneState;
 
       bool m_bSceneDirty;
+      bool m_bLightingDirty;
       bool m_bBoundingBoxOverlay;
 
       std::vector<LIGHT_DATA> m_aLight;
@@ -129,9 +136,8 @@ namespace SNEEZE
 
       void ReleaseScene      ();
       void DrainRetired      ();
-      void BuildScene        (const std::vector<SPHERE_DATA>& aSphere_Data, const std::vector<CURVE_DATA>& aCurve_Data, const std::vector<BOX_DATA>& aBox_Data, const std::vector<PANEL_DATA>& aPanel_Data, const std::vector<MESH_DATA>& aMesh_Data);
-      void UpdateScene       (const std::vector<SPHERE_DATA>& aSphere_Data, const std::vector<CURVE_DATA>& aCurve_Data, const std::vector<BOX_DATA>& aBox_Data, const std::vector<PANEL_DATA>& aPanel_Data, const std::vector<MESH_DATA>& aMesh_Data);
-      bool SceneNeedsRebuild (const std::vector<SPHERE_DATA>& aSphere_Data, const std::vector<CURVE_DATA>& aCurve_Data, const std::vector<BOX_DATA>& aBox_Data, const std::vector<PANEL_DATA>& aPanel_Data, const std::vector<MESH_DATA>& aMesh_Data) const;
+      void BuildScene        (const std::vector<BOX_DATA>& aBox_Data, const std::vector<PANEL_DATA>& aPanel_Data, const std::vector<MESH_DATA>& aMesh_Data);
+      void UpdateScene       (const std::vector<BOX_DATA>& aBox_Data, const std::vector<PANEL_DATA>& aPanel_Data, const std::vector<MESH_DATA>& aMesh_Data);
 
       double m_dLoadElapsed;
       double m_dLastDisplaySeconds;
@@ -144,6 +150,7 @@ namespace SNEEZE
       double m_dLastRenderSeconds;
       bool   m_bLastPresented;
       bool   m_bPresentAfterCreate;
+      bool   m_bSkinCreateLast;
    };
 }
 #endif // SNEEZE_RENDERER_ANARIRENDERER_H

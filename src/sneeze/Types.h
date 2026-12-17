@@ -15,6 +15,8 @@
 #ifndef SNEEZE_CORE_TYPES_H
 #define SNEEZE_CORE_TYPES_H
 
+#include <Eclips3/Geometry.h>
+
 // Layout-compatible with float[3] / ANARI_FLOAT32_VEC3, so it passes straight
 // to anariSetParameter as &rgb.
 struct RGB
@@ -33,18 +35,6 @@ struct RGBA
    float fG;
    float fB;
    float fA;
-};
-
-// Column-major 4x4 (translation in d[12..14]), matching ANARI_FLOAT32_MAT4 layout.
-struct MAT4
-{
-   double d[16];
-};
-
-// Float sibling of MAT4 (render space); layout-compatible with ANARI_FLOAT32_MAT4.
-struct MAT4F
-{
-   float f[16];
 };
 
 // A width/height pair (unsuffixed = int; F = float; D = double).
@@ -66,9 +56,7 @@ struct DIM2D
    double dH;
 };
 
-constexpr double PI         = 3.14159265358979323846;
-constexpr double TWO_PI     = 2.0 * PI;
-constexpr double DEG_TO_RAD = PI / 180.0;
+constexpr double DEG_TO_RAD = ECLIPS3::PI / 180.0;
 
 constexpr double AU_M         = 149597870700.0;
 constexpr double GM_SUN_M3S2  = 1.32712440041279419e20;

@@ -124,7 +124,7 @@ sudo apt-get update
 sudo apt-get install -y clang lld libc++-dev libc++abi-dev libvulkan-dev libgl-dev libx11-dev ninja-build
 ```
 
-This is the same package set that CI installs (`.github/workflows/build.yml`, the `linux` job's `system-deps`). On Fedora or other distributions, translate the package names — the names above (`libvulkan-dev`, `libgl-dev`, etc.) are Debian-flavor.
+This is the same package set that CI installs (`.github/workflows/build-linux.yml`, the `linux` job's `system-deps`). On Fedora or other distributions, translate the package names — the names above (`libvulkan-dev`, `libgl-dev`, etc.) are Debian-flavor.
 
 Optional — silences a few "Could NOT find" status messages during configure. The deps fall back to bundled or unused paths, so the build still succeeds without these:
 
@@ -297,7 +297,7 @@ Full-scrub rebuild that one dep — every other dep stays cached. `-Rebuild` wip
 
 ### Halogen -- moving an existing clone onto the pinned branch
 
-Halogen is pinned in the manifest to the `openxr` branch. That pin only governs the **first** clone: if `deps/repos/Halogen` already exists on a different commit -- e.g. a `v1.1.22` checkout left over from `main` -- a normal build reports it as a `MISMATCH` and halts (it never silently builds the wrong Halogen, and it never moves a clone on its own). `-Sync` / `--sync` reconciles it: fetch the pinned branch, check it out, and rebuild.
+Halogen is pinned in the manifest to the `openxr` branch. That pin only governs the **first** clone: if `deps/repos/Halogen` already exists on a different commit -- e.g. a `v1.1.30` checkout left over from `main` -- a normal build reports it as a `MISMATCH` and halts (it never silently builds the wrong Halogen, and it never moves a clone on its own). `-Sync` / `--sync` reconciles it: fetch the pinned branch, check it out, and rebuild.
 
 ```bash
 # First build from the pinned tag (fresh clone) — one config
@@ -418,7 +418,7 @@ The build itself runs the same gate in **offline** mode (no network): configurin
 
 `-Sync` is the one command that moves a checkout. For every dep in scope it:
 
-1. **Reconciles the checkout** to the manifest ref — a tag or SHA is fetched and checked out detached; a branch is fetched and **fast-forwarded** (never a hard reset, so local commits worked ahead of a branch are preserved; a genuinely diverged branch is left alone with a warning).
+1. **Reconciles the checkout** to the manifest ref — a tag or SHA is fetched and checked out detached; a branch is fetched and **fast-forwarded** (never a hard reset, so local commits worked ahead of a branch are preserved; a genuinely diverged branch is left alone with a warning). A shallow clone is reset to the remote tip, because a depth-1 history cannot prove the fast-forward.
 2. **Rebuilds in both Debug and Release** every dep that needs it: anything that moved, anything missing a build stamp, and anything that transitively depends on a dep being rebuilt (rebuilding a dep invalidates its dependents' cached libs, so they come along automatically).
 
 It is **resumable**: the rebuild set is scrubbed up front in both configs, so a build that fails partway leaves honest "not built" state, and re-running `-Sync` picks up exactly where it stopped rather than starting over.
@@ -483,8 +483,9 @@ Sneeze/
 ├── .github/
 │   ├── CI.md                  CI/CD design doc
 │   └── workflows/
-│       ├── build.yml          CI entry point
-│       └── build-platform.yml Reusable per-platform job
+│       ├── build-linux.yml    Build Linux (push, pull request, manual)
+│       ├── build-macos.yml    Build macOS (push, pull request, manual)
+│       └── build-platform.yml Reusable Linux tier build
 ├── deps/                      Deps CMake project (standalone, never references src/)
 │   ├── dependencies.json      SINGLE SOURCE OF TRUTH: every dep's url/folder/ref + edges
 │   ├── DepGraph.cmake         Exposes the manifest to CMake (DEP_URL_*, DEP_REF_*, ...)
@@ -549,9 +550,10 @@ A **ref** is a git tag (immutable), a raw commit SHA (immutable), or a branch na
 |------------|-----|------------|---------|
 | ANARI-SDK | `next_release` (branch) | [KhronosGroup/ANARI-SDK](https://github.com/KhronosGroup/ANARI-SDK) | Rendering abstraction API (core loader + backend headers; no bundled devices) |
 | Halogen | `openxr` (branch) | [MetaversalCorp/Halogen](https://github.com/MetaversalCorp/Halogen) | ANARI device built on Filament. OpenXR present path (VulkanXrPlatform, imported swapchain images). |
-| Filament | `v1.71.0.mv.3` (tag) | [MetaversalCorp/filament](https://github.com/MetaversalCorp/filament) | PBR rendering engine (Metaversal fork of Google Filament) |
+| Filament | `v1.71.0.mv.7` (tag) | [MetaversalCorp/filament](https://github.com/MetaversalCorp/filament) | PBR rendering engine (Metaversal fork of Google Filament) |
 | Vox | `main` (branch) | [MetaversalCorp/Vox](https://github.com/MetaversalCorp/Vox) | GPU compute dispatch (Vulkan, DX12, Metal) |
 | Capture | `main` (branch) | [MetaversalCorp/Capture](https://github.com/MetaversalCorp/Capture) | Portable live-camera library (Windows Media Foundation, Apple AVFoundation, Linux V4L2, Android Camera2 / Quest). Sneeze consumes it through the `src/deps/camera` engine shim. |
+| Eclips3 | `main` (branch) | [MetaversalCorp/Eclips3](https://github.com/MetaversalCorp/Eclips3) | Geometry (points, vectors, quaternions, matrices, coordinates, shapes) and time scales (UTC, TT since J2000.0) |
 | SPIRV-Headers | `vulkan-sdk-1.4.341.0` (tag) | [KhronosGroup/SPIRV-Headers](https://github.com/KhronosGroup/SPIRV-Headers) | SPIR-V spec headers (dep of SPIRV-Tools) |
 | SPIRV-Tools | `vulkan-sdk-1.4.341.0` (tag) | [KhronosGroup/SPIRV-Tools](https://github.com/KhronosGroup/SPIRV-Tools) | SPIR-V assembler, validator, optimizer |
 | SPIRV-Cross | `vulkan-sdk-1.4.341.0` (tag) | [KhronosGroup/SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross) | SPIR-V cross-compiler (used by Vox for DX12/Metal) |

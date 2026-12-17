@@ -219,6 +219,7 @@ set (SNEEZE_DEPS
    halogen
    vox
    capture
+   eclips3
 )
 if (SNEEZE_ENABLE_WASM)
    list (APPEND SNEEZE_DEPS wasmtime)

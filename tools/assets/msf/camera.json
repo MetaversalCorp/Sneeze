@@ -1,6 +1,6 @@
 {
    "Container": "camera-capture",
-   "Services": [],
+   "Services": {},
    "Modules": [
       {
          "sUrl": "wasm/panel.wasm",

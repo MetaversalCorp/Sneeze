@@ -357,6 +357,37 @@ static void TestTimerStoreClose ()
 }
 
 // ---------------------------------------------------------------------------
+// Test 10: Timer service - one fire in flight per store
+// ---------------------------------------------------------------------------
+
+static void TestTimerSingleFlight ()
+{
+   std::printf ("\n[Test 10] Timer single-flight per store\n");
+
+   WASM_TIMERS timers (nullptr);
+
+   uint64_t twA1 = timers.Arm (STORE_A, 0, kSNEEZE_ABI_TIMER_UNIT_MS, 10, 0, false);
+   uint64_t twA2 = timers.Arm (STORE_A, 0, kSNEEZE_ABI_TIMER_UNIT_MS, 20, 0, false);
+   uint64_t twB  = timers.Arm (STORE_B, 0, kSNEEZE_ABI_TIMER_UNIT_MS, 30, 0, false);
+
+   Sleep_Ms (50);
+
+   WASM_TIMERS::FIRE fireA;
+   WASM_TIMERS::FIRE fireB;
+   WASM_TIMERS::FIRE fire;
+
+   Check (timers.Claim (fireA)  &&  fireA.twTimerIx == twA1, "earliest due fires first");
+   Check (timers.Claim (fireB)  &&  fireB.twTimerIx == twB,  "a busy store is skipped for another store");
+   Check (!timers.Claim (fire), "nothing claimable while both stores are busy");
+
+   timers.Complete (fireA);
+   Check (timers.Claim (fire)  &&  fire.twTimerIx == twA2, "the store's next fire follows its completion");
+
+   timers.Complete (fire);
+   timers.Complete (fireB);
+}
+
+// ---------------------------------------------------------------------------
 
 int RunChronoTests (int /*nArgc*/, char** /*aArgv*/)
 {
@@ -374,6 +405,7 @@ int RunChronoTests (int /*nArgc*/, char** /*aArgv*/)
    TestTimerRepeat ();
    TestTimerUnitsAndClear ();
    TestTimerStoreClose ();
+   TestTimerSingleFlight ();
 
    std::printf ("\n=== Results: %d passed, %d failed ===\n", nPassed, nFailed);
 

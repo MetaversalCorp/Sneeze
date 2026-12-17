@@ -222,6 +222,12 @@ find_package (Map CONFIG REQUIRED
    PATHS "${LIBS_DIR}/Map/install"
    NO_DEFAULT_PATH)
 
+# Eclips3 (geometry and time) ships Eclips3Config.cmake and has no deps of its
+# own (Eclips3::Eclips3 target, see deps/eclips3.cmake).
+find_package (Eclips3 CONFIG REQUIRED
+   PATHS "${LIBS_DIR}/Eclips3/install"
+   NO_DEFAULT_PATH)
+
 # ---------------------------------------------------------------------------
 # Dual-config path generalization + artifact path relocation
 # ---------------------------------------------------------------------------
@@ -530,7 +536,7 @@ function (_sneeze_dualize_target tgt)
    endif ()
 endfunction ()
 
-foreach (_tgt IN ITEMS anari::anari_static vox::vox RMAP::RMAP Map::Map Capture::Capture)
+foreach (_tgt IN ITEMS anari::anari_static vox::vox RMAP::RMAP Map::Map Capture::Capture Eclips3::Eclips3)
    if (TARGET ${_tgt})
       _sneeze_dualize_target (${_tgt})
    endif ()
@@ -668,6 +674,7 @@ set (CORE_SOURCES
    sneeze/control/Scrub.cpp
    sneeze/control/AgentC.cpp
    sneeze/control/AgentNetwork.cpp
+   sneeze/control/AgentResource.cpp
    sneeze/control/AgentTimer.cpp
    sneeze/control/Pool.cpp
    sneeze/control/Pool_Queue.cpp
@@ -731,10 +738,13 @@ set (NETWORK_HEADERS  sneeze/network/Network.h)
 set (STORAGE_SOURCES  sneeze/storage/Storage.cpp sneeze/storage/Silo.cpp sneeze/storage/Unit.cpp)
 set (STORAGE_HEADERS)
 
+set (RESOURCE_SOURCES sneeze/resource/Resource.cpp sneeze/resource/Tileset.cpp)
+set (RESOURCE_HEADERS sneeze/resource/Resource.h sneeze/resource/Tileset.h)
+
 set (PERSONA_SOURCES  persona/Persona.cpp)
 set (PERSONA_HEADERS)
 
-set (RENDERER_SOURCES  context/viewport/AnariRenderer.cpp  context/viewport/UVSphere.cpp  context/viewport/GltfMesh.cpp)
+set (RENDERER_SOURCES  context/viewport/AnariRenderer.cpp  context/viewport/UVSphere.cpp  context/viewport/GltfMesh.cpp  context/viewport/CutClip.cpp)
 set (RENDERER_HEADERS  context/viewport/Viewport.h  context/viewport/AnariRenderer.h)
 
 if (SNEEZE_ENABLE_WASM)
@@ -780,6 +790,7 @@ set (COMPUTE_HEADERS deps/compute/EmbeddedKernels.h deps/compute/ComputeDispatch
 
 set (MSF_SOURCES
    context/msf/MsfFile.cpp
+   context/msf/MsfConvert.cpp
    context/msf/Chain.cpp)
 set (MSF_HEADERS)
 
@@ -888,6 +899,7 @@ add_library (Sneeze STATIC
    ${NETWORK_SOURCES}   ${NETWORK_HEADERS}
    ${CONTAINER_HEADERS}
    ${STORAGE_SOURCES}   ${STORAGE_HEADERS}
+   ${RESOURCE_SOURCES}  ${RESOURCE_HEADERS}
    ${CONSOLE_SOURCES}   ${CONSOLE_HEADERS}
    ${PERSONA_SOURCES}   ${PERSONA_HEADERS}
    ${RENDERER_SOURCES}  ${RENDERER_HEADERS}
@@ -926,17 +938,9 @@ if (WIN32)
    target_sources (Sneeze INTERFACE ${KERNEL_EMBED_FILES})
 endif ()
 
-# A sibling SneezeSDK checkout wins over the installed ABI header so local
-# IO_* method numbers are visible before the dep tree is refreshed.
-set (SNEEZE_SDK_SIBLING "${CMAKE_CURRENT_SOURCE_DIR}/../../SneezeSDK/include")
-if (NOT EXISTS "${SNEEZE_SDK_SIBLING}/sneeze_abi.h")
-   set (SNEEZE_SDK_SIBLING)
-endif ()
-
 target_include_directories (Sneeze PUBLIC
    ${CMAKE_CURRENT_SOURCE_DIR}
    ${CMAKE_CURRENT_SOURCE_DIR}/../include
-   ${SNEEZE_SDK_SIBLING}
    ${SNEEZE_SDK_INCLUDE}
    ${CMAKE_CURRENT_SOURCE_DIR}/sneeze
    ${CMAKE_CURRENT_SOURCE_DIR}/context
@@ -997,6 +1001,7 @@ target_link_libraries (Sneeze PUBLIC
    RMAP::RMAP
    Map::Map
    Capture::Capture
+   Eclips3::Eclips3
    asio::asio
    websocketpp::websocketpp
 )
@@ -1050,6 +1055,7 @@ source_group (TREE "${CMAKE_CURRENT_SOURCE_DIR}" FILES
    ${NETWORK_SOURCES}   ${NETWORK_HEADERS}
    ${CONTAINER_HEADERS}
    ${STORAGE_SOURCES}   ${STORAGE_HEADERS}
+   ${RESOURCE_SOURCES}  ${RESOURCE_HEADERS}
    ${CONSOLE_SOURCES}   ${CONSOLE_HEADERS}
    ${PERSONA_SOURCES}   ${PERSONA_HEADERS}
    ${RENDERER_SOURCES}  ${RENDERER_HEADERS}

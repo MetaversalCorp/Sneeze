@@ -37,6 +37,12 @@
 // path and no query of its own) keeps the base query, since it is the same
 // document. A base without "scheme://" is not hierarchical, so the reference
 // is returned as written (placeholders still filled).
+//
+// Resolve_Tile is Resolve for 3D Tiles links: a same-origin result also keeps
+// the base's "session" and "key" parameters when it does not name them
+// itself. Google Photorealistic 3D Tiles put the API key on the root and a
+// session on the first level of links only, and reject a tile that arrives
+// without either.
 // ---------------------------------------------------------------------------
 
 namespace SNEEZE
@@ -229,6 +235,36 @@ inline std::string Query_Fill (const std::string& sQuery, const std::string& sQu
    return sResult;
 }
 
+// Copy the base's sName parameter onto a same-origin target that does not already name one.
+inline void Keep_Param (const PARTS& Base, PARTS& Target, const char* sName)
+{
+   std::string sParam;
+
+   if (Base.bQuery && Base.bScheme && Target.bScheme && Base.bAuthority && Target.bAuthority
+       && Base.sScheme == Target.sScheme && Base.sAuthority == Target.sAuthority
+       && Query_Find (Base.sQuery, sName, sParam))
+   {
+      std::string sHave;
+
+      if (!(Target.bQuery && Query_Find (Target.sQuery, sName, sHave)))
+      {
+         if (!Target.bQuery || Target.sQuery.empty ())
+         {
+            Target.bQuery = true;
+            Target.sQuery = sParam;
+         }
+         else
+            Target.sQuery += "&" + sParam;
+      }
+   }
+}
+
+inline void Keep_ApiKey (const PARTS& Base, PARTS& Target)
+{
+   Keep_Param (Base, Target, "session");
+   Keep_Param (Base, Target, "key");
+}
+
 inline std::string Compose (const PARTS& Parts)
 {
    std::string sResult;
@@ -308,6 +344,23 @@ inline std::string Resolve (const std::string& sBase, const std::string& sRefere
       return sReference;
 
    return Compose (Target);
+}
+
+// Resolve, then keep the base's "session" and "key" on a same-origin result
+// that does not name them. For 3D Tiles content and tileset links only.
+inline std::string Resolve_Tile (const std::string& sBase, const std::string& sReference)
+{
+   std::string sResolved = Resolve (sBase, sReference);
+   PARTS       Base      = Parse (sBase);
+   PARTS       Target    = Parse (sResolved);
+   std::string sResult   = sResolved;
+
+   Keep_ApiKey (Base, Target);
+
+   if (Target.sQuery != Parse (sResolved).sQuery)
+      sResult = Compose (Target);
+
+   return sResult;
 }
 
 }

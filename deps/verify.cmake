@@ -119,6 +119,11 @@ foreach (_d IN LISTS _deps)
    message (STATUS "[${_st}] ${_ms}")
    if (_st STREQUAL "MISMATCH" OR _st STREQUAL "BEHIND" OR _st STREQUAL "UNKNOWN")
       list (APPEND _bad "${_d}")
+   elseif (_st STREQUAL "SKIP" AND _ms MATCHES "not cloned yet")
+      # The offline build gate leaves this as SKIP so a deps configure can still
+      # clone through ExternalProject. -Verify must fail, or CI skips -Sync and
+      # the Sneeze configure then cannot find the install.
+      list (APPEND _bad "${_d}")
    endif ()
 endforeach ()
 

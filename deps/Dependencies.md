@@ -76,6 +76,12 @@ Status values: `OK`, `SKIP` (dep not enabled/cloned), `MISMATCH` (tag/SHA
 wrong), `BEHIND` (branch behind upstream, FRESHNESS only), `UNKNOWN`, and
 `STALE`.
 
+An uncloned dep still reports `SKIP`. The offline build gate does not halt on
+that, so a deps configure can clone through ExternalProject. The standalone
+`-Verify` report treats "not cloned yet" as out of date and exits non-zero.
+CI then runs `-Sync`, and the missing build stamp makes that dep build, which
+is the first clone.
+
 ### `STALE` — the built library is out of date
 
 A dep whose own checkout is `OK` is **`STALE`** when its *built library* is out
@@ -121,7 +127,8 @@ Three steps, matching how you actually work:
    - **Moves** the out-of-date checkouts: a tag/SHA ref is fetched and checked
      out; a branch ref is fetched and **fast-forwarded** (never a hard reset —
      local commits worked ahead of the branch are preserved; a diverged branch is
-     left as-is with a warning).
+     left as-is with a warning). A shallow clone is reset to the remote tip,
+     because a depth-1 history cannot prove the fast-forward.
    - **Rebuilds**, in **both Debug and Release** (the checkout is shared across
      configs; the two build trees are not), every in-scope dep that moved, is
      **missing a build stamp**, or **transitively depends on any dep being

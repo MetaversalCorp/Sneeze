@@ -28,6 +28,7 @@ namespace SNEEZE
 
    class IJOB;
    class JOB_SCRUB;
+   class JOB_RESOURCE;
 
    // ========================================================================
    // IJOB -- base interface for all jobs submitted to agent pools.
@@ -132,6 +133,24 @@ namespace SNEEZE
    };
 
    // ========================================================================
+   // JOB_RESOURCE -- a RESOURCE_MANAGER step (open a file, build a resource),
+   // kept off the compositor and off the network threads (a file callback
+   // runs under the asset lock). Heap-allocated, self-cleaning. A RESOURCE
+   // agent calls Execute unless the job was cancelled.
+   //
+   // Owns: nothing; the concrete job owns its work.
+   // ========================================================================
+
+   class JOB_RESOURCE : public IJOB
+   {
+   public:
+      virtual void Execute () = 0;
+
+   private:
+      void Complete_Deliver () override;
+   };
+
+   // ========================================================================
    // JOB_COMPOSITOR -- perpetual viewport rendering job.
    //
    // Owns: state machine, frame mutex, destroy synchronization.
@@ -167,12 +186,17 @@ namespace SNEEZE
       void Complete () override;
 
       int64_t                                   m_nLastFrame;
+
+      // OpenXR framing lives on the job because the headset session is one
+      // compositor. Scene extent and the free-fly view do not: this job is
+      // destroyed and recreated on every viewport Deactivate/Activate (a tab
+      // switch). That state lives on the VIEWPORT instead --
+      // VIEWPORT::COMPOSITOR_STATE, reached via Viewport ()->CompositorState ().
       float                                     m_dRenderScale;
       bool                                      m_bXrFramed;
       bool                                      m_bCameraHeld;
       bool                                      m_bOrientation_Ref;
       double                                    m_dOrientation_Yaw;
-      std::unordered_map<uint64_t, double>      m_mapExtent;
 
    protected:
       void Complete_Deliver () override;
@@ -232,7 +256,7 @@ namespace SNEEZE
    // Knows about: POOL::m_apAgent (inherited), AGENT (for Signal(), Busy()).
    // Does NOT know about: job contents, curl, paths, ASSET, ENGINE.
    //
-   // Definitions in Pool_Queue.cpp; explicit instantiations for JOB_FETCH* and JOB_SCRUB* only.
+   // Definitions in Pool_Queue.cpp; explicit instantiations for JOB_FETCH*, JOB_SCRUB* and JOB_RESOURCE* only.
    // ========================================================================
 
    template <typename JOB_PTR>
@@ -288,13 +312,15 @@ namespace SNEEZE
 
       void Queue_Post_Fetch      (JOB_FETCH* pJob_Fetch);
       void Queue_Post_Scrub      (JOB_SCRUB* pJob_Scrub);
+      void Queue_Post_Resource   (JOB_RESOURCE* pJob_Resource);
       void Queue_Post_Compositor (JOB_COMPOSITOR* pJob_Compositor);
 
       ::SNEEZE::ENGINE* Engine () const;
 
-      POOL_QUEUE<JOB_SCRUB*>& Pool_Scrub      ();
-      POOL_QUEUE<JOB_FETCH*>& Pool_Fetch      ();
-      POOL_CYCLE            & Pool_Compositor ();
+      POOL_QUEUE<JOB_SCRUB*>    & Pool_Scrub      ();
+      POOL_QUEUE<JOB_FETCH*>    & Pool_Fetch      ();
+      POOL_QUEUE<JOB_RESOURCE*> & Pool_Resource   ();
+      POOL_CYCLE                & Pool_Compositor ();
 
       CONTROL (const CONTROL&) = delete;
       CONTROL& operator= (const CONTROL&) = delete;
@@ -322,6 +348,7 @@ namespace SNEEZE
       class TIMER;
       class NETWORK;
       class C;
+      class RESOURCE;
 
       AGENT (POOL* pPool, int nAgentIz);
       virtual ~AGENT ();
@@ -444,6 +471,23 @@ namespace SNEEZE
 
    private:
       bool Tick ();
+   };
+
+   // ========================================================================
+   // RESOURCE -- runs JOB_RESOURCE work (RESOURCE_MANAGER opens and builds)
+   // ========================================================================
+
+   class AGENT::RESOURCE : public AGENT
+   {
+   public:
+      RESOURCE (POOL* pPool, int nAgentIz);
+      ~RESOURCE ();
+
+   protected:
+      void Main () override;
+
+   private:
+      bool Job ();
    };
 
    // ========================================================================
