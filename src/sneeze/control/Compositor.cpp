@@ -47,6 +47,8 @@
 #include "scene/RmcObject.h"
 #include "wasm/Chrono.h"
 #include "ui/Ui_Panel.h"
+#include "ui/Ui_Context.h"
+#include "ui/Ui_Render.h"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -3699,13 +3701,33 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
          if (bSized)
             Panel_ResolveRaster (PanelProps.nWidth, PanelProps.nHeight, PanelProps.bDensity, dAspect, nRasterW, nRasterH, dDensity);
 
-         if (bSized  &&  pNode->Render (pEngine, nRasterW, nRasterH, dDensity)  &&  pNode->Pixels ())
+         bool bStale = bSized  &&  pNode->Panel_Stale (nRasterW, nRasterH);
+         bool bLive  = false;
+         bool bPanelDrawn = false;
+         const uint8_t* pbPixels = nullptr;
+         int nPanelW = 0;
+         int nPanelH = 0;
+         uint32_t nSerial = 0;
+
+         if (pEngine  &&  pEngine->Ui_Context ()  &&  pEngine->Ui_Context ()->Render ())
+            bLive = pEngine->Ui_Context ()->Render ()->LiveTexture_Has ();
+
+         // Full rasters run on a RESOURCE agent. The walk draws whatever pixels
+         // the panel already has and asks for a new raster when the document,
+         // size, or a live camera frame needs one.
+         if (bSized  &&  (bStale  ||  bLive))
+            pNode->Panel_Want (pEngine, nRasterW, nRasterH, dDensity);
+
+         pNode->Panel_Snapshot (pbPixels, nPanelW, nPanelH, nSerial);
+         bPanelDrawn = (pbPixels != nullptr);
+
+         if (bPanelDrawn)
          {
             PANEL_BUILD panel;
-            panel.pbPixels   = pNode->Pixels ();
-            panel.dim.nW     = pNode->Width ();
-            panel.dim.nH     = pNode->Height ();
-            panel.nSerial    = pNode->Serial ();
+            panel.pbPixels   = pbPixels;
+            panel.dim.nW     = nPanelW;
+            panel.dim.nH     = nPanelH;
+            panel.nSerial    = nSerial;
             panel.qwObjectIx = OBJECTIX_COMPOSE (pObj->m_wClass, pNode->ObjectIx ());
             panel.pNode      = pNode;
             panel.mWorld     = wfChild.mWorld;
@@ -5701,6 +5723,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       pRenderer->SubmitPanels (aPanel_Data);
       pRenderer->SubmitMeshes (aMesh_Data);
       pRenderer->EndFrame ();
+      DEP::UI_PANEL::Retire ();
 
       // A tile fetch that carried a session and was refused (HTTP 400). Drop the
       // tileset that issued it so the next frame fetches a new session. Tiles

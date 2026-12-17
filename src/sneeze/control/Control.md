@@ -787,10 +787,14 @@ with its own Y-up conversion still inside the model. `asset.gltfUpAxis` `"Z"`
 cancels that conversion. The tileset's root volume extends `dMaxReach` before
 any GLB has arrived. i3dm, pnts, cmpt, and implicit tiling are not drawn.
 
-**Panels.** Each `MAP_OBJECT_PANEL` node rasterizes its RmlUi document to CPU
-pixels during traversal (`UI_PANEL::Render` on this thread; cheap when unchanged,
-except a live `camera://` texture dirties the panel every new frame)
-and emits a `PANEL_DATA` (transform + pixel buffer + `nSerial` + `qwObjectIx`, the
+**Panels.** Each `MAP_OBJECT_PANEL` node draws from the CPU pixels it already
+holds. When the document is dirty, the raster size changed, or a live
+`camera://` texture is open, the walk posts `NODE::Panel_Want` and a RESOURCE
+agent runs `UI_PANEL::Render`. One raster runs at a time, so the fabric can
+still set panel sources while the rest wait. A panel still waiting for its first draw is
+left undrawn until a later frame; a panel that already has pixels keeps
+showing them until the new raster publishes. After `EndFrame` the previous
+pixel buffers are retired. The walk then emits a `PANEL_DATA` (transform + pixel buffer + `nSerial` + `qwObjectIx`, the
 node's composed OBJECTIX that gives the renderer a stable identity for the panel)
 the renderer draws as an
 unlit textured quad (see `Ui_Context.md`, `Scene.md`, `Viewport.md`). Panels are

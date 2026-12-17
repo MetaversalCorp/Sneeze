@@ -18,6 +18,7 @@
 #include "control/Control.h"
 #include "Sneeze.h"
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <memory>
@@ -28,6 +29,10 @@ using namespace SNEEZE;
 using namespace ECLIPS3;
 
 using CONTAINER = SNEEZE::CONTAINER;
+
+// One panel raster at a time. RmlUi is process-global, so overlapping rasters
+// only queue on the UI lock and stall the fabric that is still creating panels.
+static std::atomic<int> s_nPanelRaster { 0 };
 
 // One in-flight NODE::Model build. The node and the job share it, so a build
 // that finishes after the node is gone drops the model instead of touching it.
@@ -65,6 +70,43 @@ private:
    std::shared_ptr<NODE_MODEL_BUILD>  m_pBuild;
    uint32_t                           m_nSerial;
    std::vector<uint8_t>               m_aData;
+};
+
+// One in-flight panel raster. The node and the job share it, so a raster that
+// finishes after the node is gone does not touch the panel.
+struct NODE_PANEL_BUILD
+{
+   std::mutex               m_mutex;
+   std::condition_variable  m_cv;
+   NODE*                    m_pOwner   = nullptr;
+   SNEEZE::ENGINE*          m_pEngine  = nullptr;
+   int                      m_nWidth   = 0;
+   int                      m_nHeight  = 0;
+   float                    m_dDensity = 1.0f;
+   int                      m_nJob     = 0;
+};
+
+class JOB_NODE_PANEL : public JOB_RESOURCE
+{
+public:
+   explicit JOB_NODE_PANEL (std::shared_ptr<NODE_PANEL_BUILD> pBuild) :
+      m_pBuild (std::move (pBuild))
+   {
+   }
+
+   ~JOB_NODE_PANEL ()
+   {
+      std::lock_guard<std::mutex> lock (m_pBuild->m_mutex);
+
+      m_pBuild->m_nJob--;
+      m_pBuild->m_cv.notify_all ();
+      s_nPanelRaster.store (0);
+   }
+
+   void Execute () override;
+
+private:
+   std::shared_ptr<NODE_PANEL_BUILD> m_pBuild;
 };
 
 // The node's resource, resolved against its fabric. An attachment point's
@@ -170,10 +212,12 @@ public:
       m_nClip_Anim         (0),
       m_bAnim_Clock        (false),
       m_pPanel             (nullptr),
-      m_pModel_Build       (std::make_shared<NODE_MODEL_BUILD> ())
+      m_pModel_Build       (std::make_shared<NODE_MODEL_BUILD> ()),
+      m_pPanel_Build       (std::make_shared<NODE_PANEL_BUILD> ())
    {
       m_pModel_Build->m_fnPublish = Publish;
       m_pModel_Build->m_pOwner    = this;
+      m_pPanel_Build->m_pOwner    = m_pNode;
 
       if (m_pNode_Parent)
          m_pNode_Parent->Node_Add (m_pNode);
@@ -217,6 +261,13 @@ public:
          m_pModel_Build->m_fnPublish = nullptr;
          m_pModel_Build->m_pOwner    = nullptr;
          m_pModel_Build->m_cv.wait (lock, [this] { return m_pModel_Build->m_nJob == 0; });
+      }
+
+      {
+         std::unique_lock<std::mutex> lock (m_pPanel_Build->m_mutex);
+
+         m_pPanel_Build->m_pOwner = nullptr;
+         m_pPanel_Build->m_cv.wait (lock, [this] { return m_pPanel_Build->m_nJob == 0; });
       }
 
       // A child the container cannot close is dropped from the list, or this
@@ -518,6 +569,45 @@ public:
       return bResult;
    }
 
+   void Panel_Want (SNEEZE::ENGINE* pEngine, int nWidth, int nHeight, float dDensity)
+   {
+      bool bPost = false;
+
+      EnsurePanel ();
+      if (m_pPanel  &&  pEngine  &&  nWidth > 0  &&  nHeight > 0)
+      {
+         std::lock_guard<std::mutex> lock (m_pPanel_Build->m_mutex);
+
+         m_pPanel_Build->m_pEngine  = pEngine;
+         m_pPanel_Build->m_nWidth   = nWidth;
+         m_pPanel_Build->m_nHeight  = nHeight;
+         m_pPanel_Build->m_dDensity = dDensity;
+         if (m_pPanel_Build->m_nJob == 0)
+         {
+            int nIdle = 0;
+            if (s_nPanelRaster.compare_exchange_strong (nIdle, 1))
+            {
+               m_pPanel_Build->m_nJob++;
+               bPost = true;
+            }
+         }
+      }
+
+      if (bPost)
+         m_pFabric->Scene ()->Engine ()->Queue_Post_Resource (new JOB_NODE_PANEL (m_pPanel_Build));
+   }
+
+   void Panel_Snapshot (const uint8_t*& pbPixels, int& nWidth, int& nHeight, uint32_t& nSerial) const
+   {
+      pbPixels = nullptr;
+      nWidth   = 0;
+      nHeight  = 0;
+      nSerial  = 0;
+
+      if (m_pPanel)
+         m_pPanel->Snapshot (pbPixels, nWidth, nHeight, nSerial);
+   }
+
    std::string Pointer (int nX, int nY, bool bDown, bool bUp)
    {
       std::string sClick;
@@ -536,6 +626,16 @@ public:
          pPixels = m_pPanel->Pixels ();
 
       return pPixels;
+   }
+
+   bool Panel_Stale (int nWidth, int nHeight) const
+   {
+      bool bStale = true;
+
+      if (m_pPanel  &&  m_pPanel->Pixels ()  &&  !m_pPanel->Dirty ()  &&  m_pPanel->Width () == nWidth  &&  m_pPanel->Height () == nHeight)
+         bStale = false;
+
+      return bStale;
    }
 
    int Width () const
@@ -599,7 +699,30 @@ public:
 
    DEP::UI_PANEL*                      m_pPanel;
    std::shared_ptr<NODE_MODEL_BUILD>   m_pModel_Build;
+   std::shared_ptr<NODE_PANEL_BUILD>   m_pPanel_Build;
 };
+
+void JOB_NODE_PANEL::Execute ()
+{
+   NODE*   pOwner   = nullptr;
+   SNEEZE::ENGINE* pEngine  = nullptr;
+   int     nWidth   = 0;
+   int     nHeight  = 0;
+   float   dDensity = 1.0f;
+
+   {
+      std::lock_guard<std::mutex> lock (m_pBuild->m_mutex);
+
+      pOwner   = m_pBuild->m_pOwner;
+      pEngine  = m_pBuild->m_pEngine;
+      nWidth   = m_pBuild->m_nWidth;
+      nHeight  = m_pBuild->m_nHeight;
+      dDensity = m_pBuild->m_dDensity;
+   }
+
+   if (pOwner)
+      pOwner->Render (pEngine, nWidth, nHeight, dDensity);
+}
 
 void JOB_NODE_MODEL::Execute ()
 {
@@ -849,6 +972,16 @@ bool NODE::Render (ENGINE* pEngine, int nWidth, int nHeight, float dDensity)
    return m_pImpl->Render (pEngine, nWidth, nHeight, dDensity);
 }
 
+void NODE::Panel_Want (SNEEZE::ENGINE* pEngine, int nWidth, int nHeight, float dDensity)
+{
+   m_pImpl->Panel_Want (pEngine, nWidth, nHeight, dDensity);
+}
+
+void NODE::Panel_Snapshot (const uint8_t*& pbPixels, int& nWidth, int& nHeight, uint32_t& nSerial) const
+{
+   m_pImpl->Panel_Snapshot (pbPixels, nWidth, nHeight, nSerial);
+}
+
 std::string NODE::Pointer (int nX, int nY, bool bDown, bool bUp)
 {
    return m_pImpl->Pointer (nX, nY, bDown, bUp);
@@ -857,6 +990,11 @@ std::string NODE::Pointer (int nX, int nY, bool bDown, bool bUp)
 const uint8_t* NODE::Pixels () const
 {
    return m_pImpl->Pixels ();
+}
+
+bool NODE::Panel_Stale (int nWidth, int nHeight) const
+{
+   return m_pImpl->Panel_Stale (nWidth, nHeight);
 }
 
 int NODE::Width () const
