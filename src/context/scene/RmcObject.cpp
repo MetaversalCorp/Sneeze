@@ -50,6 +50,11 @@
 #define NODE_KEY_SPIN_ORIGIN                  "dtxOrigin"
 #define NODE_KEY_PRECESSION                   "dv3Precession"
 #define NODE_KEY_RING                         "Ring"
+#define NODE_KEY_CUT                          "Cut"
+#define NODE_KEY_CUT_RING                     "aRing"
+#define NODE_KEY_CUT_RING_INNER               "aRing_Inner"
+#define NODE_KEY_CUT_MIN                      "dMin"
+#define NODE_KEY_CUT_MAX                      "dMax"
 #define NODE_KEY_RING_INNER                   "dInner"
 #define NODE_KEY_RING_OUTER                   "dOuter"
 #define NODE_KEY_CELESTIAL_MASS               "fMass"
@@ -641,5 +646,80 @@ namespace SNEEZE
             Map_Object_Pod.Properties.Celestial.fReflectivity = static_cast<float> (dv3Axis[1]);
          }
       }
+   }
+
+   static bool Ring_Read (const nlohmann::json& jRing, std::vector<double>& adRing)
+   {
+      bool bResult = false;
+
+      adRing.clear ();
+
+      if (jRing.is_array ()  &&  jRing.size () >= 3)
+      {
+         bResult = true;
+
+         for (const nlohmann::json& jPoint : jRing)
+         {
+            if (!jPoint.is_array ()  ||  jPoint.size () != 2  ||  !jPoint[0].is_number ()  ||  !jPoint[1].is_number ())
+               bResult = false;
+            else
+            {
+               adRing.push_back (jPoint[0].get<double> ());
+               adRing.push_back (jPoint[1].get<double> ());
+            }
+         }
+
+         if (!bResult)
+            adRing.clear ();
+      }
+
+      return bResult;
+   }
+
+   bool Cut_FromJson (const nlohmann::json& j, NODE_CUT& Cut)
+   {
+      const nlohmann::json* pCut    = Member (j, NODE_KEY_CUT);
+      const nlohmann::json* pRing   = nullptr;
+      const nlohmann::json* pInner  = nullptr;
+      const nlohmann::json* pMin    = nullptr;
+      const nlohmann::json* pMax    = nullptr;
+      bool                  bResult = false;
+
+      Cut = {};
+
+      if (pCut  &&  pCut->is_object ())
+      {
+         pRing  = Member (*pCut, NODE_KEY_CUT_RING);
+         pInner = Member (*pCut, NODE_KEY_CUT_RING_INNER);
+         pMin   = Member (*pCut, NODE_KEY_CUT_MIN);
+         pMax   = Member (*pCut, NODE_KEY_CUT_MAX);
+
+         if (pRing  &&  Ring_Read (*pRing, Cut.adRing)  &&  pMin  &&  pMin->is_number ()  &&  pMax  &&  pMax->is_number ())
+         {
+            Cut.dMin = pMin->get<double> ();
+            Cut.dMax = pMax->get<double> ();
+
+            if (Cut.dMax > Cut.dMin)
+            {
+               Cut.bCut = true;
+               bResult  = true;
+
+               if (pInner  &&  pInner->is_array ())
+               {
+                  for (const nlohmann::json& jInner : *pInner)
+                  {
+                     std::vector<double> adInner;
+
+                     if (Ring_Read (jInner, adInner))
+                        Cut.aadRing_Inner.push_back (std::move (adInner));
+                  }
+               }
+            }
+            else
+               Cut = {};
+         }
+      }
+
+      return bResult;
    }
 }

@@ -314,6 +314,16 @@ public:
       }
    }
 
+   const NODE_CUT& Cut () const
+   {
+      return m_Cut;
+   }
+
+   void Cut (const NODE_CUT& Cut)
+   {
+      m_Cut = Cut;
+   }
+
    const float* BonePalette (uint32_t nSkin, uint32_t& nBone) const
    {
       const float* pfMatrix = nullptr;
@@ -505,6 +515,7 @@ public:
    std::vector<DEP::GLTF_NODE>         m_aNode_Pose;
    std::vector<FMATRIX44>              m_aMeshWorld;
    std::unordered_map<std::string, std::string> m_umpResource_Supplementary;
+   NODE_CUT                            m_Cut;
    double                              m_dTime_Anim;
    uint32_t                            m_nClip_Anim;
    std::chrono::steady_clock::time_point m_tpAnim;
@@ -664,6 +675,16 @@ const std::string& NODE::Resource_Supplementary (const std::string& sKey) const
 void NODE::Resource_Supplementary (const std::string& sKey, const std::string& sReference)
 {
    m_pImpl->Resource_Supplementary (sKey, sReference);
+}
+
+const NODE_CUT& NODE::Cut () const
+{
+   return m_pImpl->Cut ();
+}
+
+void NODE::Cut (const NODE_CUT& Cut)
+{
+   m_pImpl->Cut (Cut);
 }
 
 const float* NODE::BonePalette (uint32_t nSkin, uint32_t& nBone) const

@@ -15,6 +15,7 @@
 #include "sneeze/Types.h"
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #ifndef SNEEZE_SCENE_H
 #define SNEEZE_SCENE_H
@@ -30,6 +31,18 @@ namespace SNEEZE
    // Forward declarations: defined in Viewport.h and Resource.h
    struct GLTF_RENDER_MODEL;
    struct RESOURCE;
+
+   // A hole declared by the node that carries the replacement mesh. Rings are
+   // XY pairs in the node's local frame, metres. The outer ring is convex.
+   // Inner rings stay uncut. dMin and dMax are the local +Z band.
+   struct NODE_CUT
+   {
+      bool                             bCut = false;
+      std::vector<double>              adRing;
+      std::vector<std::vector<double>> aadRing_Inner;
+      double                           dMin = 0.0;
+      double                           dMax = 0.0;
+   };
 
    // ---------------------------------------------------------------------------
    // RMAP Object Index constants
@@ -107,6 +120,10 @@ namespace SNEEZE
       // sKey "vrma" is a VRM Animation URL; lookup returns empty when absent.
       const std::string&       Resource_Supplementary (const std::string& sKey) const;
       void                     Resource_Supplementary (const std::string& sKey, const std::string& sReference);
+
+      // Fabric JSON Cut, stored on the node because MAP_OBJECT cannot carry it.
+      const NODE_CUT&          Cut () const;
+      void                     Cut (const NODE_CUT& Cut);
 
       // Per-instance bone palettes (16 floats per bone, column-major), copied
       // from the shared model at bind so two nodes can pose independently.

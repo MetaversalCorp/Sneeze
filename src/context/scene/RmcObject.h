@@ -15,6 +15,8 @@
 #ifndef SNEEZE_SCENE_RMCOBJECT_H
 #define SNEEZE_SCENE_RMCOBJECT_H
 
+#include "Scene.h"
+
 // Helpers that produce an RMCOBJECT -- the flat wire form of a SOM node (any
 // class: root, celestial, terrestrial, physical, panel, light). RMCOBJECT and
 // nlohmann::json are supplied by the umbrella <Sneeze.h> (force-included ahead
@@ -110,6 +112,10 @@ namespace SNEEZE
    // pairs are written to aSupplementary (cleared first); they never enter the
    // POD.
    void MOCelestial_FromJson (const nlohmann::json& j, uint16_t wClass_Parent, const RMAP::MAP::MAP_OBJECT_TYPE& Type_Parent, uint16_t& wClass, uint64_t& twObjectIx, RMAP::MAP::MAP_OBJECT_POD& Map_Object_Pod, std::vector<RESOURCE_SUPPLEMENT>& aSupplementary);
+
+   // Reads an optional Cut block. True when the outer ring has at least three
+   // points and dMax is above dMin. A missing or invalid block leaves Cut.bCut false.
+   bool Cut_FromJson (const nlohmann::json& j, NODE_CUT& Cut);
 }
 
 #endif // SNEEZE_SCENE_RMCOBJECT_H

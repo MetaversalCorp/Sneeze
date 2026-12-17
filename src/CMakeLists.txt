@@ -742,7 +742,7 @@ set (RESOURCE_HEADERS sneeze/resource/Resource.h sneeze/resource/Tileset.h)
 set (PERSONA_SOURCES  persona/Persona.cpp)
 set (PERSONA_HEADERS)
 
-set (RENDERER_SOURCES  context/viewport/AnariRenderer.cpp  context/viewport/UVSphere.cpp  context/viewport/GltfMesh.cpp)
+set (RENDERER_SOURCES  context/viewport/AnariRenderer.cpp  context/viewport/UVSphere.cpp  context/viewport/GltfMesh.cpp  context/viewport/CutClip.cpp)
 set (RENDERER_HEADERS  context/viewport/Viewport.h  context/viewport/AnariRenderer.h)
 
 if (SNEEZE_ENABLE_WASM)

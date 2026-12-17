@@ -512,8 +512,13 @@ public:
             NODE* pRoot = Node_Find (twRootIx);
             if (pRoot)
             {
+               NODE_CUT Cut;
+
                for (const RESOURCE_SUPPLEMENT& Supplement : aSupplementary)
                   pRoot->Resource_Supplementary (Supplement.sKey, Supplement.sReference);
+
+               if (Cut_FromJson (jBranch, Cut))
+                  pRoot->Cut (Cut);
             }
 
             uint32_t nCount = 1 + Branch_Add_Aux (pRoot, wClass, Map_Object_Pod.Type, jBranch);
@@ -558,8 +563,13 @@ public:
                NODE* pChild = Node_Find (twChildIx);
                if (pChild)
                {
+                  NODE_CUT Cut;
+
                   for (const RESOURCE_SUPPLEMENT& Supplement : aSupplementary)
                      pChild->Resource_Supplementary (Supplement.sKey, Supplement.sReference);
+
+                  if (Cut_FromJson (jChild, Cut))
+                     pChild->Cut (Cut);
                }
                nCount += 1 + Branch_Add_Aux (pChild, wClass, Map_Object_Pod.Type, jChild);
             }

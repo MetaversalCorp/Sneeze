@@ -303,6 +303,7 @@ for (int i = 0; i < pParent->Node_Count (); ++i)
 | `Model_Bind(pModel, pRetarget)` | Compositor only: the model resource drawn this frame and its VRMA retarget (or null). Compared by resource serial; a change resets palettes, pose and clock. True when the model changed. |
 | `Model(pData, nSize)` | Parse a glTF/GLB held in memory into the node's own model; false when it yields nothing drawable |
 | `Resource_Supplementary(sKey)` | Extra resource URL from fabric `Resource.aSupplementary` (empty if that key was not authored); setter records one pair |
+| `Cut()` | Fabric `Cut` block stored on the node (`bCut` false when none); setter records one |
 | `BonePalette(nSkin, nBone)` | Per-instance bone palette (16 floats/bone, column-major). Copied from the shared model at bind so two nodes can pose independently. Setter drives GPU skinning without rewriting rest-pose vertices. |
 | `MeshWorld(nDrawIx, mWorld)` | Per-instance rigid draw world (column-major, same space as `MESH_DATA::mWorld`). Filled by `Animation_Tick` so two nodes sharing a model can tick independently. False when that draw has not been posed yet. |
 | `Animation_Tick()` | Loop clip 0 of the bound model, or the bound retargeted VRMA clip, into the node's palettes and rigid worlds using a persistent node-tree workspace. No-op when the model has no clip. The compositor skips this while unique GPU meshes are still uploading. |
@@ -453,6 +454,7 @@ shared Map fields above:
 | `Spin` `{ dtxPeriod, dtxOrigin }` | a spin (a surface, or anything else that turns in place) | `Orbit.dtxPeriod`, `Orbit.dtxOrigin` |
 | `Ring` `{ dInner, dOuter }` | a ring, metres | `Orbit.dB`, `Orbit.dA` |
 | `dd3Bound` `[x, y, z]` | any node | `Bound.d3Max` |
+| `Cut` `{ aRing, aRing_Inner, dMin, dMax }` | the node that carries the replacement mesh | stored on the NODE, not in the map object |
 | `fTemperature` | a star, kelvin | `fColor` (the integer in its bits) |
 | `rgbColor` `"RRGGBB"` | anything but a star | `fColor` (the integer in its bits) |
 
@@ -482,6 +484,15 @@ debris types are not nested. `sAttachment` (a fabric's URL) makes the node an
 attachment point: subtype 255, with the URL as `Resource.sReference`.
 `twObjectIx`, when absent, asks the container for the next index
 (`OBJECTIX_IDENTITY`). The children are in `aChild`.
+
+`Cut` is optional and lives on the node that owns the replacement mesh. `aRing`
+is three or more `[x, y]` points in that node's local frame, metres, and the
+clip treats the ring as convex. `aRing_Inner` is an optional array of rings that
+stay uncut. `dMin` and `dMax` are the local +Z band. `CONTAINER::Branch_Add`
+reads the block with `Cut_FromJson` and stores it on the NODE (`Cut()` /
+setter). The compositor clips overlapping 3D Tiles draws against that prism;
+the node's own mesh is not clipped. An older fabric converted on load drops
+`Cut`, so a cut is authored in the current node format.
 
 **Older fabrics.** A fabric in an older format (node trees whose nodes have a
 `Head`, `Services` as an array, or the older `Primary` keys) is still read:
@@ -746,7 +757,7 @@ their caller.
 | `Fabric.cpp` | FABRIC + Impl (WASM module lifecycle, node linkage, child fabrics; closes its root node via `Container()->Node_Close`) |
 | `Node.cpp` | NODE + Impl (tree ops; records the resolved `Resource_Url` and binds models the compositor hands it, never opening a file; delegates fabric ops to SCENE; closes child nodes via `Container()->Node_Close`) |
 | `../Container.cpp` | CONTAINER + Impl - owns the per-container node handle table and the `Node_Root/Open/Close/Find` + private `Node_Create` operations; `Branch_Add` walks a fabric's node tree (`aChild`) |
-| `RmcObject.h/cpp` | Fabric node (MSF node-tree format) -> RMCOBJECT POD (`MOCelestial_FromJson`), with the type, subtype and panel-choice name tables (`Node_Type`, `Node_Subtype`, `Node_Type_Name`, `Node_Subtype_Name`, `Node_IsBody`, `Node_IsNestable`); optional `Resource.aSupplementary` pairs |
+| `RmcObject.h/cpp` | Fabric node (MSF node-tree format) -> RMCOBJECT POD (`MOCelestial_FromJson`), with the type, subtype and panel-choice name tables (`Node_Type`, `Node_Subtype`, `Node_Type_Name`, `Node_Subtype_Name`, `Node_IsBody`, `Node_IsNestable`); optional `Resource.aSupplementary` pairs; optional `Cut` (`Cut_FromJson`) |
 | `Map_Object.h` | MAP_OBJECT hierarchy, ORBIT_POSITION struct, MAP_OBJECT_CLASS enum, celestial type enum, OBJECTIX (+ OBJECTIX_COMPOSE), RMCOBJECT wire structs |
 | `Map_Object.cpp` | MAP_OBJECT methods (incl. texture accessors), SolveKepler, QuatMultiply, RotateByQuat |
 | `MapSvc.h/cpp` | MAPSVC + Impl — map-managed fabric driver: connects to the map service, opens the root model, and streams node tiers via `Node_Open`. Proximity-driven lazy loading (`Expand`, registry `m_mpRMObject` keyed by composed handle + `RMX -> handle` reverse index, `onReadyState` deferred expansion). Load-only. Registry guarded by `m_mxRegistry`. |

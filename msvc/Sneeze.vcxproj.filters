@@ -241,6 +241,9 @@
     <ClCompile Include="..\src\context\viewport\GltfMesh.cpp">
       <Filter>src\context\viewport</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\context\viewport\CutClip.cpp">
+      <Filter>src\context\viewport</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\context\msf\MsfFile.cpp">
       <Filter>src\context\msf</Filter>
     </ClCompile>

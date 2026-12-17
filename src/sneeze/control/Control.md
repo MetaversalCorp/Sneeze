@@ -748,6 +748,18 @@ direction from the body's centre through each vertex, not the triangle
 normals, so adjacent facets and the vertical skirts at tile edges take the
 same light.
 
+A resident node may carry a `Cut`: a convex XY ring, optional inner rings, and
+a local +Z band. The walk gathers those cuts with the node's world frame.
+After the walk, each tile draw whose bounds overlap a cut is clipped on the
+CPU (`Cut_Mesh`): triangles outside stay, triangles inside are dropped, and
+triangles that cross the prism are split, with position, normal, and UVs
+interpolated. Inner rings restore the part of the draw that lies inside them.
+The clipped buffers stay on the tile hold while the tile transform and the
+cuts stay the same, because the renderer keys geometry by pointer. Coarse
+parents and lingering tiles are clipped too, so an unclipped parent cannot
+fill the hole. The replacement mesh is an ordinary model draw and is not
+clipped. Stored tile models stay uncut.
+
 Holds live in `m_mapHold_Tile`, per node and then per URL, each with its
 meshes' renderer slots (`TILE_HOLD::aDrawIx`) and when the selection last
 asked for it. A URL the node already holds is asked again every frame it is

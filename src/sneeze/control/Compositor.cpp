@@ -1185,6 +1185,14 @@ struct MESH_BUILD
    uint32_t         nDrawIx;
 };
 
+// A resident node's cut, gathered during traversal. The prism is the node's
+// Cut in its world frame. Only tile draws are clipped against it.
+struct CUT_BUILD
+{
+   DMATRIX44 mWorld;
+   NODE_CUT  Cut;
+};
+
 // A node that may draw a model, gathered during traversal: one with a model
 // of its own, or a resource that is not a ring's texture. Whether
 // it is big enough to ask for, and so to draw, is decided after the walk (see
@@ -2606,7 +2614,7 @@ static void Session_Recover (VIEWPORT::COMPOSITOR_STATE& rState, RESOURCE_MANAGE
 // it is still wanted. New loads start nearest first, while fewer than
 // TILESET_LOAD_MAX of this node's are loading. A sibling just outside the
 // view counts against that cap, so in-view tiles take the slots first.
-static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset, VIEWPORT::COMPOSITOR_STATE& rState, RESOURCE_MANAGER* pResource_Manager, bool bStreaming, const DPOINT3& dp3Eye, double dPixelPerRad, double dAltitude, const TILESET_FRUSTUM* pFrustum, std::vector<MESH_BUILD>& aMesh, double& dMaxReach)
+static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset, VIEWPORT::COMPOSITOR_STATE& rState, RESOURCE_MANAGER* pResource_Manager, bool bStreaming, const DPOINT3& dp3Eye, double dPixelPerRad, double dAltitude, const TILESET_FRUSTUM* pFrustum, const std::vector<CUT_PRISM>& aCut, std::vector<MESH_BUILD>& aMesh, double& dMaxReach)
 {
    NODE*          pNode      = Model_Build.pNode;
    FABRIC*        pFabric    = pNode->Fabric ();
@@ -2682,7 +2690,37 @@ static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset
          mb.pSrc           = &draw;
          mb.pInstanceOwner = (draw.nSkin >= 0) ? nullptr : pNode;
          mb.nDrawIx        = Tile.aDrawIx[nMesh];
-         aMesh.push_back (mb);
+
+         if (!aCut.empty ())
+         {
+            uint64_t qwCut = Cut_Key (mTile, aCut);
+
+            if (Tile.qwCut != qwCut  ||  Tile.aCut.size () != pModel->aMesh.size ())
+            {
+               Tile.aCut.clear ();
+               Tile.aCut.resize (pModel->aMesh.size ());
+               Tile.qwCut = qwCut;
+
+               for (size_t nCut = 0; nCut < pModel->aMesh.size (); nCut++)
+               {
+                  DMATRIX44 mLocal_Cut;
+                  DMATRIX44 mWorld_Cut;
+
+                  for (int j = 0; j < 16; j++)
+                     mLocal_Cut.adElement[j] = pModel->aMesh[nCut].mWorld.afElement[j];
+
+                  mWorld_Cut = mTile * mLocal_Cut;
+                  Tile.aCut[nCut] = std::make_unique<CUT_MESH> ();
+                  Cut_Mesh (pModel->aMesh[nCut], mWorld_Cut, aCut, *Tile.aCut[nCut]);
+               }
+            }
+
+            if (nMesh < Tile.aCut.size ()  &&  Tile.aCut[nMesh]  &&  Tile.aCut[nMesh]->bCut)
+               mb.pSrc = &Tile.aCut[nMesh]->Mesh;
+         }
+
+         if (mb.pSrc->pfPosition  &&  mb.pSrc->uCount_Vertex > 0)
+            aMesh.push_back (mb);
          nMesh++;
       }
 
@@ -2885,7 +2923,7 @@ static void External_Emit (NODE* pNode, const GLTF_RENDER_MODEL* pModel, const D
 // resource from the resource manager once that has been built as a model,
 // with any VRMA animation retargeted onto it. A node too small to draw is not
 // asked for; its holds are released at the end of the frame.
-static void Model_Emit (const MODEL_BUILD& Model_Build, VIEWPORT::COMPOSITOR_STATE& rState, RESOURCE_MANAGER* pResource_Manager, VIEWPORT* pViewport, bool bStreaming, const DPOINT3& dp3Eye, double dPixelPerRad, double dAltitude, const TILESET_FRUSTUM* pFrustum, bool bPoseReady, std::vector<MESH_BUILD>& aMesh, double& dMaxReach)
+static void Model_Emit (const MODEL_BUILD& Model_Build, VIEWPORT::COMPOSITOR_STATE& rState, RESOURCE_MANAGER* pResource_Manager, VIEWPORT* pViewport, bool bStreaming, const DPOINT3& dp3Eye, double dPixelPerRad, double dAltitude, const TILESET_FRUSTUM* pFrustum, bool bPoseReady, const std::vector<CUT_PRISM>& aCut, std::vector<MESH_BUILD>& aMesh, double& dMaxReach)
 {
    NODE*           pNode     = Model_Build.pNode;
    const RESOURCE* pResource = pNode->Model_Own ();
@@ -2900,7 +2938,7 @@ static void Model_Emit (const MODEL_BUILD& Model_Build, VIEWPORT::COMPOSITOR_STA
    }
 
    if (pResource  &&  pResource->eKind == kRESOURCE_KIND_TILESET  &&  pResource->pTileset != nullptr)
-      Tileset_Emit (Model_Build, *pResource->pTileset, rState, pResource_Manager, bStreaming, dp3Eye, dPixelPerRad, dAltitude, pFrustum, aMesh, dMaxReach);
+      Tileset_Emit (Model_Build, *pResource->pTileset, rState, pResource_Manager, bStreaming, dp3Eye, dPixelPerRad, dAltitude, pFrustum, aCut, aMesh, dMaxReach);
    else if (pResource  &&  pResource->eKind == kRESOURCE_KIND_MODEL)
    {
       const RESOURCE*    pRetarget = nullptr;
@@ -3007,7 +3045,7 @@ static void Cull_Terrestrial_Adjust (double& dCull, int nNode)
    }
 }
 
-static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, double dSpread, SNEEZE::ENGINE* pEngine, std::vector<SPHERE_BUILD>& aSphere, std::vector<TRAIL_BUILD>& aTrail_Build, std::vector<GUIDE_BUILD>& aGuide, std::vector<LIGHT_BUILD>& aLight, std::vector<BOX_BUILD>& aBox, std::vector<PANEL_BUILD>& aPanel, std::vector<MODEL_BUILD>& aModel, std::vector<RING_BUILD>& aRing, std::vector<BOUND_BUILD>& aBound, std::vector<FRAME_BUILD>& aFrame, std::vector<LABEL_BUILD>& aLabel, double& dMaxReach, const DPOINT3& dp3EyeMetre, double dAngularRatio, double dCull_Terrestrial, std::vector<std::pair<CONTAINER*, uint64_t>>& aExpand, std::vector<std::pair<CONTAINER*, uint64_t>>& aCollapse, bool bGuides_Body, bool bGuides_Orbit, bool bLabels_Body, std::unordered_map<uint64_t, double>& mapExtent)
+static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, double dSpread, SNEEZE::ENGINE* pEngine, std::vector<SPHERE_BUILD>& aSphere, std::vector<TRAIL_BUILD>& aTrail_Build, std::vector<GUIDE_BUILD>& aGuide, std::vector<LIGHT_BUILD>& aLight, std::vector<BOX_BUILD>& aBox, std::vector<PANEL_BUILD>& aPanel, std::vector<MODEL_BUILD>& aModel, std::vector<RING_BUILD>& aRing, std::vector<BOUND_BUILD>& aBound, std::vector<FRAME_BUILD>& aFrame, std::vector<LABEL_BUILD>& aLabel, std::vector<CUT_BUILD>& aCut, double& dMaxReach, const DPOINT3& dp3EyeMetre, double dAngularRatio, double dCull_Terrestrial, std::vector<std::pair<CONTAINER*, uint64_t>>& aExpand, std::vector<std::pair<CONTAINER*, uint64_t>>& aCollapse, bool bGuides_Body, bool bGuides_Orbit, bool bLabels_Body, std::unordered_map<uint64_t, double>& mapExtent)
 {
    RMAP::MAP::MAP_OBJECT* pObj = pNode->Map_Object ();
    WORLD_FRAME wfChild = frame;
@@ -3749,6 +3787,15 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
          Model_Build.dRadiusM = (dRadius > 0.0) ? dRadius * Mat4_Scale (wfChild.mWorld) : -1.0;
          aModel.push_back (Model_Build);
       }
+
+      if (pNode->Cut ().bCut)
+      {
+         CUT_BUILD Cut_Build;
+
+         Cut_Build.mWorld = wfChild.mWorld;
+         Cut_Build.Cut    = pNode->Cut ();
+         aCut.push_back (Cut_Build);
+      }
    }
 
    if (!bSkipChildren)
@@ -3757,7 +3804,7 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
       {
          NODE* pChild = pNode->Child (i);
          if (pChild)
-            TraverseNode (pChild, wfChild, ttNow, dSpread, pEngine, aSphere, aTrail_Build, aGuide, aLight, aBox, aPanel, aModel, aRing, aBound, aFrame, aLabel, dMaxReach, dp3EyeMetre, dAngularRatio, dCull_Terrestrial, aExpand, aCollapse, bGuides_Body, bGuides_Orbit, bLabels_Body, mapExtent);
+            TraverseNode (pChild, wfChild, ttNow, dSpread, pEngine, aSphere, aTrail_Build, aGuide, aLight, aBox, aPanel, aModel, aRing, aBound, aFrame, aLabel, aCut, dMaxReach, dp3EyeMetre, dAngularRatio, dCull_Terrestrial, aExpand, aCollapse, bGuides_Body, bGuides_Orbit, bLabels_Body, mapExtent);
       }
 
       // An attachment point spawns a child fabric; traverse it in this node's own
@@ -3765,7 +3812,7 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
       FABRIC* pAttached = pNode->Fabric_Attachment ();
 
       if (pAttached  &&  pAttached->Node_Root ())
-         TraverseNode (pAttached->Node_Root (), wfChild, ttNow, dSpread, pEngine, aSphere, aTrail_Build, aGuide, aLight, aBox, aPanel, aModel, aRing, aBound, aFrame, aLabel, dMaxReach, dp3EyeMetre, dAngularRatio, dCull_Terrestrial, aExpand, aCollapse, bGuides_Body, bGuides_Orbit, bLabels_Body, mapExtent);
+         TraverseNode (pAttached->Node_Root (), wfChild, ttNow, dSpread, pEngine, aSphere, aTrail_Build, aGuide, aLight, aBox, aPanel, aModel, aRing, aBound, aFrame, aLabel, aCut, dMaxReach, dp3EyeMetre, dAngularRatio, dCull_Terrestrial, aExpand, aCollapse, bGuides_Body, bGuides_Orbit, bLabels_Body, mapExtent);
    }
 }
 
@@ -4770,6 +4817,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       std::vector<LIGHT_BUILD>  aLightBuild;
       std::vector<PANEL_BUILD>  aPanelBuild;
       std::vector<MODEL_BUILD>  aModelBuild;
+      std::vector<CUT_BUILD>    aCutBuild;
       std::vector<MESH_BUILD>   aMeshBuild;
       std::vector<RING_BUILD>   aRingBuild;
       std::vector<BOUND_BUILD>  aBoundBuild;
@@ -4859,7 +4907,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
          if (rState.m_dCull_Terrestrial < TERRESTRIAL_LOAD_ANGULAR_RATIO)
             rState.m_dCull_Terrestrial = TERRESTRIAL_LOAD_ANGULAR_RATIO;
 
-         TraverseNode (pSomRoot, rootFrame, ttNow, dSpread, pEngine, aSphereBuild, aTrail_Build, aGuide_Build, aLightBuild, aBoxBuild, aPanelBuild, aModelBuild, aRingBuild, aBoundBuild, aFrameBuild, aLabel_Build, dMaxReach, dp3EyeMetre, PROXIMITY_LOAD_ANGULAR_RATIO, rState.m_dCull_Terrestrial, aExpand, aCollapse, bGuides_Body, bGuides_Orbit, bLabels_Body, rState.m_mapExtent);
+         TraverseNode (pSomRoot, rootFrame, ttNow, dSpread, pEngine, aSphereBuild, aTrail_Build, aGuide_Build, aLightBuild, aBoxBuild, aPanelBuild, aModelBuild, aRingBuild, aBoundBuild, aFrameBuild, aLabel_Build, aCutBuild, dMaxReach, dp3EyeMetre, PROXIMITY_LOAD_ANGULAR_RATIO, rState.m_dCull_Terrestrial, aExpand, aCollapse, bGuides_Body, bGuides_Orbit, bLabels_Body, rState.m_mapExtent);
 
          Cull_Terrestrial_Adjust (rState.m_dCull_Terrestrial, Terrestrial_Count (pSomRoot));
       }
@@ -4906,8 +4954,19 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       Tile_Frustum (dp3Eye, Camera, Frustum);
 
       // Models draw before the reach is taken, since they extend it.
+      std::vector<CUT_PRISM> aCut;
+
+      for (const CUT_BUILD& Cut_Build : aCutBuild)
+      {
+         CUT_PRISM Prism;
+
+         Prism.mWorld = Cut_Build.mWorld;
+         Prism.Cut    = Cut_Build.Cut;
+         aCut.push_back (Prism);
+      }
+
       for (const MODEL_BUILD& Model_Build : aModelBuild)
-         Model_Emit (Model_Build, rState, pResource_Manager, pViewport, pRenderer->Mesh_Streaming (), dp3Eye, dPixelPerRad, Tile_Altitude (Model_Build.pNode, aFrameBuild, dp3Eye), &Frustum, bPoseReady, aMeshBuild, dMaxReach);
+         Model_Emit (Model_Build, rState, pResource_Manager, pViewport, pRenderer->Mesh_Streaming (), dp3Eye, dPixelPerRad, Tile_Altitude (Model_Build.pNode, aFrameBuild, dp3Eye), &Frustum, bPoseReady, aCut, aMeshBuild, dMaxReach);
 
       // Collapse/Expand drain after EndFrame. Collapsed meshes are omitted from
       // this frame's submit list so incremental ANARI sync releases their

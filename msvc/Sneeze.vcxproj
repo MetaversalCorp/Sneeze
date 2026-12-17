@@ -181,6 +181,7 @@
     <ClCompile Include="..\src\context\viewport\AnariRenderer.cpp" />
     <ClCompile Include="..\src\context\viewport\UVSphere.cpp" />
     <ClCompile Include="..\src\context\viewport\GltfMesh.cpp" />
+    <ClCompile Include="..\src\context\viewport\CutClip.cpp" />
     <!-- deps: wasm -->
     <ClCompile Include="..\src\deps\wasm\Wasm_Runtime.cpp" />
     <ClCompile Include="..\src\deps\wasm\Wasm_Store.cpp" />

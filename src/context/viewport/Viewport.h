@@ -198,6 +198,36 @@ namespace SNEEZE
       bool                                                  bBound          = false;
    };
 
+   // One cut prism in world metres, taken from a resident node's Cut and frame.
+   struct CUT_PRISM
+   {
+      ECLIPS3::DMATRIX44 mWorld = {};
+      NODE_CUT           Cut;
+   };
+
+   // Clipped copy of one tile draw. Mesh pointers refer into these vectors,
+   // so a CUT_MESH must not be copied or moved after Bind.
+   struct CUT_MESH
+   {
+      std::vector<float>    aPosition;
+      std::vector<float>    aNormal;
+      std::vector<float>    aTexCoord;
+      std::vector<float>    aTexCoord1;
+      std::vector<float>    aTangent;
+      std::vector<float>    aColor;
+      std::vector<uint32_t> aIndex;
+      MESH_DATA             Mesh;
+      bool                  bCut = false;
+
+      void Bind ();
+   };
+
+   // Clips Src, placed by mWorld, against every prism. False when nothing
+   // was removed, so the caller can keep the shared tile buffers.
+   bool Cut_Mesh (const MESH_DATA& Src, const ECLIPS3::DMATRIX44& mWorld, const std::vector<CUT_PRISM>& aCut, CUT_MESH& Out);
+
+   uint64_t Cut_Key (const ECLIPS3::DMATRIX44& mWorld, const std::vector<CUT_PRISM>& aCut);
+
    // A loaded glTF model prepared for rendering. Owns all backing storage: the
    // source CPU model (vertex/index/material/skin data) and the decoded textures.
    // Unlit primitives flip UV V in place (glTF V=0-at-top -> Filament default
@@ -545,6 +575,8 @@ namespace SNEEZE
          uint64_t                              nFrameDrawn  = 0;
          ECLIPS3::DMATRIX44                    mDrawn       = {};
          bool                                  bDrawnZUp    = false;
+         uint64_t                              qwCut        = 0;
+         std::vector<std::unique_ptr<CUT_MESH>> aCut;
       };
 
       std::unordered_map<uint64_t, RESOURCE_HOLD>                                    m_mapHold;
