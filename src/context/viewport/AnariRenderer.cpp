@@ -1025,7 +1025,9 @@ namespace
    // safe while the buffer outlives the array -- and a glTF model's vertex
    // streams do not: NODE's destructor deletes the render model as soon as the
    // node closes, which on a scene switch happens outside the compositor's
-   // release ordering. Passing null app memory makes the array MANAGED, so
+   // release ordering. Nor do a textured sphere's vertex colours: the colour
+   // cache drops them in the frame the sphere is retired, two frames before
+   // its arrays are released. Passing null app memory makes the array MANAGED, so
    // helium allocates, owns and frees the copy and nothing points back at
    // Sneeze-side memory.
    ANARIArray1D NewArray1D_Copy (ANARIDevice pDevice, const void* pSource, ANARIDataType eType, uint64_t nCount)
@@ -3035,7 +3037,7 @@ namespace
          }
 
          const std::vector<float>& aColor = itColor->second;
-         Sphere_Entry.pColorArray = anariNewArray1D (pDevice, aColor.data (), nullptr, nullptr, ANARI_FLOAT32_VEC4, nVertexCount);
+         Sphere_Entry.pColorArray = NewArray1D_Copy (pDevice, aColor.data (), ANARI_FLOAT32_VEC4, nVertexCount);
 
          Sphere_Entry.pGeometry = anariNewGeometry (pDevice, "triangle");
          anariSetParameter (pDevice, Sphere_Entry.pGeometry, "vertex.position", ANARI_ARRAY1D, &S.pSharedPositionArray);

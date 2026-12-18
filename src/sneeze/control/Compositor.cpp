@@ -196,8 +196,8 @@ static constexpr double STAR_WHITE_K        = 5900.0;   // kelvin
 // that is the brightest useful setting.
 static constexpr float  AMBIENT_RADIANCE_MAX = 0.5f;
 
-// A body takes the camera from its root only once it looks this many times larger
-// (see View_Root).
+// A body or region takes the camera from its anchor only once it looks this many
+// times larger (see View_Anchor).
 static constexpr double ROOT_HANDOFF        = 1.25;
 
 // Points along a full orbit's trail before splitting; a trail covering part of
@@ -228,20 +228,40 @@ static constexpr float  TRAIL_OPACITY_PLANET = 0.45f;
 static constexpr float  TRAIL_OPACITY_MOON   = 0.20f;
 static constexpr float  TRAIL_OPACITY_DEBRIS = 0.25f;
 
-// Trail visibility. M is the parent system's bound and Q the orbiting system's
-// bound over M -- both read from the two nodes, nothing else. A trail starts to
-// appear when the camera comes within M * (1 + lead) of the parent system's
-// centre and brightens linearly to full strength at M. Q spans six decades in
-// practice (the Moon in Earth's system 4e-3, Ganymede in Jupiter's 7e-5, a 5 km
-// rock in Jupiter's 1e-7), so the lead is logarithmic in Q: 1 at
-// TRAIL_RATIO_REF (the Moon's lead), falling by 1 / TRAIL_RATIO_DECADES per
-// decade below it, clamped to [TRAIL_LEAD_MIN, 1] so even the smallest trail
-// fades in rather than popping on at M. The fade is quantized to
-// TRAIL_FADE_STEPS levels, because each level is a new colour.
-static constexpr double TRAIL_RATIO_REF     = 0.004;
-static constexpr double TRAIL_RATIO_DECADES = 5.0;
-static constexpr double TRAIL_LEAD_MIN      = 0.1;
-static constexpr double TRAIL_FADE_STEPS    = 32.0;
+// Trail visibility (see Orbit_Fade). An orbit in a star system (a planet's, a
+// comet's) is seen across the whole system. M is the parent system's bound and
+// Q the orbiting system's bound over M -- both read from the two nodes, nothing
+// else. A trail starts to appear when the camera comes within M * (1 + lead) of
+// the parent system's centre and brightens linearly to full strength at M. Q
+// spans six decades in practice, so the lead is logarithmic in Q: 1 at
+// TRAIL_RATIO_REF, falling by 1 / TRAIL_RATIO_DECADES per decade below it,
+// clamped to [TRAIL_LEAD_MIN, 1] so even the smallest trail fades in rather
+// than popping on at M.
+//
+// Every other orbit (a moon's, a satellite's) shows by the orbiting system's
+// apparent size, its bound over its distance from the camera. Outside its
+// parent system it starts to appear ORBIT_APPARENT_DECADES decades below
+// ORBIT_APPARENT_FULL and is full strength there, linear in the logarithm
+// between, so bigger moons appear first, and nearer ones before farther ones of
+// their size, from whichever side the camera comes. Inside its parent system
+// it is never hidden (see INSIDE_*). The fade is quantized to TRAIL_FADE_STEPS
+// levels, because each level is a new colour.
+static constexpr double TRAIL_RATIO_REF        = 0.004;
+static constexpr double TRAIL_RATIO_DECADES    = 5.0;
+static constexpr double TRAIL_LEAD_MIN         = 0.1;
+static constexpr double ORBIT_APPARENT_FULL    = 3.0e-3;
+static constexpr double ORBIT_APPARENT_DECADES = 2.0;
+static constexpr double TRAIL_FADE_STEPS       = 32.0;
+
+// Strength inside the container that holds an object (see Inside_Fade): never
+// below INSIDE_FADE_MIN, the dimmest that still reads, rising to full as the
+// object's apparent size rises INSIDE_APPARENT_DECADES decades to
+// INSIDE_APPARENT_FULL, linear in the logarithm, so nearer and bigger things
+// read brighter. Moons' trails and labels inside their planet's system, and
+// every label shown inside its region, use it.
+static constexpr double INSIDE_FADE_MIN         = 0.375;
+static constexpr double INSIDE_APPARENT_FULL    = 1.0e-3;
+static constexpr double INSIDE_APPARENT_DECADES = 4.0;
 
 // Trail rebuilds. A drawn trail is re-emitted unchanged until its live shape
 // (body phase, parent motion, tube thickness against the camera) has drifted
@@ -318,10 +338,14 @@ static const RGB        GUIDE_RGB_SOLSTICE     = { 0.8f, 0.1f, 0.8f };   // sols
 // LABEL_FONT_PX high, over a tick LABEL_TICK_PX long that starts LABEL_GAP_PX
 // above the body's drawn disk, the same size on screen at any distance. A
 // label's quad and tick keys carry LABEL_KEY, which no node key or object
-// index sets. A label shows as strongly as its orbit trail, in
-// LABEL_FADE_STEPS steps: text and tick are grey, from LABEL_GREY_DIM (the
-// first step) to LABEL_GREY_FULL (sRGB byte values). At most
-// LABEL_RASTER_BUDGET names are drawn into pixels a frame.
+// index sets. A label shows in LABEL_FADE_STEPS steps: text and tick are grey,
+// from LABEL_GREY_DIM (the first step) to LABEL_GREY_FULL (sRGB byte values).
+// A label is as bright as its object looks large, and inside the container that
+// holds its object never hidden (see INSIDE_*). A star's label is always full.
+// A moon's or a satellite's shows as strongly as its trail, which can hide it
+// while the camera is outside its parent system. Every other label is shown
+// only inside its region (see Labels_Build). At most LABEL_RASTER_BUDGET names
+// are drawn into pixels a frame.
 static constexpr uint64_t LABEL_KEY            = 1ull << 63;
 static constexpr int      LABEL_FONT_PX        = 13;
 static constexpr int      LABEL_GREY_DIM       = 0x11;
@@ -335,9 +359,11 @@ static constexpr int      LABEL_FADE_STEPS     = 8;
 static constexpr int      LABEL_RASTER_BUDGET  = 8;
 static constexpr double   LABEL_ANGLE_MAX      = 1.5;     // radians above the view axis past which a disk's top has no place on screen
 
-// A star is drawn only once its surface has arrived, and is never hidden: its
-// sphere is drawn at least STAR_MIN_PX across, so it shrinks with distance down
-// to a small dot and holds there. Tunable.
+// A star is drawn only once its surface's texture has arrived, and is then never
+// hidden: its sphere is drawn at least STAR_MIN_PX across, so it shrinks with
+// distance down to a small dot and holds there. Being seen is not being a light
+// source -- for that a star system holding it must hold the eye (see
+// Lights_Star_Cull). Tunable.
 static constexpr double STAR_MIN_PX           = 2.0;     // least drawn diameter, pixels
 
 // Default camera frustum. The base vertical FOV assumes a reference viewport
@@ -888,33 +914,21 @@ static constexpr double TERRESTRIAL_CULL_MAX = 2.0;
 static constexpr double TERRESTRIAL_CULL_RAISE = 1.08;
 static constexpr double TERRESTRIAL_CULL_EASE  = 0.97;
 
-// Drawable leaf bodies (star / planet / moon / debris) get their own appear /
-// persist thresholds on their true radius. The system thresholds above would
-// load a body's surface only once it is a large disc and drop it while still
-// plainly visible, so a body instead loads and unloads at (nearly) the SAME
-// distance, while it is still a dot of a pixel or two (Earth loads ~7 million
-// km out). The two ratios are kept very close on purpose: the thin gap is just
-// enough hysteresis to stop per-frame Expand/Collapse flicker at the boundary
-// (in absolute terms the band is still ~900 thousand km wide for Earth, far
-// wider than any camera jitter). Tune to taste: a larger load ratio appears
-// nearer/later; a smaller unload ratio persists slightly farther. Keep
-// LOAD >= UNLOAD.
-static constexpr double BODY_LOAD_ANGULAR_RATIO   = 0.0009;   // appear  (~0.10 deg disc, a small dot)
-static constexpr double BODY_UNLOAD_ANGULAR_RATIO = 0.0008;   // vanish  (~0.09 deg disc, just beyond appear)
-
-// Body-bearing SYSTEM nodes (planet / moon / debris systems) are the direct
-// parents of drawable bodies: a planet's body node only exists while its planet
-// system is expanded, and collapsing the system erases the body. With the default
-// system band (0.15 load / 0.01 unload) the parent expands ~15x nearer than it
-// collapses, so a planet pops in already huge but lingers out to a tiny dot --
-// a glaring load/unload asymmetry. These systems therefore get a NEAR-SYMMETRIC
-// band so the body appears and disappears at essentially the same distance. UNLOAD
-// matches the default (where a planet reads as a small dot); LOAD sits just above
-// it -- the thin gap is hysteresis only. (Their own-bound is the satellite-orbit
-// radius, not the body; the body's own BODY_* thresholds still gate when its
-// surface streams once the system is resident.)
-static constexpr double BODY_SYSTEM_LOAD_ANGULAR_RATIO   = 0.011;   // expand (parent reveals its body)
-static constexpr double BODY_SYSTEM_UNLOAD_ANGULAR_RATIO = 0.01;    // collapse (same distance, minus hysteresis)
+// A celestial node is gated on its bounding sphere: its radius (the largest of
+// its bound's semi-axes, never less than the body's own radius) over its
+// distance from the camera, against one ratio for showing and hiding alike.
+//
+// A body (see Celestial_GatedAsBody) loads once it would be big enough to see. A
+// pixel covers the same angle at any window size (the field of view grows with
+// the window's height, see REFERENCE_HEIGHT_PX), about 0.00107 rad, so 0.001 is
+// a disc about two pixels across.
+//
+// Every other celestial node is a container, whose sphere is mostly empty
+// space: a galaxy's looks large long before anything in it could be seen. A
+// container loads as the eye approaches it, once its sphere's radius is a tenth
+// of its distance.
+static constexpr double CELESTIAL_BODY_ANGULAR_RATIO      = 0.001;
+static constexpr double CELESTIAL_CONTAINER_ANGULAR_RATIO = 0.1;
 
 static int64_t s_nGlobalFrameSeq = 0;
 
@@ -1051,9 +1065,9 @@ struct SPHERE_BUILD
    DPOINT3                       dp3Position;             // metres
    double                        dRadiusM;             // the surface's own radius, metres
    bool                          bEmissive;
-   bool                          bRoot;                // body may carry the camera (see View_Root)
+   bool                          bRoot;                // body may carry the camera (see View_Anchor)
    bool                          bTerrestrial;         // body is a planet or moon
-   NODE*                         pAnchor = nullptr;    // the body node the camera anchors to (see View_Root)
+   NODE*                         pAnchor = nullptr;    // the body node the camera anchors to (see View_Anchor)
    NODE*                         pNode   = nullptr;    // the surface node, whose resource is its texture
    RGB                           rgbColor;
    DMATRIX44                     mOrient = DMATRIX44::Identity ();   // body orientation (rotation only); ties the texture to the body
@@ -1093,13 +1107,14 @@ struct TRAIL_BUILD
    double                             dScreenFrac;    // tube radius as a fraction of camera distance
    double                             dRatio;         // the system's bound over its parent system's bound (both as authored)
    double                             dSize_Parent;   // the parent system's bound as drawn (spread factor applied), metres
+   bool                               bApparent;      // an orbit outside a star system: shown by its own apparent size (see Orbit_Fade)
+   double                             dSize;          // the system's bound, metres
    RGB                                rgbColor;
 };
 
 // One label gathered during traversal (see Labels_Build): an orbiting
-// system's body, faded like the system's trail, or a star or a region (a star
-// system up to a supercluster), not faded. Labels_Build applies the region
-// rule to all of them.
+// system's body, a star, always full, or a region (a star system up to a
+// supercluster). Labels_Build applies the region rule to all of them.
 struct LABEL_BUILD
 {
    uint64_t                      qwKey;          // Node_Key of pNode, slot 0, with LABEL_KEY
@@ -1107,10 +1122,11 @@ struct LABEL_BUILD
    std::string                   sName;          // UTF-8
    const NODE*                   pBody;          // the body, once streamed in; its drawn sphere places the label
    DPOINT3                       dp3Position;    // pNode's world position, metres, while the body has no sphere
-   bool                          bFade;          // fades with its orbit trail
-   DPOINT3                       dp3Origin;      // fade only: as Orbit_Fade
-   double                        dRatio;         // fade only: as TRAIL_BUILD
-   double                        dSize_Parent;   // fade only: as TRAIL_BUILD
+   bool                          bApparent;      // a moon's or satellite's: as strong as its trail (as TRAIL_BUILD)
+   bool                          bDepth;         // any other but a star's: as bright as it looks large (see Inside_Fade)
+   DPOINT3                       dp3Origin;      // bApparent only: the parent system's centre, metres
+   double                        dSize_Parent;   // bApparent only: as TRAIL_BUILD
+   double                        dSize;          // pNode's bound, metres
 };
 
 struct GUIDE_BUILD
@@ -1142,6 +1158,7 @@ struct LIGHT_BUILD
    double                        dWorldScale   = 1.0;                    // accumulated linear scale at the light's node frame
    bool                          bCompensate   = true;                   // apply worldScale^2 falloff invariance to a point/spot light
    bool                          bStar         = false;                  // engine-generated star light: always global; intensity from the camera's distance (see flatten)
+   NODE*                         pNode_Star    = nullptr;                // a star light's star body, whose star systems decide whether it lights (see Lights_Star_Cull)
    int                           eType         = LIGHT_DATA::kPOINT;
    float                         fOpeningAngle = 0.0f;                   // spot cone opening, radians
    float                         fFalloffAngle = 0.0f;                   // spot cone penumbra, radians
@@ -1379,6 +1396,41 @@ static bool Node_IsRegion (NODE* pNode)
       &&  (nSubtype == 0  ||  nSubtype == 255);
 }
 
+// A celestial type gated as a body: something drawn (a star, planet, moon,
+// debris, satellite or transport), or the system wrapped around one. A body
+// exists only once its system is loaded, and a system's bound can be as small
+// as its body (Mercury System's is Mercury), so the system must load as early
+// as its body could be seen. Every other celestial type is a container.
+static bool Celestial_GatedAsBody (int nType)
+{
+   return nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_STAR
+      ||  nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_PLANETSYSTEM
+      ||  nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_PLANET
+      ||  nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_MOONSYSTEM
+      ||  nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_MOON
+      ||  nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_DEBRISSYSTEM
+      ||  nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_DEBRIS
+      ||  nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_SATELLITESYSTEM
+      ||  nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_SATELLITE
+      ||  nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_TRANSPORT;
+}
+
+// A sub-container: a container with a subtype above 0 (255 is an attachment
+// point, not a sub-container) whose parent is the same type with subtype 0,
+// such as a star subsystem of a star system or a sub-sector of a sector. It
+// divides its parent rather than holding space of its own, so it loads
+// whenever its parent is loaded.
+static bool Node_IsSubContainer (NODE* pNode)
+{
+   NODE* pParent  = pNode ? pNode->Parent () : nullptr;
+   int   nType    = Node_CelestialType (pNode);
+   int   nSubtype = pNode ? pNode->Subtype () : 0;
+
+   return pParent  &&  nType >= 0  &&  !Celestial_GatedAsBody (nType)
+      &&  nSubtype > 0  &&  nSubtype != 255
+      &&  Node_CelestialType (pParent) == nType  &&  pParent->Subtype () == 0;
+}
+
 // The shift a system node applies to each of its children so that its origin is
 // its barycentre (see MAP_OBJECT_CELESTIAL::Counterweight), added to a child's
 // position after spread. Map balances the children's true positions; spread
@@ -1466,7 +1518,7 @@ static double Node_ExtentMeasured (NODE* pNode, int nType, const DMATRIX44& mWor
 
          if (pChildObj->m_wClass == RMAP::MAP::MAP_OBJECT_CLASS_CELESTIAL)
          {
-            dChildExtent = 0.5 * std::sqrt (d3Child[0] * d3Child[0] + d3Child[1] * d3Child[1] + d3Child[2] * d3Child[2]);
+            dChildExtent = std::max (std::max (d3Child[0], d3Child[1]), d3Child[2]);
 
             double dRadius = static_cast<RMAP::MAP::MAP_OBJECT_CELESTIAL*> (pChildObj)->Radius ();
             if (dRadius > dChildExtent)
@@ -2035,25 +2087,63 @@ static double Guide_Error (const VIEWPORT::COMPOSITOR_STATE::SURFACE_CACHE& Surf
    return dError;
 }
 
-// An orbit's strength, 0 (not drawn) to 1, from the camera's distance to the
-// parent system's centre vOrigin (see TRAIL_FADE_*); dRatio and dSize_Parent
-// as TRAIL_BUILD. Its trail and its guides share it. Metres.
-static double Orbit_Fade (const DPOINT3& dp3Origin, double dRatio, double dSize_Parent, const DPOINT3& dp3Eye)
+// How strongly something shows by its apparent size, 0 to 1: its bound dSize
+// over its distance from the camera, 1 from dFull up, falling linearly in the
+// logarithm to 0 dDecades decades below. 0 without a bound. Metres.
+static double Apparent_Fade (const DPOINT3& dp3Position, double dSize, const DPOINT3& dp3Eye, double dFull, double dDecades)
 {
-   double dLead  = TRAIL_LEAD_MIN;
-   double dFade  = 0.0;
-   double dEye   = dp3Eye.Distance (dp3Origin);
-   double dFull  = dSize_Parent;
+   double dFade = 0.0;
 
-   if (dRatio > 0.0)
-      dLead = std::min (std::max (1.0 + std::log10 (dRatio / TRAIL_RATIO_REF) / TRAIL_RATIO_DECADES, TRAIL_LEAD_MIN), 1.0);
+   if (dSize > 0.0)
+   {
+      double dEye = std::max (dp3Eye.Distance (dp3Position), dSize);
 
-   double dStart = dFull * (1.0 + dLead);
+      dFade = std::min (std::max (1.0 + std::log10 (dSize / dEye / dFull) / dDecades, 0.0), 1.0);
+   }
 
-   if (dEye <= dFull)
-      dFade = 1.0;
-   else if (dEye < dStart)
-      dFade = (dStart - dEye) / (dStart - dFull);
+   return dFade;
+}
+
+// How strongly something shows inside the container that holds it, from
+// INSIDE_FADE_MIN to 1, by its apparent size (see INSIDE_*). Metres.
+static double Inside_Fade (const DPOINT3& dp3Position, double dSize, const DPOINT3& dp3Eye)
+{
+   return INSIDE_FADE_MIN + (1.0 - INSIDE_FADE_MIN) * Apparent_Fade (dp3Position, dSize, dp3Eye, INSIDE_APPARENT_FULL, INSIDE_APPARENT_DECADES);
+}
+
+// An orbit's strength, 0 (not drawn) to 1 (see TRAIL_FADE_STEPS). In a star
+// system, from the camera's distance to the parent system's centre dp3Origin,
+// with dRatio and dSize_Parent as TRAIL_BUILD; otherwise (bApparent) from the
+// apparent size of the orbiting system, at dp3Head with bound dSize, by
+// Inside_Fade while the camera is within dSize_Parent of dp3Origin. Its
+// trail, its label and its guides share it. Metres.
+static double Orbit_Fade (const DPOINT3& dp3Origin, double dRatio, double dSize_Parent, bool bApparent, const DPOINT3& dp3Head, double dSize, const DPOINT3& dp3Eye)
+{
+   double dFade = 0.0;
+
+   if (bApparent)
+   {
+      if (dp3Eye.Distance (dp3Origin) <= dSize_Parent)
+         dFade = Inside_Fade (dp3Head, dSize, dp3Eye);
+      else
+         dFade = Apparent_Fade (dp3Head, dSize, dp3Eye, ORBIT_APPARENT_FULL, ORBIT_APPARENT_DECADES);
+   }
+   else
+   {
+      double dLead = TRAIL_LEAD_MIN;
+      double dEye  = dp3Eye.Distance (dp3Origin);
+      double dFull = dSize_Parent;
+
+      if (dRatio > 0.0)
+         dLead = std::min (std::max (1.0 + std::log10 (dRatio / TRAIL_RATIO_REF) / TRAIL_RATIO_DECADES, TRAIL_LEAD_MIN), 1.0);
+
+      double dStart = dFull * (1.0 + dLead);
+
+      if (dEye <= dFull)
+         dFade = 1.0;
+      else if (dEye < dStart)
+         dFade = (dStart - dEye) / (dStart - dFull);
+   }
 
    return std::round (dFade * TRAIL_FADE_STEPS) / TRAIL_FADE_STEPS;
 }
@@ -2062,7 +2152,7 @@ static double Trail_Fade (const TRAIL_BUILD& Trail_Build, const DPOINT3& dp3Eye)
 {
    DPOINT3 dp3Origin = { Trail_Build.mParent.adElement[12], Trail_Build.mParent.adElement[13], Trail_Build.mParent.adElement[14] };
 
-   return Orbit_Fade (dp3Origin, Trail_Build.dRatio, Trail_Build.dSize_Parent, dp3Eye);
+   return Orbit_Fade (dp3Origin, Trail_Build.dRatio, Trail_Build.dSize_Parent, Trail_Build.bApparent, Trail_Build.dp3Head, Trail_Build.dSize, dp3Eye);
 }
 
 // How far, in pixels, a drawn trail is from the trail a rebuild would draw now.
@@ -3140,15 +3230,15 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
          double dDist = std::sqrt (dEyeX * dEyeX + dEyeY * dEyeY + dEyeZ * dEyeZ);
 
          // Node radius in metres. A terrestrial or physical node's box stands on
-         // its origin (see Bound_Box_Radius); celestial bodies instead carry their
-         // size in Radius(). Take the larger so both geometry-bearing and
-         // celestial nodes get a meaningful size.
+         // its origin (see Bound_Box_Radius); a celestial node's bound is three
+         // semi-axes, so its sphere is the largest of them, never less than the
+         // body's own Radius().
          const double* d3Ext   = Pod.Bound.d3Max;
          double        dExtent = Bound_Box_Radius (d3Ext);
 
          if (pObj->m_wClass == RMAP::MAP::MAP_OBJECT_CLASS_CELESTIAL)
          {
-            dExtent = 0.5 * std::sqrt (d3Ext[0] * d3Ext[0] + d3Ext[1] * d3Ext[1] + d3Ext[2] * d3Ext[2]);
+            dExtent = std::max (std::max (d3Ext[0], d3Ext[1]), d3Ext[2]);
 
             double dRadius = static_cast<RMAP::MAP::MAP_OBJECT_CELESTIAL*> (pObj)->Radius ();
             if (dRadius > dExtent)
@@ -3189,44 +3279,29 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
          }
 
          // A STAR anchors its own system: its visible disk is its SURFACE child,
-         // which only streams once the star is expanded. Gating that on angular
-         // size fails -- a star's radius over any in-system viewing distance sits
-         // far below the load ratio (the Sun must be within ~6.7 solar radii,
-         // ~0.03 AU, before it crosses 0.15), so the disk would never appear. So a
-         // star is forced always-visible (and never self-unloads) whenever it is
-         // resident -- i.e. whenever its parent system is expanded enough to have
-         // streamed it in. A star system (and a star subsystem) is treated the
-         // same way, so its stars stream in from any distance: a star is seen by
-         // its light long after a lit body its size would be too small to see.
-         // Flying away collapses the galaxy (which Node_Closes its systems and
-         // their stars with it), so this never pins a star resident forever.
-         bool bIsStar = (pObj->m_wClass == RMAP::MAP::MAP_OBJECT_CLASS_CELESTIAL
-                     && (Pod.Type.bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_STAR
-                     ||  Pod.Type.bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_STARSYSTEM));
+         // which only streams once the star is expanded. A star is seen by the
+         // light it emits long after a ball its size would be too small to see
+         // (from Pluto the Sun's disk is far under the ratio, its light is not),
+         // so a star is forced always-visible (and never self-unloads) whenever
+         // it is resident -- i.e. whenever its star system is expanded -- and its
+         // surface is drawn no smaller than STAR_MIN_PX. A sub-container
+         // (Node_IsSubContainer) is forced the same way. A star system is gated
+         // by its size like any other node, and collapsing a system closes its
+         // stars and sub-containers with it.
+         bool bForced = (nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_STAR)  ||  Node_IsSubContainer (pNode);
 
-         // Drawable leaf bodies (star / planet / moon / debris) and the systems
-         // that hold them use the dedicated BODY_* thresholds; every other node
-         // keeps the standard proximity thresholds. dAngularRatio is
+         // A celestial body shows and hides at CELESTIAL_BODY_ANGULAR_RATIO,
+         // any other celestial node at CELESTIAL_CONTAINER_ANGULAR_RATIO;
+         // terrestrial tiles use the adaptive cull; every other node keeps the
+         // standard proximity thresholds. dAngularRatio is
          // PROXIMITY_LOAD_ANGULAR_RATIO threaded in from the caller.
          double dLoadRatio   = dAngularRatio;
          double dUnloadRatio = PROXIMITY_UNLOAD_ANGULAR_RATIO;
 
-         if (pObj->m_wClass == RMAP::MAP::MAP_OBJECT_CLASS_CELESTIAL
-         && (Pod.Type.bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_STAR
-         ||  Pod.Type.bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_PLANET
-         ||  Pod.Type.bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_MOON
-         ||  Pod.Type.bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_DEBRIS))
+         if (nType >= 0)
          {
-            dLoadRatio   = BODY_LOAD_ANGULAR_RATIO;
-            dUnloadRatio = BODY_UNLOAD_ANGULAR_RATIO;
-         }
-         else if (pObj->m_wClass == RMAP::MAP::MAP_OBJECT_CLASS_CELESTIAL
-              && (Pod.Type.bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_PLANETSYSTEM
-              ||  Pod.Type.bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_MOONSYSTEM
-              ||  Pod.Type.bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_DEBRISSYSTEM))
-         {
-            dLoadRatio   = BODY_SYSTEM_LOAD_ANGULAR_RATIO;
-            dUnloadRatio = BODY_SYSTEM_UNLOAD_ANGULAR_RATIO;
+            dLoadRatio   = Celestial_GatedAsBody (nType) ? CELESTIAL_BODY_ANGULAR_RATIO : CELESTIAL_CONTAINER_ANGULAR_RATIO;
+            dUnloadRatio = dLoadRatio;
          }
          else if (pObj->m_wClass == RMAP::MAP::MAP_OBJECT_CLASS_TERRESTRIAL)
          {
@@ -3239,11 +3314,11 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
 
          // Visible when the eye is inside the node's radius, or the node subtends
          // more than the load ratio. Unload only when outside the radius AND under
-         // the (lower) unload ratio -- the band between them is hysteresis. A node
+         // the unload ratio -- any band between them is hysteresis. A node
          // with no known size never triggers (avoids cascading boundless nodes).
-         bool bVisible = bIsStar
+         bool bVisible = bForced
                       || ((dExtentGate > 0.0)  &&  (dDist <= dExtentGate  ||  (dExtentGate / dDist) > dLoadRatio));
-         bool bUnload  = !bIsStar
+         bool bUnload  = !bForced
                       && (dExtentGate > 0.0)  &&  (dDist > dExtentGate)  &&  ((dExtentGate / dDist) < dUnloadRatio);
 
          if (bVisible  ||  bUnload)
@@ -3328,8 +3403,8 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
 
          // A region's label, gated by Config.bLabels_Body: a star system up to
          // a supercluster (Node_IsRegion; never a sub-object such as a star
-         // subsystem), always shown (Labels_Build decides where). An attached
-         // fabric's root is labelled by its attachment point.
+         // subsystem), dimmed by its apparent size (Labels_Build decides where).
+         // An attached fabric's root is labelled by its attachment point.
          if (bLabels_Body  &&  bType != RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_UNIVERSE  &&  Node_IsRegion (pNode)  &&  Region_Key (pNode) == pNode)
          {
             LABEL_BUILD Label_Build;
@@ -3338,10 +3413,11 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
             Label_Build.sName        = pNode->Name ();
             Label_Build.pBody        = nullptr;
             Label_Build.dp3Position  = dp3World;
-            Label_Build.bFade        = false;
+            Label_Build.bApparent    = false;
+            Label_Build.bDepth       = true;
             Label_Build.dp3Origin    = { 0.0, 0.0, 0.0 };
-            Label_Build.dRatio       = 0.0;
             Label_Build.dSize_Parent = 0.0;
+            Label_Build.dSize        = wfChild.dSize;
             aLabel.push_back (Label_Build);
          }
 
@@ -3398,13 +3474,16 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
                Trail_Build.dScreenFrac    = (bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_PLANETSYSTEM) ? TRAIL_SCREEN_PLANET : TRAIL_SCREEN_MOON;
                Trail_Build.dRatio         = (wfParent.dSize > 0.0) ? wfChild.dSize / wfParent.dSize : 0.0;
                Trail_Build.dSize_Parent   = (wfParent.dSize > 0.0) ? wfParent.dSize * dFactor * Mat4_Scale (wfParent.mWorld) : wfParent.dExtent;
+               Trail_Build.bApparent      = (wfParent.nType != RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_STARSYSTEM);
+               Trail_Build.dSize          = wfChild.dSize;
                ColorFromPropertyFloat (Pod.Properties.Celestial.fColor, Trail_Build.rgbColor);
                float fOpacity = (bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_MOONSYSTEM  ||  bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_SATELLITESYSTEM) ? TRAIL_OPACITY_MOON : (bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_DEBRISSYSTEM) ? TRAIL_OPACITY_DEBRIS : TRAIL_OPACITY_PLANET;
                Trail_Build.rgbColor = Trail_Build.rgbColor * (ORBIT_TRAIL_DIM * fOpacity);
                aTrail_Build.push_back (Trail_Build);
 
-               // The body's label, gated by Config.bLabels_Body, shown as
-               // strongly as this trail.
+               // The body's label, gated by Config.bLabels_Body: a moon's or a
+               // satellite's as strong as this trail, a planet's or a comet's
+               // as bright as it looks large.
                if (bLabels_Body)
                {
                   NODE* pBody = System_Body (pNode);
@@ -3415,10 +3494,11 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
                   Label_Build.sName        = Label_Name (pNode, pBody);
                   Label_Build.pBody        = pBody;
                   Label_Build.dp3Position  = dp3World;
-                  Label_Build.bFade        = true;
+                  Label_Build.bApparent    = Trail_Build.bApparent;
+                  Label_Build.bDepth       = !Trail_Build.bApparent;
                   Label_Build.dp3Origin    = { Trail_Build.mParent.adElement[12], Trail_Build.mParent.adElement[13], Trail_Build.mParent.adElement[14] };
-                  Label_Build.dRatio       = Trail_Build.dRatio;
                   Label_Build.dSize_Parent = Trail_Build.dSize_Parent;
+                  Label_Build.dSize        = Trail_Build.dSize;
                   aLabel.push_back (Label_Build);
                }
 
@@ -3482,8 +3562,8 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
             {
                // A satellite system with no orbit (one that holds its place,
                // such as a station turning with its planet) draws no trail, but
-               // its label, gated by Config.bLabels_Body, fades as a trail there
-               // would.
+               // its label, gated by Config.bLabels_Body, shows as a trail
+               // there would.
                DMATRIX44 mParent = wfParent.mWorld * DMATRIX44::Translation (Node_Counterweight (pNode->Parent (), ttNow, dSpread));
                NODE*     pBody   = System_Body (pNode);
 
@@ -3493,10 +3573,11 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
                Label_Build.sName        = Label_Name (pNode, pBody);
                Label_Build.pBody        = pBody;
                Label_Build.dp3Position  = dp3World;
-               Label_Build.bFade        = true;
+               Label_Build.bApparent    = (wfParent.nType != RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_STARSYSTEM);
+               Label_Build.bDepth       = !Label_Build.bApparent;
                Label_Build.dp3Origin    = { mParent.adElement[12], mParent.adElement[13], mParent.adElement[14] };
-               Label_Build.dRatio       = (wfParent.dSize > 0.0) ? wfChild.dSize / wfParent.dSize : 0.0;
                Label_Build.dSize_Parent = (wfParent.dSize > 0.0) ? wfParent.dSize * dFactor * Mat4_Scale (wfParent.mWorld) : wfParent.dExtent;
+               Label_Build.dSize        = wfChild.dSize;
                aLabel.push_back (Label_Build);
             }
          }
@@ -3521,10 +3602,13 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
                // intensity is set at the flatten seam (bStar) from the camera's
                // distance to the star; fIntensity here is the reference
                // illumination knob, scaled by STAR_GAIN. Its colour is its
-               // temperature's.
+               // temperature's, the only thing a star's temperature decides.
+               // Whether it lights at all is decided after the walk
+               // (Lights_Star_Cull).
                Light_Build.fIntensity  = 0.09f;
                Light_Build.bCompensate = false;
                Light_Build.bStar       = true;
+               Light_Build.pNode_Star  = pNode;
                ColorFromKelvin (Pod.Properties.Celestial.fColor, Light_Build.rgbColor);
                aLight.push_back (Light_Build);
 
@@ -3537,10 +3621,11 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
                   Label_Build.sName        = pNode->Name ();
                   Label_Build.pBody        = pNode;
                   Label_Build.dp3Position  = dp3World;
-                  Label_Build.bFade        = false;
+                  Label_Build.bApparent    = false;
+                  Label_Build.bDepth       = false;
                   Label_Build.dp3Origin    = { 0.0, 0.0, 0.0 };
-                  Label_Build.dRatio       = 0.0;
                   Label_Build.dSize_Parent = 0.0;
+                  Label_Build.dSize        = 0.0;
                   aLabel.push_back (Label_Build);
                }
             }
@@ -3566,11 +3651,10 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
          // surface is a sphere: a satellite or transport is not spherical, and
          // draws through its 3D model instead. The sphere is gathered as soon
          // as the surface is resident, since the anchor, the altitude and the
-         // surface floor need it, whatever the resource turns out to be, but a
-         // planet's or moon's is drawn only once an image has arrived; without
-         // one it draws nothing. A star's surface is drawn at once: until it
-         // has an image, in its star's colour (see ColorFromKelvin), the one
-         // thing a surface takes from its body's appearance. Filament rejects a
+         // surface floor need it, whatever the resource turns out to be, but it
+         // is drawn only once an image has arrived; without one it draws
+         // nothing, a star's no differently from a planet's -- only a node's
+         // assigned resource gives it an appearance. Filament rejects a
          // radius-0 mesh, so a surface without a finite, positive radius is not
          // gathered.
          else if (bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_SURFACE
@@ -3596,15 +3680,6 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
             sphere.pNode        = pNode;
             sphere.mOrient      = Mat4_OrientOnly (wfChild.mWorld);
             ColorFromPropertyFloat (Pod.Properties.Celestial.fColor, sphere.rgbColor);
-
-            // The colour shows only while the sphere has no texture.
-            RMAP::MAP::MAP_OBJECT* pBody = pNode->Parent () ? pNode->Parent ()->Map_Object () : nullptr;
-            if (bStar  &&  pBody)
-            {
-               RMAP::MAP::MAP_OBJECT_POD Pod_Body;
-               pBody->GetPOD (Pod_Body);
-               ColorFromKelvin (Pod_Body.Properties.Celestial.fColor, sphere.rgbColor);
-            }
 
             aSphere.push_back (sphere);
 
@@ -4000,43 +4075,6 @@ static void View_Root_Radii (VIEWPORT::VIEW& View, const std::vector<FRAME_BUILD
    View.m_dRootDistance      = (View.m_dv3Position - dv3Body).Length ();
 }
 
-// Picks the body the camera rides with (see VIEW) from this frame's root
-// candidates (bRoot spheres) when the eye is inside no body (inside one, the
-// anchor is the node that says which way is up; see View_Up). pRoot is the
-// current root's sphere, or null when the current root was not drawn this
-// frame. The anchor is the star, planet or moon that looks largest from the
-// eye (Root_Apparent). Inside a planet's system the planet keeps the eye until
-// a moon outgrows it, so the camera is not handed from moon to orbiting moon.
-// A challenger must look ROOT_HANDOFF times larger than the current root to
-// take over, so two bodies of similar apparent size do not trade the eye back
-// and forth. Returns pRoot when the root holds. dp3Eye is metres in the walk's
-// frame.
-static const SPHERE_BUILD* View_Root (const std::vector<SPHERE_BUILD>& aSphereBuild, const SPHERE_BUILD* pRoot, const DPOINT3& dp3Eye)
-{
-   const SPHERE_BUILD* pLargest = nullptr;
-   double              dLargest = 0.0;
-   const SPHERE_BUILD* pAnchor  = pRoot;
-
-   for (const SPHERE_BUILD& sb : aSphereBuild)
-   {
-      if (sb.bRoot  &&  sb.pAnchor)
-      {
-         double dApparent = Root_Apparent (sb, dp3Eye);
-
-         if (pLargest == nullptr  ||  dApparent > dLargest)
-         {
-            pLargest = &sb;
-            dLargest = dApparent;
-         }
-      }
-   }
-
-   if (pLargest  &&  pLargest != pRoot  &&  (pRoot == nullptr  ||  dLargest > ROOT_HANDOFF * Root_Apparent (*pRoot, dp3Eye)))
-      pAnchor = pLargest;
-
-   return pAnchor;
-}
-
 // Which way is up, from the nodes this frame's walk gathered (FRAME_BUILD).
 // A body's bound (an ellipsoid of its semi-axes in its own frame, unscaled by
 // spread) is its atmosphere. Inside a body -- the smallest that holds the
@@ -4087,6 +4125,38 @@ static bool Frame_Inside (const FRAME_BUILD& Frame_Build, const DPOINT3& dp3Eye)
    }
 
    return bInside;
+}
+
+// Seeing a star and being lit by one are different tests. A star is a light
+// source only while the eye is inside a star system that holds it: at
+// interstellar range even the nearest star illuminates nothing, however
+// plainly its disk shows. Every star a star system holds lights it together,
+// sub-star systems included, so in Alpha Centauri all three are lights, two
+// of them doing next to nothing. Decided here, from the walk's frames, and
+// never during the walk, whose order says nothing about which systems hold
+// the eye. Every other light is kept.
+static void Lights_Star_Cull (std::vector<LIGHT_BUILD>& aLight_Build, const std::vector<FRAME_BUILD>& aFrameBuild, const DPOINT3& dp3Eye)
+{
+   std::vector<NODE*> apSystem;
+
+   for (const FRAME_BUILD& Frame_Build : aFrameBuild)
+      if (Frame_Build.nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_STARSYSTEM  &&  Frame_Inside (Frame_Build, dp3Eye))
+         apSystem.push_back (Frame_Build.pNode);
+
+   size_t nKeep = 0;
+
+   for (size_t i = 0; i < aLight_Build.size (); i++)
+   {
+      bool bKeep = !aLight_Build[i].bStar;
+
+      for (NODE* pWalk = aLight_Build[i].pNode_Star; pWalk  &&  !bKeep; pWalk = pWalk->Parent ())
+         bKeep = (std::find (apSystem.begin (), apSystem.end (), pWalk) != apSystem.end ());
+
+      if (bKeep)
+         aLight_Build[nKeep++] = aLight_Build[i];
+   }
+
+   aLight_Build.resize (nKeep);
 }
 
 // The smaller of two regions by their largest semi-axis. An attached fabric's
@@ -4181,6 +4251,120 @@ static const NODE* Region_Key (NODE* pNode)
    }
 
    return pKey;
+}
+
+// The regions the camera anchors to and takes its up from (see View_Up): a
+// universe, a galaxy or a star system, star subsystems included.
+static bool Celestial_IsUpRegion (int nType)
+{
+   return nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_UNIVERSE
+      ||  nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_GALAXY
+      ||  nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_STARSYSTEM;
+}
+
+// The region (Celestial_IsUpRegion) a node sits in: its nearest ancestor that
+// is one, by Region_Key, past the node's own region, or null at the top. An
+// attached fabric's root and its attachment point sit in the same region.
+static const NODE* Anchor_Region (NODE* pNode)
+{
+   const NODE* pRegion = nullptr;
+   const NODE* pSelf   = Region_Key (pNode);
+   NODE*       pWalk   = pNode->Parent ();
+
+   while (pWalk  &&  !pRegion)
+   {
+      if (Celestial_IsUpRegion (Node_CelestialType (pWalk))  &&  Region_Key (pWalk) != pSelf)
+         pRegion = Region_Key (pWalk);
+
+      pWalk = pWalk->Parent ();
+   }
+
+   return pRegion;
+}
+
+// How a region looks from the eye: its largest semi-axis over its centre
+// distance, like a body (Root_Apparent).
+static double Frame_Apparent (const FRAME_BUILD& Frame_Build, const DPOINT3& dp3Eye)
+{
+   double  dRadius   = std::max (std::max (Frame_Build.ad3Bound[0], Frame_Build.ad3Bound[1]), Frame_Build.ad3Bound[2]);
+   DPOINT3 dp3Centre = { Frame_Build.mWorld.adElement[12], Frame_Build.mWorld.adElement[13], Frame_Build.mWorld.adElement[14] };
+
+   return (dRadius > 0.0) ? dRadius / std::max (dp3Centre.Distance (dp3Eye), dRadius) : 0.0;
+}
+
+// Picks the node the camera rides with (see VIEW) when the eye is inside no
+// body (inside one, the anchor is the node that says which way is up; see
+// View_Up). The eye's region (pRegion, from View_Up) is the anchor unless
+// something directly in it, with no other region between, looks large
+// enough to take over: a drawn body (a bRoot sphere), or a region judged by
+// its bound once it looks larger than PROXIMITY_LOAD_ANGULAR_RATIO. Type
+// does not matter; the candidate that looks largest wins (Root_Apparent,
+// Frame_Apparent). So inside a planet's system the planet keeps the eye until
+// a moon outgrows it, and nothing inside a star system the eye is outside of
+// takes the anchor: the system competes on its behalf. A challenger must look
+// ROOT_HANDOFF times larger than the current anchor to take over, and a
+// region holding the anchor keeps competing until it looks ROOT_HANDOFF times
+// smaller than the ratio, so near-ties do not trade the eye back and forth.
+// pRoot is the current anchor, or null. Returns pRoot when it holds, or null
+// when there is nothing to anchor to. dp3Eye is metres in the walk's frame.
+static NODE* View_Anchor (const std::vector<SPHERE_BUILD>& aSphereBuild, const std::vector<FRAME_BUILD>& aFrameBuild, const FRAME_BUILD* pRegion, NODE* pRoot, const DPOINT3& dp3Eye)
+{
+   const NODE* pRegion_Key = pRegion ? Region_Key (pRegion->pNode) : nullptr;
+   const NODE* pRoot_Key   = pRoot ? Region_Key (pRoot) : nullptr;
+   NODE*       pLargest    = nullptr;
+   double      dLargest    = 0.0;
+   double      dRoot       = -1.0;
+   NODE*       pAnchor     = pRoot;
+
+   for (const SPHERE_BUILD& sb : aSphereBuild)
+   {
+      if (sb.bRoot  &&  sb.pAnchor  &&  Anchor_Region (sb.pAnchor) == pRegion_Key)
+      {
+         double dApparent = Root_Apparent (sb, dp3Eye);
+
+         if (sb.pAnchor == pRoot)
+            dRoot = dApparent;
+
+         if (pLargest == nullptr  ||  dApparent > dLargest)
+         {
+            pLargest = sb.pAnchor;
+            dLargest = dApparent;
+         }
+      }
+   }
+
+   for (const FRAME_BUILD& Frame_Build : aFrameBuild)
+   {
+      if (Celestial_IsUpRegion (Frame_Build.nType)  &&  Region_Key (Frame_Build.pNode) != pRegion_Key  &&  Anchor_Region (Frame_Build.pNode) == pRegion_Key)
+      {
+         double dApparent = Frame_Apparent (Frame_Build, dp3Eye);
+         bool   bRoot     = (Region_Key (Frame_Build.pNode) == pRoot_Key);
+
+         if (dApparent > (bRoot ? PROXIMITY_LOAD_ANGULAR_RATIO / ROOT_HANDOFF : PROXIMITY_LOAD_ANGULAR_RATIO))
+         {
+            if (bRoot)
+               dRoot = std::max (dRoot, dApparent);
+
+            if (pLargest == nullptr  ||  dApparent > dLargest)
+            {
+               pLargest = Frame_Build.pNode;
+               dLargest = dApparent;
+            }
+         }
+      }
+   }
+
+   if (dRoot >= 0.0)
+   {
+      if (pLargest  &&  Region_Key (pLargest) != pRoot_Key  &&  dLargest > ROOT_HANDOFF * dRoot)
+         pAnchor = pLargest;
+   }
+   else if (pLargest)
+      pAnchor = pLargest;
+   else if (pRegion  &&  pRoot_Key != pRegion_Key)
+      pAnchor = pRegion->pNode;
+
+   return pAnchor;
 }
 
 // The region's name for the host's message.
@@ -4327,9 +4511,17 @@ static void Labels_Build (const std::vector<LABEL_BUILD>& aLabel_Build, const st
       VIEWPORT::COMPOSITOR_STATE::LABEL_CACHE& Label_Cache = rState.m_mapLabel[Label_Build.qwKey];
       Label_Cache.nFrame = rState.m_nFrame;
 
-      // Shown whenever its trail is, so a faint trail rounds up a step.
-      double dFade = Label_Build.bFade ? Orbit_Fade (Label_Build.dp3Origin, Label_Build.dRatio, Label_Build.dSize_Parent, dp3Eye) : 1.0;
-      int    nFade = static_cast<int> (std::ceil (dFade * LABEL_FADE_STEPS - 1.0e-9));
+      // As bright as its object looks large. A moon's or a satellite's is
+      // shown whenever its trail is, so a faint trail rounds up a step. Any
+      // other is shown only inside its region, so it is always inside.
+      double dFade = 1.0;
+
+      if (Label_Build.bApparent)
+         dFade = Orbit_Fade (Label_Build.dp3Origin, 0.0, Label_Build.dSize_Parent, true, Label_Build.dp3Position, Label_Build.dSize, dp3Eye);
+      else if (Label_Build.bDepth)
+         dFade = Inside_Fade (Label_Build.dp3Position, Label_Build.dSize, dp3Eye);
+
+      int nFade = static_cast<int> (std::ceil (dFade * LABEL_FADE_STEPS - 1.0e-9));
 
       const NODE* pRegion = Label_Region (Label_Build.pNode);
       if ((pRegion  &&  setRegion_Eye.count (pRegion) == 0)  ||  (Node_IsRegion (Label_Build.pNode)  &&  setRegion_Eye.count (Region_Key (Label_Build.pNode)) > 0))
@@ -5007,8 +5199,8 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       rState.m_dReach = dReach;
 
       // Re-root onto this frame's anchor: inside a body, the node that says
-      // which way is up there (so the eye rides it); otherwise the body this
-      // frame's bodies chose (View_Root). The offset is re-expressed so the eye
+      // which way is up there (so the eye rides it); otherwise the body or
+      // region this frame chose (View_Anchor). The offset is re-expressed so the eye
       // itself does not move. Everything here is world metres; the camera and
       // every position are submitted relative to the submit origin
       // (Submit_Origin), so float32 keeps its precision near the camera however
@@ -5020,17 +5212,9 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
             pAnchor = Up.pSource;
          else
          {
-            const SPHERE_BUILD* pRoot = nullptr;
+            NODE* pChosen = View_Anchor (aSphereBuild, aFrameBuild, Up.pRegion, pRoot_Frame ? pRoot_Frame->pNode : nullptr, dp3Eye);
 
-            for (const SPHERE_BUILD& sb : aSphereBuild)
-            {
-               if (sb.bRoot  &&  sb.pAnchor  &&  Node_Key (sb.pAnchor, 0) == View.m_qwRoot)
-                  pRoot = &sb;
-            }
-
-            const SPHERE_BUILD* pChosen = View_Root (aSphereBuild, pRoot, dp3Eye);
-
-            pAnchor = (pChosen  &&  pChosen->pAnchor) ? Frame_Find (aFrameBuild, Node_Key (pChosen->pAnchor, 0)) : pRoot_Frame;
+            pAnchor = pChosen ? Frame_Find (aFrameBuild, Node_Key (pChosen, 0)) : pRoot_Frame;
          }
 
          if (pAnchor  &&  pAnchor != pRoot_Frame)
@@ -5233,16 +5417,16 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
          else
             Surface_Cache.bSphere = Sphere_Pixels (dRadius, dEye, dPixelPerRad) >= SPHERE_MIN_PX * dHysteresis;
 
-         // No placeholders: a body is drawn only once its resource has arrived.
-         // A star is the one exception, because its colour comes from its
-         // temperature, not from a resource.
+         // No placeholders: a body is drawn only once its resource has arrived,
+         // a star's surface no differently from any other. A star's temperature
+         // colours the light it casts, never the body itself.
          const uint8_t* pTex       = nullptr;
          DIM2           dimTexture = { 0, 0 };
 
          if (Surface_Cache.bSphere)
             pTex = Resource_Texture (rState, pResource_Manager, sb.qwKey, sb.pNode, dimTexture);
 
-         if (Surface_Cache.bSphere  &&  (pTex  ||  sb.bEmissive))
+         if (Surface_Cache.bSphere  &&  pTex)
          {
             SPHERE_DATA Sphere_Data;
             Sphere_Data.qwKey           = sb.qwKey;
@@ -5284,7 +5468,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
          double  dRadius   = Guide_Build.dRadiusM;
          double  dReach    = Guide_Reach (Guide_Build);
          double  dEye      = dp3Center.Distance (dp3Eye);
-         double  dFade     = Guide_Build.bOrbit ? Orbit_Fade (dp3Center, Guide_Build.dRatio, Guide_Build.dSize_Parent, dp3Eye) : 1.0;
+         double  dFade     = Guide_Build.bOrbit ? Orbit_Fade (dp3Center, Guide_Build.dRatio, Guide_Build.dSize_Parent, false, Guide_Build.dp3Head, 0.0, dp3Eye) : 1.0;
 
          double dMinPx = GUIDE_MIN_PX * (Surface_Cache.bGuide ? PIXEL_GATE_HYSTERESIS : 1.0);
          Surface_Cache.bGuide = !bAtmosphere  &&  dFade > 0.0  &&  Sphere_Pixels (dRadius, dEye, dPixelPerRad) >= dMinPx;
@@ -5412,6 +5596,8 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
          else
             ++it;
       }
+
+      Lights_Star_Cull (aLightBuild, aFrameBuild, dp3Eye);
 
       std::vector<LIGHT_DATA> aLight;
       aLight.reserve (aLightBuild.size ());

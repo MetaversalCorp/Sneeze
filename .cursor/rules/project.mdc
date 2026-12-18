@@ -995,12 +995,12 @@ in both engines.
 Sneeze's code is Gezundheit's with the inversion pieces removed, comments included.
 In `Compositor.cpp` the shared helpers (`Mat4_Inverse`, `Mat4_Dir`,
 `Node_CelestialType`, `Node_LocalTRS`, `Barycenter_Owner`, `Root_Apparent`,
-`View_Root`, `View_Up`, `Region_Key`, `Region_Name`, `Model_Emit`), the
+`View_Anchor`, `View_Up`, `Region_Key`, `Region_Name`, `Model_Emit`), the
 structs and the `TraverseNode` body are identical; Gezundheit adds
 `Node_WorldTrue`, `Node_RelativeTransform`, `Node_Closest`, `Cache_Rebase`,
 the ascent and inverted-frame blocks in `TraverseNode`, and in `Execute_Render`
-the use-after-free guard, Root' seating, ray carry and hop. `View_Root` only
-chooses the anchor (the current root's sphere in, the chosen sphere out). How
+the use-after-free guard, Root' seating, ray carry and hop. `View_Anchor` only
+chooses the anchor (the current anchor node in, the chosen node out). How
 the current root is held and how a change is applied differ: Sneeze keeps the
 root node's key, finds it among the walk's `FRAME_BUILD`s (`Frame_Find`) and
 re-expresses the eye's world offset, re-rooting before the frame is drawn;
@@ -1530,9 +1530,9 @@ zone".
   in metres (`CameraFrame.cpp/.h` `Seed` / `CameraFrame_Pose` lost the render-scale
   parameter). Dean: "Movement is WAAAAAY better!"
 - Adaptation (no inverted graph in Sneeze): after each frame's walk the compositor's
-  `View_Root` picks the root among `bRoot` spheres (stars, planets, moons). The eye is
-  stored as an offset from the root, so the camera rides along with it; switching roots
-  never moves the eye. Only resident (streamed-in) bodies can be root.
+  `View_Anchor` picks the root (see "Anchor rule" below). The eye is stored as an
+  offset from the root, so the camera rides along with it; switching roots never moves
+  the eye. Only resident (streamed-in) bodies compete as bodies.
 - Anchor choice (Dean's idea): not the nearest body but the one that looks largest.
   `Root_Apparent = dRadiusM / max (distance, dRadiusM)` (radius over distance = tangent
   of the angular radius - i.e. apparent angular size from the camera, independent of view
@@ -1600,12 +1600,22 @@ Gezundheit carries all of Sneeze's Phase 2 work; both apps run and look right.
   `Node_LocalTRS`; trail scheduler, fade, subdivision and opacity; pixel gates;
   the atmosphere rule; surfaces drawn from their own object; the forced
   `BoundingBoxOverlay (true)` removed.
-- **Anchor rule, as implemented in both engines.** After each frame, `View_Root`
-  picks the body the eye rides with from the walk's `bRoot` spheres. Inside a body's
-  bounding sphere (its atmosphere), the smallest body the eye is inside of wins,
-  with immediate handoff (in Gezundheit, being tested: the node that says which
-  way is up there; see "Which way is up"). Otherwise the largest-looking body wins (`Root_Apparent`,
-  `ROOT_HANDOFF 1.25`). In Gezundheit the anchor is Root' itself. A change is a hop:
+- **Anchor rule, as implemented in both engines (Dean, 2026-12-18).** After each
+  frame the compositor picks the node the eye rides with. Inside a body's bound
+  (its atmosphere) it is the node that says which way is up there, taken at once
+  (see "Which way is up"). Otherwise `View_Anchor` chooses: the default is the
+  eye's up region from `View_Up` (smallest star system holding the eye, star
+  subsystems included, else galaxy, else universe), so flying between the stars
+  of an unloaded galaxy rides that galaxy, not a star millions of light-years
+  away. Competing with it is what sits directly in that region with no region
+  between (`Anchor_Region`): drawn bodies (`bRoot` spheres, `Root_Apparent`) and
+  nested regions by their bound (`Frame_Apparent`, largest semi-axis over
+  distance) once larger than `PROXIMITY_LOAD_ANGULAR_RATIO` 0.15; a region
+  holding the anchor competes down to 0.15 / 1.25. Type never matters (Dean:
+  "you're just comparing based on size, not type"), and nothing inside a star
+  system the eye is outside of takes the anchor (the system competes for it).
+  Largest wins, `ROOT_HANDOFF 1.25` against the current anchor. In Gezundheit
+  the anchor is Root' itself. A change is a hop:
   the eye is re-expressed through `Node_RelativeTransform`, and the trail/surface
   caches are rebased (`Cache_Rebase`). The pre-traversal `Node_Closest` now runs only
   when there is no Root' (first frames, or after a freed root). Placement frames
@@ -1714,7 +1724,7 @@ Gezundheit carries all of Sneeze's Phase 2 work; both apps run and look right.
   the anchor closer than the old root's radius did it (Jupiter's inner moons).
   Fix: `View_Root_Radii (VIEW&)` is called before the walk and again after every
   change of root (hop, pose placement), with `m_dRootDistance` re-fed. Sneeze's
-  `View_Root` already refreshed radii at the hand-off.
+  re-root already refreshed radii at the hand-off.
 
 ### Camera placement and clip planes (2026-12-06, both engines)
 
@@ -1860,11 +1870,6 @@ not listed.
 
 *With Dave*
 3. Guest SDK `tmPeriod`/`tmOrigin` -> `dtx`, all five SDKs (with Dave).
-
-*With Yinch*
-4. One leftover of his line primitives keeps Sneeze and Gezundheit apart:
- Sneeze's `ENGINE::CONFIG::bLines` (`include/Sneeze.h`; nothing sets or reads
- it: remove it, or wire it into both engines and both apps).
 
 For Dave, later (not in this plan): a camera position relative to an arbitrary
 object, and the Inspector diagnostics page (anchor, position, lat/long/alt, frame
