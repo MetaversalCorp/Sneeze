@@ -1106,6 +1106,7 @@ void        SCENE::Ambient         (const SCENE_LIGHT& Light)                   
 void        SCENE::Directional     (const SCENE_LIGHT& Light)                            {        m_pImpl->Directional (Light); }
 SCENE_LIGHT SCENE::Ambient         () const                                              { return m_pImpl->Ambient (); }
 SCENE_LIGHT SCENE::Directional     () const                                              { return m_pImpl->Directional (); }
+CAMERA_FRAME SCENE::CameraFrame    () const                                              { return m_pImpl->CameraFrame (); }
 bool        SCENE::Gltf_Preview     (const uint8_t* pData, size_t nLen)                   { return m_pImpl->Gltf_Preview (pData, nLen); }
 void        SCENE::Fabric_Spawn    (NODE* pNode_Attach, const std::string& sUrl)         {        m_pImpl->Fabric_Spawn (pNode_Attach, sUrl); }
 void        SCENE::Fabric_Spawn_Cancel (NODE* pNode_Attach)                              {        m_pImpl->Fabric_Spawn_Cancel (pNode_Attach); }

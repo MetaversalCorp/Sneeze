@@ -38,6 +38,8 @@ static constexpr float PI_F = 3.14159265358979f;
 static constexpr double NAV_SURFACE_CRAWL_MPS = 2.0;    // fixed touchdown speed at the surface (ignores move-scale)
 static constexpr double NAV_SPEED_SLOPE       = 0.407;  // m/s per metre of altitude at move-scale 1.0
 static constexpr double NAV_TURBO_NOTCHES     = 10.0;   // Shift: keys travel as fast as this many wheel notches a second (ignores move-scale)
+static constexpr float  KEY_PAN_FRACTION      = 0.02f;  // fraction of the rig distance per held frame at 60 Hz
+static constexpr float  KEY_PAN_REFERENCE_HZ  = 60.0f;
 
 // Radius of the surface ellipsoid along the ray from the body centre through
 // (dX, dY, dZ). adOrient is column-major: each column is a unit local axis in

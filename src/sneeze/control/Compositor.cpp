@@ -847,6 +847,7 @@ static DPOINT3 Submit_Relative (const DPOINT3& dp3Submit, const DPOINT3& dp3Poin
 // world origin, in metres) exceeds this floor. Used to gate framing and clip
 // planes -- there is no render scale.
 static constexpr double MIN_REACH     = 1e-6;
+static constexpr double TARGET_EXTENT = 5.0;
 
 // Proximity-driven lazy loading (screen-space LOD): a map-managed node loads its
 // next child tier once its apparent angular size -- node radius (metres) divided
@@ -5727,13 +5728,13 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       std::vector<std::pair<CONTAINER*, uint64_t>> aExpand;
       std::vector<std::pair<CONTAINER*, uint64_t>> aCollapse;
 
-      SCENE* pScene = pViewport->Scene ();
+      pScene = pViewport->Scene ();
       std::string sNavigate;
       if (pViewport->Navigate_Consume (sNavigate)  &&  pScene)
          pScene->Url (sNavigate);
 
-      FABRIC* pFabric_Root = pScene ? pScene->Fabric_Root () : nullptr;
-      NODE* pSomRoot = pFabric_Root ? pFabric_Root->Node_Root () : nullptr;
+      pFabric_Root = pScene ? pScene->Fabric_Root () : nullptr;
+      pSomRoot = pFabric_Root ? pFabric_Root->Node_Root () : nullptr;
       SNEEZE::ENGINE* pEngine = pViewport->Engine ();
 
       // Config was already read once at the top of this frame (above the movement
@@ -5774,6 +5775,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
          View.m_qwRoot      = 0;
          View.m_dp3Root     = { 0.0, 0.0, 0.0 };
          View.m_dv3Position = { -dv3Fwd.dX * dDist, -dv3Fwd.dY * dDist, -dv3Fwd.dZ * dDist };
+      }
 
       if (pViewport->Scene_Invalidate_Consume ())
       {
@@ -5789,7 +5791,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       if (pScene)
          CamFrame = pScene->CameraFrame ();
 
-      bool bFrame = (pScene  &&  pScene->Frame_Consume ());
+      bool bFrame = false;
       if (bXrSession  &&  !pJob_Compositor->m_bXrFramed  &&  CamFrame.bBounds)
          bFrame = true;
       if (bXrSession  &&  !CamFrame.bBounds)
@@ -5822,7 +5824,6 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
 
          if (bXrSession)
             pJob_Compositor->m_bXrFramed = true;
-      }
       }
 
       double dMaxReach = 0.0;
@@ -6688,7 +6689,10 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
 
          if (s_nCamW > 1  &&  s_nCamH > 1  &&  !s_aCamera.empty ())
          {
-            RMAP::MAP::MAP_OBJECT::VEC3 vLook = Camera.dv3Direction;
+            RMAP::MAP::MAP_OBJECT::VEC3 vLook;
+            vLook.dX = Camera.dv3Direction.dX;
+            vLook.dY = Camera.dv3Direction.dY;
+            vLook.dZ = Camera.dv3Direction.dZ;
             double dLook = vLook.Length ();
             if (dLook < 1e-9)
             {
@@ -6915,7 +6919,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       if (bDoGpu)
       {
          pRenderer->BeginFrame ();
-         pRenderer->BoundingBoxOverlay (bBoundingBox);
+         pRenderer->BoundingBoxOverlay (false);
          pRenderer->SubmitSpheres (aSphere_Data);
          pRenderer->SubmitCurves (aCurve_Data);
          pRenderer->SubmitBoxes (aBox_Data);
