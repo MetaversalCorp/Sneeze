@@ -21,4 +21,5 @@ ExternalProject_Add (capture
       ${CROSS_COMPILE_ARGS}
    CMAKE_CACHE_ARGS
       ${CROSS_COMPILE_CACHE_ARGS}
+   PATCH_COMMAND ${CMAKE_COMMAND} -DSOURCE_DIR=<SOURCE_DIR> -P ${CMAKE_CURRENT_LIST_DIR}/capture-macos-fov.cmake
 )
