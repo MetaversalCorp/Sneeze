@@ -1603,18 +1603,6 @@ static DPOINT3 Spread_Point (NODE* pSomRoot, int64_t ttNow, double dSpread, cons
 
    Spread_Point_Container (pSomRoot, DMATRIX44::Identity (), DMATRIX44::Identity (), ttNow, dSpread, dp3Point, mTrue_Container, mSpread_Container, dContainer);
 
-         // Every node's measured size anchors the scene's metre extent, so the one
-         // render scale frames the whole thing regardless of what is expanded right
-         // now. Lights are excluded for the same reason as below: they illuminate
-         // the scene but must not reframe it.
-         if (dExtentGate > 0.0
-          &&  pObj->m_wClass != RMAP::MAP::MAP_OBJECT_CLASS_LIGHT
-          &&  pObj->m_wClass != RMAP::MAP::MAP_OBJECT_CLASS_PANEL)
-         {
-            double dNodeReach = vWorld.Length () + dExtentGate;
-            if (dNodeReach > dMaxReach)
-               dMaxReach = dNodeReach;
-         }
    return mSpread_Container * (Mat4_Inverse (mTrue_Container) * dp3Point);
 }
 
@@ -4201,24 +4189,6 @@ static std::string Region_Name (const UP& Up)
       if (sName.empty ())
          sName = Up.pRegion->pNode->TypeName ();
 
-      // Every node's world position contributes to the scene's metre extent, so
-      // the single render scale frames the whole thing. Lights and panels are
-      // excluded: a light or a card placed out by the camera must not shrink
-      // the rest of the scene, or pull the camera back to frame itself.
-      if (pObj->m_wClass != RMAP::MAP::MAP_OBJECT_CLASS_LIGHT
-       &&  pObj->m_wClass != RMAP::MAP::MAP_OBJECT_CLASS_PANEL)
-      {
-         double dReach = vWorld.Length ();
-         if (dReach > dMaxReach)
-            dMaxReach = dReach;
-      }
-      // A loaded glTF/GLB renders its own geometry regardless of the node's class
-      // -- a model can sit at the celestial, terrestrial, or physical level. Nodes
-      // whose resource is an "action:" reference (e.g. colliders) are invisible
-      // logic volumes and never carry geometry.
-      const GLTF_RENDER_MODEL* pModel = nullptr;
-      if (std::strncmp (Pod.Resource.sReference, "action:", 7) != 0)
-         pModel = pNode->Gltf_Render_Model ();
       if (Up.bBody)
          sName = "the surface of " + sName;
    }
@@ -5124,9 +5094,9 @@ static bool Mesh_WorldAabb (const MESH_DATA& Mesh, float aMin[3], float aMax[3])
          float fX = (nCorner & 1) ? Mesh.aBoundMax[0] : Mesh.aBoundMin[0];
          float fY = (nCorner & 2) ? Mesh.aBoundMax[1] : Mesh.aBoundMin[1];
          float fZ = (nCorner & 4) ? Mesh.aBoundMax[2] : Mesh.aBoundMin[2];
-         float fWx = Mesh.mWorld.f[0] * fX + Mesh.mWorld.f[4] * fY + Mesh.mWorld.f[8]  * fZ + Mesh.mWorld.f[12];
-         float fWy = Mesh.mWorld.f[1] * fX + Mesh.mWorld.f[5] * fY + Mesh.mWorld.f[9]  * fZ + Mesh.mWorld.f[13];
-         float fWz = Mesh.mWorld.f[2] * fX + Mesh.mWorld.f[6] * fY + Mesh.mWorld.f[10] * fZ + Mesh.mWorld.f[14];
+         float fWx = Mesh.mWorld.afElement[0] * fX + Mesh.mWorld.afElement[4] * fY + Mesh.mWorld.afElement[8]  * fZ + Mesh.mWorld.afElement[12];
+         float fWy = Mesh.mWorld.afElement[1] * fX + Mesh.mWorld.afElement[5] * fY + Mesh.mWorld.afElement[9]  * fZ + Mesh.mWorld.afElement[13];
+         float fWz = Mesh.mWorld.afElement[2] * fX + Mesh.mWorld.afElement[6] * fY + Mesh.mWorld.afElement[10] * fZ + Mesh.mWorld.afElement[14];
          if (fWx < aMin[0]) aMin[0] = fWx;
          if (fWy < aMin[1]) aMin[1] = fWy;
          if (fWz < aMin[2]) aMin[2] = fWz;
@@ -6779,22 +6749,22 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
             double dWidth = dHeight * dAspect;
 
             PANEL_DATA Cam;
-            Cam.mWorld.f[0]  = static_cast<float> (vRight.dX * dWidth);
-            Cam.mWorld.f[1]  = static_cast<float> (vRight.dY * dWidth);
-            Cam.mWorld.f[2]  = static_cast<float> (vRight.dZ * dWidth);
-            Cam.mWorld.f[3]  = 0.0f;
-            Cam.mWorld.f[4]  = static_cast<float> (vCamUp.dX * dHeight);
-            Cam.mWorld.f[5]  = static_cast<float> (vCamUp.dY * dHeight);
-            Cam.mWorld.f[6]  = static_cast<float> (vCamUp.dZ * dHeight);
-            Cam.mWorld.f[7]  = 0.0f;
-            Cam.mWorld.f[8]  = static_cast<float> (vNormal.dX);
-            Cam.mWorld.f[9]  = static_cast<float> (vNormal.dY);
-            Cam.mWorld.f[10] = static_cast<float> (vNormal.dZ);
-            Cam.mWorld.f[11] = 0.0f;
-            Cam.mWorld.f[12] = static_cast<float> (vAnchor.dX);
-            Cam.mWorld.f[13] = static_cast<float> (vAnchor.dY);
-            Cam.mWorld.f[14] = static_cast<float> (vAnchor.dZ);
-            Cam.mWorld.f[15] = 1.0f;
+            Cam.mWorld.afElement[0]  = static_cast<float> (vRight.dX * dWidth);
+            Cam.mWorld.afElement[1]  = static_cast<float> (vRight.dY * dWidth);
+            Cam.mWorld.afElement[2]  = static_cast<float> (vRight.dZ * dWidth);
+            Cam.mWorld.afElement[3]  = 0.0f;
+            Cam.mWorld.afElement[4]  = static_cast<float> (vCamUp.dX * dHeight);
+            Cam.mWorld.afElement[5]  = static_cast<float> (vCamUp.dY * dHeight);
+            Cam.mWorld.afElement[6]  = static_cast<float> (vCamUp.dZ * dHeight);
+            Cam.mWorld.afElement[7]  = 0.0f;
+            Cam.mWorld.afElement[8]  = static_cast<float> (vNormal.dX);
+            Cam.mWorld.afElement[9]  = static_cast<float> (vNormal.dY);
+            Cam.mWorld.afElement[10] = static_cast<float> (vNormal.dZ);
+            Cam.mWorld.afElement[11] = 0.0f;
+            Cam.mWorld.afElement[12] = static_cast<float> (vAnchor.dX);
+            Cam.mWorld.afElement[13] = static_cast<float> (vAnchor.dY);
+            Cam.mWorld.afElement[14] = static_cast<float> (vAnchor.dZ);
+            Cam.mWorld.afElement[15] = 1.0f;
             Cam.pbPixels = s_aCamera.data ();
             Cam.dim.nW = s_nCamW;
             Cam.dim.nH = s_nCamH;
