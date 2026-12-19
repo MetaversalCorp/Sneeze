@@ -411,6 +411,9 @@ Every derived constructor takes an `OBJECT_HEAD` and forwards it to the base.
 
 A celestial object computes its own transform at a tick (`Position` / `Rotation`,
 ticks of 1/64 s of TT since J2000.0), following the exported data's contract.
+Map's geometry is Eclips3's: `Position` returns a `DPOINT3`, `Rotation` and
+`OrbitOrientation` a `DQUAT4`, `Scale` a `DDIAGONAL3`; the POD's raw arrays
+stay raw, since their meaning depends on the class.
 As a local transform (world = parent * local):
 
 | Kind | Types | Position | Rotation |
@@ -425,12 +428,12 @@ Rz (arg)`: F turns +Z onto the node axis (`fBrightness`, `fReflectivity`, or +Z
 when both are 0), the three angles start at the Z-X-Z split of `conj (F) * Q0`
 and advance by a system's element rates (`Transform.Position`, rad/tick).
 `PositionAtTick` solves Kepler's equation in whole ticks, so the phase stays
-exact at any date. `OrbitTrailPoint (E, qOrbit)` gives a trail point at
+exact at any date. `OrbitTrailPoint (E, dq4Orbit)` gives a trail point at
 eccentric anomaly E. `HasOrbit` is true for a non-body, non-surface with `dA`
 and `dtxPeriod` set; `HasSpin` for a system with `dtxPeriod` set and `dA` and
 `dB` 0 (Elysium System spins with Earth Surface to stay above Los Angeles).
 
-`Counterweight (t, nChild, fnChild, vShift)` puts a system's origin at its
+`Counterweight (t, nChild, fnChild, dv3Shift)` puts a system's origin at its
 barycentre (star systems and the four system types; `IsCounterweight`): orbital
 elements are primary-centric, so every child is shifted by `-sum (m_i r_i) / M`
 over the massive child systems (unspread positions), with M the system's own

@@ -2009,22 +2009,15 @@ static VIEWPORT* ViewportOf (void* pWasm_Store)
    return (pContainer  &&  pContainer->Context ()) ? pContainer->Context ()->Viewport () : nullptr;
 }
 
+// The VIEWPORT position and rotation getters write these structs to the guest
+// as they are: three doubles (x, y, z) and four (x, y, z, w).
+static_assert (sizeof (ECLIPS3::DPOINT3) == 3 * sizeof (double), "VIEWPORT position is three doubles on the wire");
+static_assert (sizeof (ECLIPS3::DQUAT4)  == 4 * sizeof (double), "VIEWPORT rotation is four doubles on the wire");
+
 static void Camera_Overlay (VIEWPORT* pViewport, VIEWPORT::CAMERA& Camera)
 {
    if (!pViewport->Camera_Active (Camera))
-   {
-      double aPosition[3];
-      double aRotation[4];
-
-      pViewport->Camera_Live (aPosition, aRotation);
-      Camera.aPosition[0] = aPosition[0];
-      Camera.aPosition[1] = aPosition[1];
-      Camera.aPosition[2] = aPosition[2];
-      Camera.aRotation[0] = aRotation[0];
-      Camera.aRotation[1] = aRotation[1];
-      Camera.aRotation[2] = aRotation[2];
-      Camera.aRotation[3] = aRotation[3];
-   }
+      pViewport->Camera_Live (Camera.dp3Position, Camera.dq4Rotation);
 }
 
 static int64_t Dispatch_Viewport (void* pWasm_Store, wasmtime_caller_t* pCaller, uint16_t wMethod, PAYLOAD payload)
@@ -2047,11 +2040,11 @@ static int64_t Dispatch_Viewport (void* pWasm_Store, wasmtime_caller_t* pCaller,
 
             if (payload.Exact ())
             {
-               double aPosition[3];
-               double aRotation[4];
+               ECLIPS3::DPOINT3 dp3Position;
+               ECLIPS3::DQUAT4  dq4Rotation;
 
-               pViewport->Camera_Live (aPosition, aRotation);
-               nResult = WriteWasmBytes (pCaller, nOutOff, nOutLen, aPosition, static_cast<int32_t> (sizeof (aPosition)));
+               pViewport->Camera_Live (dp3Position, dq4Rotation);
+               nResult = WriteWasmBytes (pCaller, nOutOff, nOutLen, &dp3Position, static_cast<int32_t> (sizeof (dp3Position)));
             }
          } break;
 
@@ -2066,9 +2059,7 @@ static int64_t Dispatch_Viewport (void* pWasm_Store, wasmtime_caller_t* pCaller,
                VIEWPORT::CAMERA Camera;
 
                Camera_Overlay (pViewport, Camera);
-               Camera.aPosition[0] = dX;
-               Camera.aPosition[1] = dY;
-               Camera.aPosition[2] = dZ;
+               Camera.dp3Position = { dX, dY, dZ };
                pViewport->Camera (Camera);
                nResult = 1;
             }
@@ -2081,11 +2072,11 @@ static int64_t Dispatch_Viewport (void* pWasm_Store, wasmtime_caller_t* pCaller,
 
             if (payload.Exact ())
             {
-               double aPosition[3];
-               double aRotation[4];
+               ECLIPS3::DPOINT3 dp3Position;
+               ECLIPS3::DQUAT4  dq4Rotation;
 
-               pViewport->Camera_Live (aPosition, aRotation);
-               nResult = WriteWasmBytes (pCaller, nOutOff, nOutLen, aRotation, static_cast<int32_t> (sizeof (aRotation)));
+               pViewport->Camera_Live (dp3Position, dq4Rotation);
+               nResult = WriteWasmBytes (pCaller, nOutOff, nOutLen, &dq4Rotation, static_cast<int32_t> (sizeof (dq4Rotation)));
             }
          } break;
 
@@ -2101,10 +2092,7 @@ static int64_t Dispatch_Viewport (void* pWasm_Store, wasmtime_caller_t* pCaller,
                VIEWPORT::CAMERA Camera;
 
                Camera_Overlay (pViewport, Camera);
-               Camera.aRotation[0] = dX;
-               Camera.aRotation[1] = dY;
-               Camera.aRotation[2] = dZ;
-               Camera.aRotation[3] = dW;
+               Camera.dq4Rotation = { dX, dY, dZ, dW };
                pViewport->Camera (Camera);
                nResult = 1;
             }

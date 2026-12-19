@@ -807,32 +807,17 @@ namespace
          out.aNormal.assign (out.aPosition.size (), 0.0f);
          for (size_t nTri = 0; nTri + 2 < aIndex.size (); nTri += 3)
          {
-            const float* pA = &out.aPosition[nTri * 3];
-            const float* pB = pA + 3;
-            const float* pC = pA + 6;
-            const double dUx = static_cast<double> (pB[0]) - pA[0];
-            const double dUy = static_cast<double> (pB[1]) - pA[1];
-            const double dUz = static_cast<double> (pB[2]) - pA[2];
-            const double dVx = static_cast<double> (pC[0]) - pA[0];
-            const double dVy = static_cast<double> (pC[1]) - pA[1];
-            const double dVz = static_cast<double> (pC[2]) - pA[2];
-            double       dNx = dUy * dVz - dUz * dVy;
-            double       dNy = dUz * dVx - dUx * dVz;
-            double       dNz = dUx * dVy - dUy * dVx;
-            const double dLen = std::sqrt (dNx * dNx + dNy * dNy + dNz * dNz);
-
-            if (dLen > 0.0)
-            {
-               dNx /= dLen;
-               dNy /= dLen;
-               dNz /= dLen;
-            }
+            const float*   pA        = &out.aPosition[nTri * 3];
+            const DPOINT3  dp3A      = { pA[0], pA[1], pA[2] };
+            const DPOINT3  dp3B      = { pA[3], pA[4], pA[5] };
+            const DPOINT3  dp3C      = { pA[6], pA[7], pA[8] };
+            const DVECTOR3 dv3Normal = (dp3B - dp3A).Cross (dp3C - dp3A).Unit ();
 
             for (size_t nV = 0; nV < 3; nV++)
             {
-               out.aNormal[(nTri + nV) * 3 + 0] = static_cast<float> (dNx);
-               out.aNormal[(nTri + nV) * 3 + 1] = static_cast<float> (dNy);
-               out.aNormal[(nTri + nV) * 3 + 2] = static_cast<float> (dNz);
+               out.aNormal[(nTri + nV) * 3 + 0] = static_cast<float> (dv3Normal.dX);
+               out.aNormal[(nTri + nV) * 3 + 1] = static_cast<float> (dv3Normal.dY);
+               out.aNormal[(nTri + nV) * 3 + 2] = static_cast<float> (dv3Normal.dZ);
             }
          }
 
@@ -1165,47 +1150,25 @@ namespace
 
    void Node_Rest (const fastgltf::Node& node, GLTF_NODE& nodeOut)
    {
-      nodeOut.aTranslation[0] = 0.0;
-      nodeOut.aTranslation[1] = 0.0;
-      nodeOut.aTranslation[2] = 0.0;
-      nodeOut.aRotation[0]    = 0.0;
-      nodeOut.aRotation[1]    = 0.0;
-      nodeOut.aRotation[2]    = 0.0;
-      nodeOut.aRotation[3]    = 1.0;
-      nodeOut.aScale[0]       = 1.0;
-      nodeOut.aScale[1]       = 1.0;
-      nodeOut.aScale[2]       = 1.0;
+      nodeOut.dp3Translation = { 0.0, 0.0, 0.0 };
+      nodeOut.dq4Rotation    = ECLIPS3::DQUAT4::Identity ();
+      nodeOut.dd3Scale       = ECLIPS3::DDIAGONAL3::Identity ();
 
       std::visit (fastgltf::visitor
       {
          [&] (const fastgltf::TRS& trs)
          {
-            nodeOut.aTranslation[0] = trs.translation[0];
-            nodeOut.aTranslation[1] = trs.translation[1];
-            nodeOut.aTranslation[2] = trs.translation[2];
-            nodeOut.aRotation[0]    = trs.rotation[0];
-            nodeOut.aRotation[1]    = trs.rotation[1];
-            nodeOut.aRotation[2]    = trs.rotation[2];
-            nodeOut.aRotation[3]    = trs.rotation[3];
-            nodeOut.aScale[0]       = trs.scale[0];
-            nodeOut.aScale[1]       = trs.scale[1];
-            nodeOut.aScale[2]       = trs.scale[2];
+            nodeOut.dp3Translation = { trs.translation[0], trs.translation[1], trs.translation[2] };
+            nodeOut.dq4Rotation    = { trs.rotation[0], trs.rotation[1], trs.rotation[2], trs.rotation[3] };
+            nodeOut.dd3Scale       = { trs.scale[0], trs.scale[1], trs.scale[2] };
          },
          [&] (const fastgltf::math::fmat4x4& matrix)
          {
-            nodeOut.aTranslation[0] = matrix[3][0];
-            nodeOut.aTranslation[1] = matrix[3][1];
-            nodeOut.aTranslation[2] = matrix[3][2];
-            auto ColumnLen = [] (const fastgltf::math::fmat4x4& mat, int nCol) -> double
-            {
-               double dX = mat[nCol][0];
-               double dY = mat[nCol][1];
-               double dZ = mat[nCol][2];
-               return std::sqrt (dX * dX + dY * dY + dZ * dZ);
-            };
-            nodeOut.aScale[0] = ColumnLen (matrix, 0);
-            nodeOut.aScale[1] = ColumnLen (matrix, 1);
-            nodeOut.aScale[2] = ColumnLen (matrix, 2);
+            ECLIPS3::DMATRIX44 dm44Matrix;
+            for (int nColumn = 0; nColumn < 4; ++nColumn)
+               for (int nRow = 0; nRow < 4; ++nRow)
+                  dm44Matrix.adElement[nColumn * 4 + nRow] = matrix[nColumn][nRow];
+            dm44Matrix.Decompose (nodeOut.dp3Translation, nodeOut.dq4Rotation, nodeOut.dd3Scale);
          },
       }, node.transform);
    }
@@ -2513,38 +2476,6 @@ namespace
       return bOk;
    }
 
-   DMATRIX44 Volume_TRS (const double* aT, const double* aR, const double* aS)
-   {
-      const double x = aR[0];
-      const double y = aR[1];
-      const double z = aR[2];
-      const double w = aR[3];
-      DMATRIX44    m = {};
-
-      m.adElement[0]  = (1.0 - 2.0 * (y * y + z * z)) * aS[0];
-      m.adElement[1]  = (2.0 * (x * y + w * z)) * aS[0];
-      m.adElement[2]  = (2.0 * (x * z - w * y)) * aS[0];
-      m.adElement[4]  = (2.0 * (x * y - w * z)) * aS[1];
-      m.adElement[5]  = (1.0 - 2.0 * (x * x + z * z)) * aS[1];
-      m.adElement[6]  = (2.0 * (y * z + w * x)) * aS[1];
-      m.adElement[8]  = (2.0 * (x * z + w * y)) * aS[2];
-      m.adElement[9]  = (2.0 * (y * z - w * x)) * aS[2];
-      m.adElement[10] = (1.0 - 2.0 * (x * x + y * y)) * aS[2];
-      m.adElement[12] = aT[0];
-      m.adElement[13] = aT[1];
-      m.adElement[14] = aT[2];
-      m.adElement[15] = 1.0;
-
-      return m;
-   }
-
-   void Volume_Point (const DMATRIX44& m, double x, double y, double z, double& oX, double& oY, double& oZ)
-   {
-      oX = m.adElement[0] * x + m.adElement[4] * y + m.adElement[8]  * z + m.adElement[12];
-      oY = m.adElement[1] * x + m.adElement[5] * y + m.adElement[9]  * z + m.adElement[13];
-      oZ = m.adElement[2] * x + m.adElement[6] * y + m.adElement[10] * z + m.adElement[14];
-   }
-
    double Volume_MaxScale (const DMATRIX44& m)
    {
       const double d0 = std::sqrt (m.adElement[0] * m.adElement[0] + m.adElement[1] * m.adElement[1] + m.adElement[2] * m.adElement[2]);
@@ -2552,44 +2483,6 @@ namespace
       const double d2 = std::sqrt (m.adElement[8] * m.adElement[8] + m.adElement[9] * m.adElement[9] + m.adElement[10] * m.adElement[10]);
 
       return std::max (d0, std::max (d1, d2));
-   }
-
-   void Sphere_Pair (double c0x, double c0y, double c0z, double r0, double c1x, double c1y, double c1z, double r1, double& oX, double& oY, double& oZ, double& oR)
-   {
-      const double dX = c1x - c0x;
-      const double dY = c1y - c0y;
-      const double dZ = c1z - c0z;
-      const double d  = std::sqrt (dX * dX + dY * dY + dZ * dZ);
-
-      if (d + r1 <= r0)
-      {
-         oX = c0x;
-         oY = c0y;
-         oZ = c0z;
-         oR = r0;
-      }
-      else if (d + r0 <= r1)
-      {
-         oX = c1x;
-         oY = c1y;
-         oZ = c1z;
-         oR = r1;
-      }
-      else if (d < 1.0e-12)
-      {
-         oX = c0x;
-         oY = c0y;
-         oZ = c0z;
-         oR = std::max (r0, r1);
-      }
-      else
-      {
-         oR = 0.5 * (d + r0 + r1);
-         const double t = (oR - r0) / d;
-         oX = c0x + t * dX;
-         oY = c0y + t * dY;
-         oZ = c0z + t * dZ;
-      }
    }
 
    void Volume_Read_Array (const nlohmann::json& j, const char* szKey, double* a, int n, double dDefault)
@@ -2621,54 +2514,45 @@ namespace
          if (nShape >= 0  &&  nShape < static_cast<int> (jShapes.size ())  &&  jShapes[nShape].is_object ()
           &&  jShapes[nShape].contains ("type")  &&  jShapes[nShape]["type"].is_string ())
          {
-            const nlohmann::json& jShape = jShapes[nShape];
-            const std::string     sType  = jShape["type"].get<std::string> ();
-            double                aT[3]  = { 0.0, 0.0, 0.0 };
-            double                aR[4]  = { 0.0, 0.0, 0.0, 1.0 };
-            double                aS[3]  = { 1.0, 1.0, 1.0 };
-            bool                  bFit   = false;
-            double                c0x = 0, c0y = 0, c0z = 0, r0 = 0;
-            double                c1x = 0, c1y = 0, c1z = 0, r1 = 0;
-            bool                  bPair = false;
+            const nlohmann::json& jShape  = jShapes[nShape];
+            const std::string     sType   = jShape["type"].get<std::string> ();
+            double                aT[3]   = { 0.0, 0.0, 0.0 };
+            double                aR[4]   = { 0.0, 0.0, 0.0, 1.0 };
+            double                aS[3]   = { 1.0, 1.0, 1.0 };
+            bool                  bFit    = false;
+            DSPHERE4              ds4End0 = { { 0.0, 0.0, 0.0 }, 0.0 };
+            DSPHERE4              ds4End1 = { { 0.0, 0.0, 0.0 }, 0.0 };
+            bool                  bPair   = false;
 
             Volume_Read_Array (jVolume, "translation", aT, 3, 0.0);
             Volume_Read_Array (jVolume, "rotation", aR, 4, 0.0);
             aR[3] = jVolume.contains ("rotation") ? aR[3] : 1.0;
             Volume_Read_Array (jVolume, "scale", aS, 3, 1.0);
 
+            const DMATRIX44 m = DMATRIX44::Compose ({ aT[0], aT[1], aT[2] }, { aR[0], aR[1], aR[2], aR[3] }, { aS[0], aS[1], aS[2] });
+
             if (sType == "sphere")
             {
                const nlohmann::json& jBody = jShape.contains ("sphere")  &&  jShape["sphere"].is_object () ? jShape["sphere"] : jShape;
-               r0   = jBody.contains ("radius")  &&  jBody["radius"].is_number () ? jBody["radius"].get<double> () : 0.5;
+               ds4End0.dRadius = jBody.contains ("radius")  &&  jBody["radius"].is_number () ? jBody["radius"].get<double> () : 0.5;
                bFit = true;
             }
             else if (sType == "box")
             {
-               const nlohmann::json& jBody = jShape.contains ("box")  &&  jShape["box"].is_object () ? jShape["box"] : jShape;
+               const nlohmann::json& jBody    = jShape.contains ("box")  &&  jShape["box"].is_object () ? jShape["box"] : jShape;
                double                aSize[3] = { 1.0, 1.0, 1.0 };
-               DMATRIX44             m = Volume_TRS (aT, aR, aS);
-               double                dMin[3] = { 1.0e300, 1.0e300, 1.0e300 };
-               double                dMax[3] = { -1.0e300, -1.0e300, -1.0e300 };
+               DBOX6                 db6Bound = DBOX6::Empty ();
 
                Volume_Read_Array (jBody, "size", aSize, 3, 1.0);
 
                for (int nCorner = 0; nCorner < 8; nCorner++)
-               {
-                  double oX, oY, oZ;
-                  Volume_Point (m, ((nCorner & 1) ? 0.5 : -0.5) * aSize[0], ((nCorner & 2) ? 0.5 : -0.5) * aSize[1], ((nCorner & 4) ? 0.5 : -0.5) * aSize[2], oX, oY, oZ);
-                  if (oX < dMin[0]) dMin[0] = oX;
-                  if (oY < dMin[1]) dMin[1] = oY;
-                  if (oZ < dMin[2]) dMin[2] = oZ;
-                  if (oX > dMax[0]) dMax[0] = oX;
-                  if (oY > dMax[1]) dMax[1] = oY;
-                  if (oZ > dMax[2]) dMax[2] = oZ;
-               }
+                  db6Bound = db6Bound.Extend (m * DPOINT3 { ((nCorner & 1) ? 0.5 : -0.5) * aSize[0], ((nCorner & 2) ? 0.5 : -0.5) * aSize[1], ((nCorner & 4) ? 0.5 : -0.5) * aSize[2] });
 
-               node.bVolume          = true;
-               node.aVolumeCenter[0] = 0.5 * (dMin[0] + dMax[0]);
-               node.aVolumeCenter[1] = 0.5 * (dMin[1] + dMax[1]);
-               node.aVolumeCenter[2] = 0.5 * (dMin[2] + dMax[2]);
-               node.dVolumeRadius    = 0.5 * std::sqrt ((dMax[0] - dMin[0]) * (dMax[0] - dMin[0]) + (dMax[1] - dMin[1]) * (dMax[1] - dMin[1]) + (dMax[2] - dMin[2]) * (dMax[2] - dMin[2]));
+               DSPHERE4 ds4Bound = db6Bound.Sphere ();
+
+               node.bVolume         = true;
+               node.dp3VolumeCenter = ds4Bound.dp3Center;
+               node.dVolumeRadius   = ds4Bound.dRadius;
             }
             else if (sType == "capsule"  ||  sType == "cylinder")
             {
@@ -2678,38 +2562,23 @@ namespace
                const double          dTop    = jBody.contains ("radiusTop")  &&  jBody["radiusTop"].is_number () ? jBody["radiusTop"].get<double> () : 0.5;
                const double          dBottom = jBody.contains ("radiusBottom")  &&  jBody["radiusBottom"].is_number () ? jBody["radiusBottom"].get<double> () : 0.5;
 
-               c0y   = 0.5 * dHeight;
-               c1y   = -0.5 * dHeight;
-               r0    = dTop;
-               r1    = dBottom;
-               bPair = true;
-               bFit  = true;
+               ds4End0 = { { 0.0,  0.5 * dHeight, 0.0 }, dTop };
+               ds4End1 = { { 0.0, -0.5 * dHeight, 0.0 }, dBottom };
+               bPair   = true;
+               bFit    = true;
             }
 
             if (bFit  &&  sType != "box")
             {
-               const DMATRIX44 m     = Volume_TRS (aT, aR, aS);
-               const double    dScale = Volume_MaxScale (m);
-               double          oX, oY, oZ, oR;
+               const double dScale   = Volume_MaxScale (m);
+               DSPHERE4     ds4Bound = { m * ds4End0.dp3Center, ds4End0.dRadius * dScale };
 
                if (bPair)
-               {
-                  double x0, y0, z0, x1, y1, z1;
-                  Volume_Point (m, c0x, c0y, c0z, x0, y0, z0);
-                  Volume_Point (m, c1x, c1y, c1z, x1, y1, z1);
-                  Sphere_Pair (x0, y0, z0, r0 * dScale, x1, y1, z1, r1 * dScale, oX, oY, oZ, oR);
-               }
-               else
-               {
-                  Volume_Point (m, 0.0, 0.0, 0.0, oX, oY, oZ);
-                  oR = r0 * dScale;
-               }
+                  ds4Bound = ds4Bound.Extend (DSPHERE4 { m * ds4End1.dp3Center, ds4End1.dRadius * dScale });
 
-               node.bVolume          = true;
-               node.aVolumeCenter[0] = oX;
-               node.aVolumeCenter[1] = oY;
-               node.aVolumeCenter[2] = oZ;
-               node.dVolumeRadius    = oR;
+               node.bVolume         = true;
+               node.dp3VolumeCenter = ds4Bound.dp3Center;
+               node.dVolumeRadius   = ds4Bound.dRadius;
             }
          }
       }

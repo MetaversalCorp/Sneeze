@@ -110,18 +110,13 @@ namespace
 
       if (bOk  &&  bPosition)
       {
-         Frame.bPosition    = true;
-         Frame.aPosition[0] = aValue[0];
-         Frame.aPosition[1] = aValue[1];
-         Frame.aPosition[2] = aValue[2];
+         Frame.bPosition   = true;
+         Frame.dp3Position = { aValue[0], aValue[1], aValue[2] };
       }
       else if (bOk)
       {
-         Frame.bRotation    = true;
-         Frame.aRotation[0] = aValue[0];
-         Frame.aRotation[1] = aValue[1];
-         Frame.aRotation[2] = aValue[2];
-         Frame.aRotation[3] = aValue[3];
+         Frame.bRotation   = true;
+         Frame.dq4Rotation = { aValue[0], aValue[1], aValue[2], aValue[3] };
       }
    }
 
@@ -178,19 +173,10 @@ void SNEEZE::CameraFrame_Bind (const CAMERA_FRAME& Frame, VIEWPORT* pViewport)
       VIEWPORT::CAMERA Camera = pViewport->Camera ();
 
       if (Frame.bPosition)
-      {
-         Camera.aPosition[0] = Frame.aPosition[0];
-         Camera.aPosition[1] = Frame.aPosition[1];
-         Camera.aPosition[2] = Frame.aPosition[2];
-      }
+         Camera.dp3Position = Frame.dp3Position;
 
       if (Frame.bRotation)
-      {
-         Camera.aRotation[0] = Frame.aRotation[0];
-         Camera.aRotation[1] = Frame.aRotation[1];
-         Camera.aRotation[2] = Frame.aRotation[2];
-         Camera.aRotation[3] = Frame.aRotation[3];
-      }
+         Camera.dq4Rotation = Frame.dq4Rotation;
 
       pViewport->Camera (Camera);
    }

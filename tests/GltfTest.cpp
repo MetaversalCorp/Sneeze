@@ -539,15 +539,6 @@ static void TestMergeSkinnedMeshes ()
    }
 }
 
-static DMATRIX44 Mat4_Translate (double dX, double dY, double dZ)
-{
-   DMATRIX44 mat = DMATRIX44::Identity ();
-   mat.adElement[12] = dX;
-   mat.adElement[13] = dY;
-   mat.adElement[14] = dZ;
-   return mat;
-}
-
 static void TestSkinBindPose ()
 {
    std::printf ("\n[Test 7] GPU-skin a rigged triangle: rest verts + bind palette\n");
@@ -562,11 +553,11 @@ static void TestSkinBindPose ()
    model.aMaterial.push_back (SNEEZE::DEP::GLTF_MATERIAL ());
 
    SNEEZE::DEP::GLTF_NODE nodeMesh;
-   nodeMesh.transform = Mat4_Translate (100.0, 0.0, 0.0);
+   nodeMesh.transform = DMATRIX44::Translation ({ 100.0, 0.0, 0.0 });
    nodeMesh.nMesh     = 0;
    nodeMesh.nSkin     = 0;
    SNEEZE::DEP::GLTF_NODE nodeJoint;
-   nodeJoint.transform = Mat4_Translate (0.0, 2.0, 0.0);
+   nodeJoint.transform = DMATRIX44::Translation ({ 0.0, 2.0, 0.0 });
 
    model.aNode.push_back (nodeMesh);
    model.aNode.push_back (nodeJoint);
@@ -1576,9 +1567,9 @@ static void TestAnimationClip ()
    Check (!model.aNode.empty (), "Rest node was mapped");
    if (!model.aNode.empty ())
    {
-      Check (std::fabs (model.aNode[0].aTranslation[0]) < 1.0e-5
-          &&  std::fabs (model.aNode[0].aTranslation[1]) < 1.0e-5
-          &&  std::fabs (model.aNode[0].aTranslation[2]) < 1.0e-5, "Node rest translation is authored TRS");
+      Check (std::fabs (model.aNode[0].dp3Translation.dX) < 1.0e-5
+          &&  std::fabs (model.aNode[0].dp3Translation.dY) < 1.0e-5
+          &&  std::fabs (model.aNode[0].dp3Translation.dZ) < 1.0e-5, "Node rest translation is authored TRS");
    }
    if (model.aAnimation.size () == 1)
    {
@@ -1620,13 +1611,13 @@ static void TestAnimationPose ()
    model.aMaterial.push_back (SNEEZE::DEP::GLTF_MATERIAL ());
 
    SNEEZE::DEP::GLTF_NODE nodeMesh;
-   nodeMesh.aTranslation[0] = 100.0;
-   nodeMesh.transform       = Mat4_Translate (100.0, 0.0, 0.0);
+   nodeMesh.dp3Translation.dX = 100.0;
+   nodeMesh.transform       = DMATRIX44::Translation ({ 100.0, 0.0, 0.0 });
    nodeMesh.nMesh           = 0;
    nodeMesh.nSkin           = 0;
    SNEEZE::DEP::GLTF_NODE nodeJoint;
-   nodeJoint.aTranslation[1] = 2.0;
-   nodeJoint.transform       = Mat4_Translate (0.0, 2.0, 0.0);
+   nodeJoint.dp3Translation.dY = 2.0;
+   nodeJoint.transform       = DMATRIX44::Translation ({ 0.0, 2.0, 0.0 });
 
    model.aNode.push_back (nodeMesh);
    model.aNode.push_back (nodeJoint);
@@ -1741,7 +1732,7 @@ static void TestVrmaRetarget ()
 
    SNEEZE::DEP::GLTF_MODEL modelSrc;
    SNEEZE::DEP::GLTF_NODE nodeSrc;
-   nodeSrc.aTranslation[1] = 1.0;
+   nodeSrc.dp3Translation.dY = 1.0;
    modelSrc.aNode.push_back (nodeSrc);
    modelSrc.aRoot.push_back (0);
    SNEEZE::DEP::GLTF_HUMANOID hipsSrc;
@@ -1771,7 +1762,7 @@ static void TestVrmaRetarget ()
    SNEEZE::DEP::GLTF_MODEL modelDst;
    SNEEZE::DEP::GLTF_NODE nodeDummy;
    SNEEZE::DEP::GLTF_NODE nodeHips;
-   nodeHips.aTranslation[1] = 2.0;
+   nodeHips.dp3Translation.dY = 2.0;
    modelDst.aNode.push_back (nodeDummy);
    modelDst.aNode.push_back (nodeHips);
    SNEEZE::DEP::GLTF_HUMANOID hipsDst;
@@ -2792,7 +2783,7 @@ static void TestGltf21Volumes ()
    std::string             sError;
    bool                    bOk = LoadVolume ("\"shapes\":[{\"type\":\"sphere\",\"sphere\":{\"radius\":2}}]", "{\"shape\":0,\"translation\":[4,0,0]}", model, sError);
 
-   Check (bOk && model.aNode.size () == 1 && model.aNode[0].bVolume && std::fabs (model.aNode[0].aVolumeCenter[0] - 4.0) < 1.0e-6 && std::fabs (model.aNode[0].dVolumeRadius - 2.0) < 1.0e-6, "A translated sphere keeps its radius");
+   Check (bOk && model.aNode.size () == 1 && model.aNode[0].bVolume && std::fabs (model.aNode[0].dp3VolumeCenter.dX - 4.0) < 1.0e-6 && std::fabs (model.aNode[0].dVolumeRadius - 2.0) < 1.0e-6, "A translated sphere keeps its radius");
    if (!bOk)
       std::printf ("    error: %s\n", sError.c_str ());
 
@@ -2842,8 +2833,7 @@ static void TestGltf21Review ()
    std::string             sError;
    bool                    bOk = SNEEZE::DEP::GLTF::Load (aParent.data (), aParent.size (), model, sError);
 
-   DMATRIX44 matPlace = DMATRIX44::Identity ();
-   matPlace.adElement[12] = 10.0;
+   DMATRIX44 matPlace = DMATRIX44::Translation ({ 10.0, 0.0, 0.0 });
 
    SNEEZE::GLTF_RENDER_MODEL render;
    bool                      bBuilt = bOk  &&  SNEEZE::Gltf_Render_Model_Build (std::move (model), matPlace, render);

@@ -472,8 +472,7 @@ public:
       if (nDrawIx < m_aMeshWorld.size ())
       {
          const FMATRIX44& mSrc = m_aMeshWorld[nDrawIx];
-         for (int n = 0; n < 16; n++)
-            mWorld.adElement[n] = mSrc.afElement[n];
+         mWorld = mSrc.Double ();
          bOk = true;
       }
 
