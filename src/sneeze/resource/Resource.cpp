@@ -136,18 +136,11 @@ static RESOURCE* Build_Gltf (SNEEZE::ENGINE* pEngine, const uint8_t* pData, size
             if (bLit)
                Gltf_Tile_Normals (*pModel);
 
-            uint32_t nVertex = 0;
-
-            for (const MESH_DATA& mesh : pModel->aMesh)
-               nVertex += mesh.uCount_Vertex;
-
             pResource = new RESOURCE ();
 
             pResource->eKind  = kRESOURCE_KIND_MODEL;
             pResource->pModel = pModel;
             pResource->nBytes = Model_Bytes (pModel, nFile);
-
-            pEngine->Log (IENGINE::kLOGLEVEL_Info, "GLTF", "loaded " + std::to_string (pModel->aMesh.size ()) + " draws, " + std::to_string (nVertex) + " vertices (" + std::to_string (nFile) + " bytes) " + sUrl);
          }
          else
          {
@@ -910,7 +903,7 @@ public:
          pRetarget = new DEP::GLTF_ANIMATION ();
 
          if (Gltf_Vrma_Retarget (*pAnimation->pGltf, pModel->pModel->model, *pRetarget))
-            m_pEngine->Log (IENGINE::kLOGLEVEL_Info, "GLTF", "VRMA retargeted " + std::to_string (pRetarget->aChannel.size ()) + " channels");
+            m_pEngine->Log (IENGINE::kLOGLEVEL_Trace, "GLTF", "VRMA retargeted " + std::to_string (pRetarget->aChannel.size ()) + " channels");
          else
          {
             delete pRetarget;
@@ -1280,7 +1273,6 @@ private:
             pResource->nBytes   = nBytes;
             pTileset = nullptr;
 
-            m_pEngine->Log (IENGINE::kLOGLEVEL_Info, "TILESET", "loaded " + std::to_string (pResource->pTileset->aTile.size ()) + " tiles (" + std::to_string (aData.size ()) + " bytes) " + sUrl);
             if (pResource->pTileset->bImplicit)
                m_pEngine->Log (IENGINE::kLOGLEVEL_Warning, "TILESET", "implicit tiling is not walked; only explicit children are used " + sUrl);
          }
@@ -1306,7 +1298,6 @@ private:
             pResource->nBytes   = aData.size ();
             pTileset = nullptr;
 
-            m_pEngine->Log (IENGINE::kLOGLEVEL_Info, "TILESET", "loaded " + std::to_string (pResource->pTileset->aTile.size ()) + " tiles (" + std::to_string (aData.size ()) + " bytes) " + sUrl);
             if (pResource->pTileset->bImplicit)
                m_pEngine->Log (IENGINE::kLOGLEVEL_Warning, "TILESET", "implicit tiling is not walked; only explicit children are used " + sUrl);
          }

@@ -553,10 +553,11 @@ unscaled. Author a light once at unit scale and drop it in anywhere.
 An in-scene UI panel: an RmlUi RML+CSS document rasterized to a textured quad.
 It owns a `DEP::UI_PANEL` (see `Ui_Context.md`) and exposes
 `Source(const std::string&)` (sets the panel's RML+CSS document; if never set, a
-built-in default document is used), `Render(ENGINE*, w, h, dDensity)`, plus
-`Pixels()/Width()/Height()/Serial()`. The compositor calls `Render` during traversal (on
-the render thread; cheap when unchanged) and hands the pixels to the renderer as
-an unlit, alpha-blended quad. `Serial()` returns an engine-wide unique raster
+built-in default document is used; an identical source is ignored),
+`Panel_Want(ENGINE*, w, h, dDensity)` (posts a RESOURCE job that calls
+`Render`), plus `Pixels()/Width()/Height()/Serial()`. The compositor asks for a
+raster when the panel is stale and draws the pixels already published, then
+hands those pixels to the renderer as an unlit, alpha-blended quad. `Serial()` returns an engine-wide unique raster
 generation, taken afresh each time the pixel buffer is rewritten, so the renderer
 can re-upload a live canvas whose pointer stays put. It is unique across *all*
 panels, not just within one: tearing down and rebuilding a panel node builds a

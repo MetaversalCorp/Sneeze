@@ -137,6 +137,7 @@ UI_RENDER::UI_RENDER ()
    , m_nDrawCount (0)
    , m_nDrawTextured (0)
    , m_pCapture (nullptr)
+   , m_nLive (0)
 {
 }
 
@@ -247,6 +248,7 @@ Rml::TextureHandle UI_RENDER::LoadTexture (Rml::Vector2i& vDimensions, const Rml
       texture.aPixel[3] = 255;
       texture.bLive   = true;
       texture.nDevice = nDevice;
+      m_nLive.fetch_add (1);
       vDimensions = Rml::Vector2i (1, 1);
       hTexture = m_hTextureNext++;
       m_umpTexture.emplace (hTexture, std::move (texture));
@@ -301,8 +303,12 @@ void UI_RENDER::ReleaseTexture (Rml::TextureHandle hTexture)
    auto it = m_umpTexture.find (hTexture);
    if (it != m_umpTexture.end ())
    {
-      if (it->second.bLive  &&  m_pCapture)
-         m_pCapture->Device_Close (it->second.nDevice);
+      if (it->second.bLive)
+      {
+         if (m_pCapture)
+            m_pCapture->Device_Close (it->second.nDevice);
+         m_nLive.fetch_sub (1);
+      }
       m_umpTexture.erase (it);
    }
 }
@@ -365,6 +371,11 @@ bool UI_RENDER::LiveTexture_Update ()
    }
 
    return bDirty;
+}
+
+bool UI_RENDER::LiveTexture_Has () const
+{
+   return m_nLive.load () > 0;
 }
 
 bool UI_RENDER::LiveTexture_Waiting () const
