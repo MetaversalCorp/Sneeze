@@ -1764,25 +1764,29 @@ void XR_RUNTIME::EndFrame ()
    const XrCompositionLayerBaseHeader* aLayer[8] = {};
    uint32_t nLayer = 0;
    if (m_pImpl->bShouldRender)
-   {
       aLayer[nLayer++] = reinterpret_cast<const XrCompositionLayerBaseHeader*> (&Projection);
-      if (m_pImpl->hChromeSwapchain != XR_NULL_HANDLE  &&  m_pImpl->hViewSpace != XR_NULL_HANDLE)
-      {
-         uint32_t nIx = 0;
-         XrSwapchainImageAcquireInfo AcquireInfo = { XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO };
-         if (XR_SUCCEEDED (xrAcquireSwapchainImage (m_pImpl->hChromeSwapchain, &AcquireInfo, &nIx)))
-         {
-            XrSwapchainImageWaitInfo WaitInfo = { XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO };
-            WaitInfo.timeout = XR_INFINITE_DURATION;
-            xrWaitSwapchainImage (m_pImpl->hChromeSwapchain, &WaitInfo);
-            if (nIx < m_pImpl->aChromeImage.size ())
-               m_pImpl->UploadChrome (m_pImpl->aChromeImage[nIx].image);
-            XrSwapchainImageReleaseInfo ReleaseInfo = { XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO };
-            xrReleaseSwapchainImage (m_pImpl->hChromeSwapchain, &ReleaseInfo);
-            aLayer[nLayer++] = reinterpret_cast<const XrCompositionLayerBaseHeader*> (&Quad);
-         }
-      }
 
+   // The URL bar is the browser window on Quest. Submit it even when the
+   // runtime asks us to skip the world, otherwise the headset stays black.
+   if (m_pImpl->hChromeSwapchain != XR_NULL_HANDLE  &&  m_pImpl->hViewSpace != XR_NULL_HANDLE)
+   {
+      uint32_t nIx = 0;
+      XrSwapchainImageAcquireInfo AcquireInfo = { XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO };
+      if (XR_SUCCEEDED (xrAcquireSwapchainImage (m_pImpl->hChromeSwapchain, &AcquireInfo, &nIx)))
+      {
+         XrSwapchainImageWaitInfo WaitInfo = { XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO };
+         WaitInfo.timeout = XR_INFINITE_DURATION;
+         xrWaitSwapchainImage (m_pImpl->hChromeSwapchain, &WaitInfo);
+         if (nIx < m_pImpl->aChromeImage.size ())
+            m_pImpl->UploadChrome (m_pImpl->aChromeImage[nIx].image);
+         XrSwapchainImageReleaseInfo ReleaseInfo = { XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO };
+         xrReleaseSwapchainImage (m_pImpl->hChromeSwapchain, &ReleaseInfo);
+         aLayer[nLayer++] = reinterpret_cast<const XrCompositionLayerBaseHeader*> (&Quad);
+      }
+   }
+
+   if (m_pImpl->bShouldRender)
+   {
       bool bAnyHand = m_pImpl->bHandActive[0]  ||  m_pImpl->bHandActive[1];
       if (bAnyHand
        &&  m_pImpl->hPointerSwapchain != XR_NULL_HANDLE  &&  m_pImpl->hViewSpace != XR_NULL_HANDLE)
