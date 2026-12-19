@@ -1,9 +1,8 @@
 name: Build macOS
 
 on:
-  push:
-    branches: [openxr-main-merge]
-  pull_request:
+  # Push and pull request builds run from build-linux.yml, which calls this
+  # workflow. A manual run here is only for a one-off macOS rebuild.
   workflow_dispatch:
     inputs:
       runs-on:
