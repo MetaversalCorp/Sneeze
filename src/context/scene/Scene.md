@@ -418,10 +418,10 @@ As a local transform (world = parent * local):
 
 | Kind | Types | Position | Rotation |
 |---|---|---|---|
-| System | `PLANETSYSTEM`, `MOONSYSTEM`, `DEBRISSYSTEM`, `SATELLITESYSTEM` | its orbit at the tick, `O (t) * ellipse`; with a spin (`dtxPeriod` set, `dA` = `dB` = 0), `Transform.Position` turned by the spin; `Transform.Position` as a plain offset when `dtxPeriod` is 0 | identity: the orbit's turning is not passed to the children; with a spin, the spin, as a surface's, so the children turn with it |
+| System | `PLANETSYSTEM`, `MOONSYSTEM`, `DEBRISSYSTEM`, `SATELLITESYSTEM` | its orbit at the tick, `O (t) * ellipse`; with a spin (`dttxPeriod` set, `dA` = `dB` = 0), `Transform.Position` turned by the spin; `Transform.Position` as a plain offset when `dttxPeriod` is 0 | identity: the orbit's turning is not passed to the children; with a spin, the spin, as a surface's, so the children turn with it |
 | Body | `STAR`, `PLANET`, `MOON`, `DEBRIS` | none (the body sits at its system's origin) | `P (w, t) * Q0`: `Transform.Rotation` turned about the rate vector `w` in `Transform.Position` |
-| Surface | `SURFACE` | none | the spin, `2 pi frac ((dtxOrigin + t) / dtxPeriod)` about +Z (negative period = retrograde) |
-| Anything else | up to `STARSYSTEM`, `SATELLITE`, `TRANSPORT` | `Transform.Position`, or an orbit in the `Transform.Rotation` plane when `dA` and `dtxPeriod` are set | `Transform.Rotation` |
+| Surface | `SURFACE` | none | the spin, `2 pi frac ((dttxOrigin + t) / dttxPeriod)` about +Z (negative period = retrograde) |
+| Anything else | up to `STARSYSTEM`, `SATELLITE`, `TRANSPORT` | `Transform.Position`, or an orbit in the `Transform.Rotation` plane when `dA` and `dttxPeriod` are set | `Transform.Rotation` |
 
 `OrbitOrientation (t)` is the orbit plane `O (t) = F * Rz (node) * Rx (inc) *
 Rz (arg)`: F turns +Z onto the node axis (`fBrightness`, `fReflectivity`, or +Z
@@ -430,7 +430,7 @@ and advance by a system's element rates (`Transform.Position`, rad/tick).
 `PositionAtTick` solves Kepler's equation in whole ticks, so the phase stays
 exact at any date. `OrbitTrailPoint (E, dq4Orbit)` gives a trail point at
 eccentric anomaly E. `HasOrbit` is true for a non-body, non-surface with `dA`
-and `dtxPeriod` set; `HasSpin` for a system with `dtxPeriod` set and `dA` and
+and `dttxPeriod` set; `HasSpin` for a system with `dttxPeriod` set and `dA` and
 `dB` 0 (Elysium System spins with Earth Surface to stay above Los Angeles).
 
 `Counterweight (t, nChild, fnChild, dv3Shift)` puts a system's origin at its
@@ -455,11 +455,11 @@ shared Map fields above:
 |---|---|---|
 | `dp3Position` `[x, y, z]` | a real offset: a system without an orbit, a spin, a star system, anything not celestial | `Transform.Position` |
 | `dq4Rotation` `[x, y, z, w]` | the object's fixed rotation in its parent's axes: an orbit's orientation at J2000.0, a body's natural tilt | `Transform.Rotation` |
-| `Orbit` `{ dA, dB, dtxPeriod, dtxOrigin }` | a system's orbit | `Orbit` |
+| `Orbit` `{ dA, dB, dttxPeriod, dttxOrigin }` | a system's orbit | `Orbit` |
 | `Orbit.d3Precession` `[x, y, z]` | the orbit's node, inclination and argument-of-periapsis rates, rad/tick | `Transform.Position` |
 | `Orbit.dv3Axis` `[x, y, z]` | the pole the orbit precesses about; omitted for +Z | `fBrightness`, `fReflectivity` (x, y) |
 | `dv3Precession` `[x, y, z]` | a body's axial precession, an angular velocity in rad/tick | `Transform.Position` |
-| `Spin` `{ dtxPeriod, dtxOrigin }` | a spin (a surface, or anything else that turns in place) | `Orbit.dtxPeriod`, `Orbit.dtxOrigin` |
+| `Spin` `{ dttxPeriod, dttxOrigin }` | a spin (a surface, or anything else that turns in place) | `Orbit.dttxPeriod`, `Orbit.dttxOrigin` |
 | `Ring` `{ dInner, dOuter }` | a ring, metres | `Orbit.dB`, `Orbit.dA` |
 | `dd3Bound` `[x, y, z]` | any node | `Bound.d3Max` |
 | `Cut` `{ aRing, aRing_Inner, dMin, dMax }` | the node that carries the replacement mesh | stored on the NODE, not in the map object |

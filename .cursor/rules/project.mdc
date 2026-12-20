@@ -939,7 +939,7 @@ this file:
    owns - an HTML/CSS panel held in front of the camera whose button accepts the
    new up (`VIEWPORT::Reorient`), clicked through the same ray test fabric panels
    use.
-3. Guest SDK `tmPeriod`/`tmOrigin` -> `dtx`, all five SDKs (with Dave).
+3. Guest SDK `tmPeriod`/`tmOrigin` -> `dttx`, all five SDKs (with Dave).
 4. For Dave, later: a camera position relative to an arbitrary object, and the
    Inspector diagnostics page (anchor, position, lat/long/alt, frame rates,
    simulated time); then remove the MOVE / ANCHOR / CAMPOSE logs and the
