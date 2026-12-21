@@ -215,17 +215,20 @@ find_package (websocketpp CONFIG REQUIRED
    PATHS "${LIBS_DIR}/websocketpp/install"
    NO_DEFAULT_PATH)
 
+# Eclips3 (geometry and time) ships Eclips3Config.cmake and has no deps of its
+# own (Eclips3::Eclips3 target, see deps/eclips3.cmake). Map's config re-finds
+# it via find_dependency, so find it first and put its install tree on
+# CMAKE_PREFIX_PATH before Map.
+list (APPEND CMAKE_PREFIX_PATH "${LIBS_DIR}/Eclips3/install")
+find_package (Eclips3 CONFIG REQUIRED
+   PATHS "${LIBS_DIR}/Eclips3/install"
+   NO_DEFAULT_PATH)
+
 # Map mirrors RMAP's integration (Map::Map target, MapConfig.cmake,
-# full-sharing of nlohmann-json/asio/websocketpp/rmap/boringssl/curl/socketio
+# full-sharing of nlohmann-json/asio/websocketpp/rmap/eclips3/boringssl/curl/socketio
 # -- see deps/map.cmake). CMAKE_PREFIX_PATH was extended above.
 find_package (Map CONFIG REQUIRED
    PATHS "${LIBS_DIR}/Map/install"
-   NO_DEFAULT_PATH)
-
-# Eclips3 (geometry and time) ships Eclips3Config.cmake and has no deps of its
-# own (Eclips3::Eclips3 target, see deps/eclips3.cmake).
-find_package (Eclips3 CONFIG REQUIRED
-   PATHS "${LIBS_DIR}/Eclips3/install"
    NO_DEFAULT_PATH)
 
 # ---------------------------------------------------------------------------
