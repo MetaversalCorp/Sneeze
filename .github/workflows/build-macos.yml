@@ -1,9 +1,8 @@
 name: Build macOS
 
 on:
-  push:
-    branches: [main]
-  pull_request:
+  # Push and pull request builds run from build-linux.yml, which calls this
+  # workflow. A manual run here is only for a one-off macOS rebuild.
   workflow_dispatch:
     inputs:
       runs-on:
@@ -32,8 +31,11 @@ on:
       DEP_GIT_TOKEN:
         required: false
 
+# Called workflows inherit the caller's github.workflow name. Using that
+# name here would share Build Linux's concurrency group, and GitHub cancels
+# the macOS job as a deadlock. Keep this group distinct from the caller.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: Build macOS-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
