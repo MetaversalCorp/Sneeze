@@ -10,6 +10,8 @@
 # point every Map_USE_SYSTEM_* at the copies Sneeze already builds:
 #   - RMAP                        -> find_package(RMAP CONFIG) via CMAKE_PREFIX_PATH
 #                                    (Sneeze's rmap dep installs to LIBS_DIR/RMAP/install).
+#   - Eclips3                     -> find_package(Eclips3 CONFIG) via CMAKE_PREFIX_PATH
+#                                    (LIBS_DIR/Eclips3/install).
 #   - json / asio / websocketpp   -> find_package(... CONFIG) via CMAKE_PREFIX_PATH
 #        (asio + websocketpp ship no upstream config; deps/asio.cmake and
 #         deps/websocketpp.cmake synthesize minimal ones into their installs).
@@ -41,15 +43,16 @@ else ()
 endif ()
 
 # Install trees of Sneeze's copies of Map's dependencies.
-set (_rmap_root "${LIBS_DIR}/RMAP/install")
-set (_json_root "${LIBS_DIR}/nlohmann-json/install")
-set (_asio_root "${LIBS_DIR}/asio/install")
-set (_wspp_root "${LIBS_DIR}/websocketpp/install")
+set (_rmap_root    "${LIBS_DIR}/RMAP/install")
+set (_eclips3_root "${LIBS_DIR}/Eclips3/install")
+set (_json_root    "${LIBS_DIR}/nlohmann-json/install")
+set (_asio_root    "${LIBS_DIR}/asio/install")
+set (_wspp_root    "${LIBS_DIR}/websocketpp/install")
 
-# find_package(RMAP/json/asio/websocketpp CONFIG) search roots. Joined with '|'
-# so the multi-entry path survives ExternalProject arg splitting (LIST_SEPARATOR
-# below).
-set (_map_prefix_path "${_rmap_root}|${_json_root}|${_asio_root}|${_wspp_root}")
+# find_package(RMAP/Eclips3/json/asio/websocketpp CONFIG) search roots. Joined
+# with '|' so the multi-entry path survives ExternalProject arg splitting
+# (LIST_SEPARATOR below).
+set (_map_prefix_path "${_rmap_root}|${_eclips3_root}|${_json_root}|${_asio_root}|${_wspp_root}")
 
 # Cross toolchains (iOS/Android) restrict find_package to the sysroot.
 set (_map_find_args)
@@ -69,6 +72,7 @@ ExternalProject_Add (map
       -DBUILD_SHARED_LIBS=OFF
       -DCMAKE_PREFIX_PATH=${_map_prefix_path}
       -DMap_USE_SYSTEM_RMAP=ON
+      -DMap_USE_SYSTEM_ECLIPS3=ON
       -DMap_USE_SYSTEM_JSON=ON
       -DMap_USE_SYSTEM_ASIO=ON
       -DMap_USE_SYSTEM_WEBSOCKETPP=ON

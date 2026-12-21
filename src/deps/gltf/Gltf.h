@@ -193,20 +193,20 @@ namespace SNEEZE
       // (column-major, translation in adElement[12..14]); children compose under it.
       struct GLTF_NODE
       {
-         ECLIPS3::DMATRIX44 transform = {};
-         double             aTranslation[3] = { 0.0, 0.0, 0.0, };   // authored rest TRS
-         double             aRotation[4]    = { 0.0, 0.0, 0.0, 1.0, };   // xyzw
-         double             aScale[3]       = { 1.0, 1.0, 1.0, };
-         int                nMesh     = -1;         // index into GLTF_MODEL::aMesh, -1 = none
-         int                nSkin     = -1;         // index into GLTF_MODEL::aSkin, -1 = none
-         int                nCamera   = -1;         // index into GLTF_MODEL::aCamera, -1 = none
-         int                nExternalAsset = -1;    // index into GLTF_MODEL::aExternalAsset, -1 = none
-         bool               bVisible  = true;       // node.visible or KHR_node_visibility; false hides the node and its subtree
-         bool               bVolume   = false;      // an authored bounding volume reduced to one sphere
-         double             aVolumeCenter[3] = { 0.0, 0.0, 0.0, }; // node-local, the volume's TRS applied
-         double             dVolumeRadius = 0.0;
-         std::vector<int>   aChild;
-         std::vector<float> aWeight;              // overrides the mesh's morph weights when non-empty
+         ECLIPS3::DMATRIX44  transform = {};
+         ECLIPS3::DPOINT3    dp3Translation = { 0.0, 0.0, 0.0, };        // authored rest TRS
+         ECLIPS3::DQUAT4     dq4Rotation    = { 0.0, 0.0, 0.0, 1.0, };
+         ECLIPS3::DDIAGONAL3 dd3Scale       = { 1.0, 1.0, 1.0, };
+         int                 nMesh     = -1;         // index into GLTF_MODEL::aMesh, -1 = none
+         int                 nSkin     = -1;         // index into GLTF_MODEL::aSkin, -1 = none
+         int                 nCamera   = -1;         // index into GLTF_MODEL::aCamera, -1 = none
+         int                 nExternalAsset = -1;    // index into GLTF_MODEL::aExternalAsset, -1 = none
+         bool                bVisible  = true;       // node.visible or KHR_node_visibility; false hides the node and its subtree
+         bool                bVolume   = false;      // an authored bounding volume reduced to one sphere
+         ECLIPS3::DPOINT3    dp3VolumeCenter = { 0.0, 0.0, 0.0, };   // node-local, the volume's TRS applied
+         double              dVolumeRadius = 0.0;
+         std::vector<int>    aChild;
+         std::vector<float>  aWeight;              // overrides the mesh's morph weights when non-empty
       };
 
       // One glTF camera. A perspective camera with bZFar false has an infinite

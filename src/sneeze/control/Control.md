@@ -288,17 +288,28 @@ body the eye also turns with the root's spin (see "Which way is up"). The
 compositor then chooses the node the camera should ride with next. Inside a
 body's bound (see "Which way is up") that is the node that says which way is
 up there -- a terrestrial object, the body's surface, or the body -- taken at
-once. Otherwise `View_Root` chooses the star, planet or moon that looks
-largest from the eye (surface radius over centre distance). A challenger must
-look `ROOT_HANDOFF = 1.25` times larger than the current root to take over, so
-bodies of similar apparent size do not trade the eye back and forth. Inside a
-planet's system the planet keeps the eye until a moon outgrows it, so the
-camera is not handed from one orbiting moon to the next. The candidates are
-the frame's surface spheres (`SPHERE_BUILD::bRoot`, each naming its body in
-`pAnchor`), so only resident bodies can take the camera. A change of root
-re-expresses the offset against the new root, so the eye does not move. The
-compositor then feeds the view (`View_Root_Radii`) the centre of Root's body
-(the root itself when it is a body, else the nearest body above it) as an
+once. Otherwise `View_Anchor` chooses. The default is the eye's region from
+`View_Up` (the smallest star system holding the eye, star subsystems
+included, else galaxy, else universe), so the camera rides the region it is
+flying through even when nothing in it is drawn. Competing with it is what
+sits directly in that region, with no other region between
+(`Anchor_Region`): a drawn body (the frame's surface spheres,
+`SPHERE_BUILD::bRoot`, each naming its body in `pAnchor`, so only resident
+bodies compete), judged by surface radius over centre distance, and a nested
+region, judged by its largest bound semi-axis over centre distance once that
+exceeds `PROXIMITY_LOAD_ANGULAR_RATIO` (0.15). Type does not matter: the
+candidate that looks largest wins, so a planet directly in the universe
+competes with galaxies. Nothing inside a star system the eye is outside of
+can take the camera; the system competes on its behalf. A challenger must
+look `ROOT_HANDOFF = 1.25` times larger than the current anchor to take over,
+and a region holding the anchor keeps competing down to 0.15 / 1.25, so
+near-ties do not trade the eye back and forth. Inside a planet's system the
+planet keeps the eye until a moon outgrows it, so the camera is not handed
+from one orbiting moon to the next. A region the eye enters is the anchor
+until something in it takes over. A change of root re-expresses the offset
+against the new root, so the eye does not move. The compositor then feeds
+the view (`View_Root_Radii`) the centre of Root's body (the root itself when
+it is a body, else the nearest body above it; none for a region) as an
 offset from the root, the eye's distance from it, and that body's atmosphere
 (bounding-sphere) and surface radii, which govern the next frame's travel. The
 eye in world metres is the camera position every submitted position is made
@@ -319,7 +330,7 @@ moves nodes, not the space inside them).
   body itself. Subsurfaces are planes, so up is the object's plane normal; the
   engine never infers up from a radius. The root is the source, so the eye
   rides it: each frame the eye's offset is turned by how far the root has
-  turned since the last (`m_pRide_Node`, `m_adRide`), and so is the up when the
+  turned since the last (`m_pRide_Node`, `m_dm33Ride`), and so is the up when the
   root gives it. Trails and guides are hidden.
 - Outside every body, the region and the source are the smallest star system
   whose bound holds the eye, else the smallest such galaxy, else the universe,
@@ -368,15 +379,26 @@ if more than `TERRESTRIAL_NODE_MAX` (4096) terrestrial nodes are resident, the
 ratio rises by `TERRESTRIAL_CULL_RAISE` (1.08), up to `TERRESTRIAL_CULL_MAX`
 (2). When the count is under half that maximum, the ratio eases back by
 `TERRESTRIAL_CULL_EASE` (0.97) toward 0.05. A node the eye is inside of still
-passes. A body (star, planet, moon, debris) uses
-`BODY_LOAD_ANGULAR_RATIO = 0.0009` / `BODY_UNLOAD_ANGULAR_RATIO = 0.0008`, and a
-planet, moon or debris system uses `BODY_SYSTEM_LOAD_ANGULAR_RATIO = 0.011` /
-`BODY_SYSTEM_UNLOAD_ANGULAR_RATIO = 0.01`, so a body appears and disappears at
-nearly the same distance. A **star**, a **star system** and a star subsystem are
-always visible once resident and never unload themselves, so a system's stars
-stream in from any distance: a star is seen by its light long after a lit body
-its size would be too small to see, and its disk is its surface child. Flying
-away still unloads them, because their galaxy collapses. A visible map-managed node is recorded in `aExpand`; an
+passes. A celestial node is gated on its bounding sphere (the largest of its
+bound's semi-axes, never less than the body's own radius), with one ratio for
+loading and unloading alike. A **body** (`Celestial_GatedAsBody`: a star, planet,
+moon, debris, satellite or transport, or the planet, moon, debris or satellite
+system wrapped around one) uses `CELESTIAL_BODY_ANGULAR_RATIO = 0.001`: a pixel
+covers the same angle at any window size (the field of view grows with the
+window's height), so a body streams in once it would be about two pixels
+across. Its system uses the same ratio because the body exists only once the
+system is loaded, and a system's bound can be as small as its body. Every
+other celestial node is a **container** (universe, clusters, galaxies, sectors,
+nebulae, star systems, surfaces), whose sphere is mostly empty space; it uses
+`CELESTIAL_CONTAINER_ANGULAR_RATIO = 0.1`, loading as the eye approaches it. A
+**star** is always visible once resident and never unloads itself: its disk is
+its surface child, drawn no smaller than `STAR_MIN_PX`, because a star is seen
+by its light long after a ball its size is too small to see. A
+**sub-container** (`Node_IsSubContainer`: a container with a subtype other than
+0 or 255 whose parent is the same type with subtype 0, such as a star subsystem
+or a sub-sector) is forced the same way, since it divides its parent rather
+than holding space of its own. Collapsing a node closes its stars and
+sub-containers with it. A visible map-managed node is recorded in `aExpand`; an
 unloading one with children is recorded in `aCollapse` and its subtree is
 skipped. Nodes the map service did not open (WASM-injected or static MSF) never
 stream in or out.
@@ -409,10 +431,10 @@ or a 3D Tiles tileset draws in the surface's frame, like any other node's (see
 body contributes only its type (a star's surface is emissive; a planet's or
 moon's is terrestrial and may carry the camera). Only
 the surface of a body (star, planet, moon, debris) is a sphere; a satellite or
-transport is not spherical and draws through its 3D model. A planet's or
-moon's surface draws nothing until its resource has arrived, and nothing at all
-without one. A star's surface draws at once, in its star's colour until it has
-an image (see "Stars"). Its
+transport is not spherical and draws through its 3D model. A surface draws
+nothing until its resource has arrived, and nothing at all without one -- a
+star's no differently from a planet's, since only a node's assigned resource
+gives it an appearance. Its
 sphere is still gathered from the moment the surface is resident, whatever its
 resource, so the anchor, the altitude and the surface floor see the body before
 it is drawn.
@@ -462,20 +484,33 @@ with the parent's counterweight, the orbit plane at the frame's tick from
 its parent system's bound, and the parent's bound as drawn). `Trails_Build` at the flatten seam
 then decides, per trail:
 
-- **Strength** (`Trail_Fade`, 0 to 1). It depends only on the camera and on
-  the bounds of the system and its parent, never on what has streamed in, so a
-  trail fades in and out at the same place whichever way the camera moves.
-  With `M` the parent system's bound (spread factor applied; its measured
-  extent if it has no bound) and
-  `Q` the system's bound over the parent's (both as authored), a trail starts
-  to appear at `M * (1 + lead)` from the parent's centre and brightens linearly
-  to full strength at `M`. `lead` is `1 + log10 (Q / TRAIL_RATIO_REF) /
-  TRAIL_RATIO_DECADES` (`TRAIL_RATIO_REF = 0.004`, about the Moon's `Q`;
-  `TRAIL_RATIO_DECADES = 5`), clamped to [`TRAIL_LEAD_MIN = 0.1`, 1]: the Moon
-  starts at 2 M, Ganymede at about 1.65 M, a 5 km rock in Jupiter's system at
-  1.1 M. The strength is quantized to `TRAIL_FADE_STEPS = 32` levels, since
-  each level is a new colour (the trail colour times the strength). A trail at
-  0 is neither built nor drawn.
+- **Strength** (`Trail_Fade` through `Orbit_Fade`, 0 to 1). It depends only
+  on the camera, the bounds of the system and its parent, and the system's
+  position, never on what has streamed in. An orbit in a star system (a
+  planet's, a comet's) is seen across the whole system: with `M` the parent
+  system's bound (spread factor applied; its measured extent if it has no
+  bound) and `Q` the system's bound over the parent's (both as authored), a
+  trail starts to appear at `M * (1 + lead)` from the parent's centre and
+  brightens linearly to full strength at `M`. `lead` is `1 + log10 (Q /
+  TRAIL_RATIO_REF) / TRAIL_RATIO_DECADES` (`TRAIL_RATIO_REF = 0.004`;
+  `TRAIL_RATIO_DECADES = 5`), clamped to [`TRAIL_LEAD_MIN = 0.1`, 1]. Every
+  other orbit (a moon's, a satellite's; `TRAIL_BUILD::bApparent`) shows by the
+  system's apparent size, its bound over its distance from the camera
+  (`Apparent_Fade`). Outside its parent system it is full from
+  `ORBIT_APPARENT_FULL = 3e-3` up, falling linearly in the logarithm to 0 at
+  `ORBIT_APPARENT_DECADES = 2` decades below. So bigger moons appear first, and
+  of moons the same size the nearer first, from whichever side the camera
+  comes: Ganymede's trail appears about 88 million km from Ganymede, Himalia's
+  about 2.8 million km from Himalia, a 5 km rock's about 170,000 km from it.
+  Inside its parent system (within the parent's bound of its centre) it is
+  never hidden (`Inside_Fade`): `INSIDE_FADE_MIN = 0.375`, rising linearly in
+  the logarithm to full as the apparent size rises
+  `INSIDE_APPARENT_DECADES = 4` decades to `INSIDE_APPARENT_FULL = 1e-3`. In
+  Jupiter's system, a Galilean moon 1 million km away is full, Himalia
+  10 million km away about 0.68, and a 5 km rock 20 million km away about
+  0.44. The strength is quantized to
+  `TRAIL_FADE_STEPS = 32` levels, since each level is a new colour (the trail
+  colour times the strength). A trail at 0 is neither built nor drawn.
 - **Drift** (`Trail_Error`, pixels). The trail as last built (the trail cache
   holds its metre points and the state it was built against) is compared with
   the live state: the parent's motion, the body's phase along its orbit and the
@@ -493,20 +528,40 @@ then decides, per trail:
   other visible trail is re-emitted from its cache, placed relative to the
   camera. A still camera with time frozen rebuilds nothing.
 
-**Stars.** A star is drawn only once its surface has arrived; neither a star
-system nor a star body draws a placeholder. A star is never hidden: its sphere
-is drawn at least `STAR_MIN_PX = 2` pixels across, so it shrinks with distance
-down to a small dot and holds there, with no switch. Only the drawn size changes; the light's
+**Stars.** A star is drawn only once its surface's texture has arrived; neither
+a star system nor a star body draws a placeholder. Once drawn it is never
+hidden: its sphere is drawn at least `STAR_MIN_PX = 2` pixels across, so it
+shrinks with distance down to a small dot and holds there, with no switch. Only the drawn size changes; the light's
 reference distance and the camera anchor use the true radius. A star body
 carries its temperature, an integer in kelvin, in the bits of its `fColor`;
 `ColorFromKelvin` turns it into the star's colour: the blackbody spectrum seen
 through the CIE 1931 observer, relative to a star at `STAR_WHITE_K = 5900` (the
 Sun is white), brightest channel 1, encoded like an authored `0xRRGGBB` (3000 K
-reads `0xFFC376`, 10000 K `0xBFD5FF`). It colours the star's light and an
-untextured star surface; a star without a temperature is white. The compositor
+reads `0xFFC376`, 10000 K `0xBFD5FF`). A star's temperature decides one thing
+only, the colour of the light it casts; a star without a temperature casts
+white. The compositor
 submits no star field; the renderer's batched star field is compiled out
 (`#ifdef STARFIELD`) and kept for reference until stars in space return with
 the shader work.
+
+**Seeing a star is not being lit by one.** The two tests are unrelated. A star
+is a light source only while the eye is inside a star system that holds it: at
+interstellar range even the nearest star illuminates nothing, however plainly
+its disk shows -- we see a sky full of stars, and not one of them lights
+anything in this solar system. The walk gathers a light for every resident star
+(`LIGHT_BUILD::pNode_Star` names it); after the walk, `Lights_Star_Cull` keeps
+a star's light only when one of the star systems above it holds the eye, tested
+against the walk's frames with `Frame_Inside` -- the same ellipsoid test, eye
+and frames that decide which way is up. It is decided after the walk, never
+during it, because the walk's order says nothing about containment (in an
+inverted walk a star can be reached before its own system). Every star a star
+system holds lights it together, sub-star systems included; in Alpha Centauri
+that is three point lights, two of which do next to nothing, which is correct
+and costs one light each. A star outside the eye's star systems still draws
+its disk and its label, and gathers its sphere for the anchor and the altitude.
+The practical effect is that no view has more than a handful of star lights,
+where a galaxy of resident stars would otherwise submit one per star and
+overrun Filament's `CONFIG_MAX_LIGHT_COUNT` of 255.
 
 **Rings.** A debris body sitting directly on a planet or moon body is a ring
 (`MAP_OBJECT_CELESTIAL::Ring` gives its inner and outer radii). Traversal
@@ -591,13 +646,23 @@ for every region from a star system up to a supercluster (by its name; an
 attached fabric's root is labelled by its attachment point). A region is
 subtype 0 (or 255, an attachment point); any other subtype is a sub-object,
 such as a star subsystem, and is neither labelled nor a region that holds
-anything for labels (it still says which way is up). A system's label shows
-exactly when its trail's fade (`Orbit_Fade`) is above 0, at that strength in
-`LABEL_FADE_STEPS = 8` steps, rounded up so a faint trail still shows its
-label. The fade is a colour, not a transparency: text and tick are grey, from
-`LABEL_GREY_DIM` (`#111111`, the first step) to `LABEL_GREY_FULL` (`#AAAAAA`,
-full strength), and the text's alpha is only the glyphs' coverage. Stars and
-regions are not faded. From star systems up, only what the camera's own
+anything for labels (it still says which way is up). A label shows in
+`LABEL_FADE_STEPS = 8` steps. The fade is a colour, not a transparency: text
+and tick are grey, from `LABEL_GREY_DIM` (`#111111`, the first step) to
+`LABEL_GREY_FULL` (`#AAAAAA`, full strength), and the text's alpha is only the
+glyphs' coverage. A label's step is its strength times `LABEL_FADE_STEPS`,
+rounded up. A label is as bright as its object looks large, its bound over
+its distance from the camera, and inside the container that holds its object
+it is never hidden: `Inside_Fade` (see the trail strength above) keeps it at
+step 3 (grey about `#3C3C3C`) or above. Outside that container a small
+object's label can be hidden. A star's label is always full. A moon's or a
+satellite's label shows as strongly as its trail (`Orbit_Fade`), so exactly
+when the trail does. Every other label, a region's and a planet's or a
+comet's in a star system, is shown only inside its region (below), at
+`Inside_Fade`. A star system's bound of 1.8e13 m reads about 0.88 at 10
+light-years, 0.75 at 100 and 0.56 at 1,000; from Earth, Jupiter's system is
+full, Mercury's about 0.75 and the comets' at the floor. From star systems
+up, only what the camera's own
 regions hold is labelled: a label shows only when the nearest region holding
 its node (`Label_Region`, by `Region_Key`) also holds the camera, and a region
 that holds the camera is not labelled. A region holds the camera when its
@@ -787,10 +852,14 @@ with its own Y-up conversion still inside the model. `asset.gltfUpAxis` `"Z"`
 cancels that conversion. The tileset's root volume extends `dMaxReach` before
 any GLB has arrived. i3dm, pnts, cmpt, and implicit tiling are not drawn.
 
-**Panels.** Each `MAP_OBJECT_PANEL` node rasterizes its RmlUi document to CPU
-pixels during traversal (`UI_PANEL::Render` on this thread; cheap when unchanged,
-except a live `camera://` texture dirties the panel every new frame)
-and emits a `PANEL_DATA` (transform + pixel buffer + `nSerial` + `qwObjectIx`, the
+**Panels.** Each `MAP_OBJECT_PANEL` node draws from the CPU pixels it already
+holds. When the document is dirty, the raster size changed, or a live
+`camera://` texture is open, the walk posts `NODE::Panel_Want` and a RESOURCE
+agent runs `UI_PANEL::Render`. One raster runs at a time, so the fabric can
+still set panel sources while the rest wait. A panel still waiting for its first draw is
+left undrawn until a later frame; a panel that already has pixels keeps
+showing them until the new raster publishes. After `EndFrame` the previous
+pixel buffers are retired. The walk then emits a `PANEL_DATA` (transform + pixel buffer + `nSerial` + `qwObjectIx`, the
 node's composed OBJECTIX that gives the renderer a stable identity for the panel)
 the renderer draws as an
 unlit textured quad (see `Ui_Context.md`, `Scene.md`, `Viewport.md`). Panels are
@@ -806,8 +875,9 @@ the rest of the scene.
 
 **Lighting.** The compositor produces two kinds of light. **Placed lights**
 (point/spot): `TraverseNode` gathers a `LIGHT_BUILD` from every `STAR` celestial
-node (a point light at the star's world position, in its temperature's colour;
-see "Stars") and every explicit `MAP_OBJECT_LIGHT` node (see `Scene.md`). A
+node (a point light at the star's world position, in its temperature's colour,
+kept only when a star system holding it holds the eye; see "Stars" and "Seeing
+a star is not being lit by one") and every explicit `MAP_OBJECT_LIGHT` node (see `Scene.md`). A
 light node's colour comes from `Properties.Light.fColor`, its intensity from
 `Properties.Light.fBrightness`, and its subtype selects point or spot. A placed
 light's position is a real metre world position (1:1, no render scale). A spot

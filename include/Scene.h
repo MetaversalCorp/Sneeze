@@ -151,12 +151,15 @@ namespace SNEEZE
       void           Source (const std::string& sSource);
       std::string    Source () const;
       bool           Render (ENGINE* pEngine, int nWidth, int nHeight, float dDensity);
+      void           Panel_Want (ENGINE* pEngine, int nWidth, int nHeight, float dDensity);
 
       // Feed a pointer sample to this panel's document, in raster pixels with
       // the origin at the top left. A negative coordinate is "the pointer
       // left". Returns the id of an element that was clicked, or empty.
       std::string    Pointer (int nX, int nY, bool bDown, bool bUp);
       const uint8_t* Pixels ()                                             const;
+      bool           Panel_Stale (int nWidth, int nHeight)                 const;
+      void           Panel_Snapshot (const uint8_t*& pbPixels, int& nWidth, int& nHeight, uint32_t& nSerial) const;
       int            Width ()                                              const;
       int            Height ()                                             const;
       uint32_t       Serial ()                                             const;

@@ -483,8 +483,9 @@ Sneeze/
 ├── .github/
 │   ├── CI.md                  CI/CD design doc
 │   └── workflows/
-│       ├── build-linux.yml    Build Linux (push, pull request, manual)
-│       ├── build-macos.yml    Build macOS (push, pull request, manual)
+│       ├── build-linux.yml    Build Linux and Android (push, pull request, manual)
+│       ├── build-all.yml      Build Linux, Android, and macOS (push, pull request, manual)
+│       ├── build-macos.yml    macOS build called by build-all.yml; manual one-off rebuild
 │       └── build-platform.yml Reusable Linux tier build
 ├── deps/                      Deps CMake project (standalone, never references src/)
 │   ├── dependencies.json      SINGLE SOURCE OF TRUTH: every dep's url/folder/ref + edges

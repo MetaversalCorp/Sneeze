@@ -17,6 +17,8 @@
 
 #include <RmlUi/Core/RenderInterface.h>
 
+#include <atomic>
+
 namespace SNEEZE
 {
    namespace DEP
@@ -55,6 +57,7 @@ namespace SNEEZE
          bool UpdateTexture (Rml::TextureHandle hTexture, Rml::Span<const Rml::byte> aSource, Rml::Vector2i vDimensions);
          bool LiveTexture_Update ();
          bool LiveTexture_Waiting () const;
+         bool LiveTexture_Has () const;
          bool LiveTexture_Stamp (uint8_t* pDst, int nDstW, int nDstH) const;
 
          Rml::CompiledGeometryHandle CompileGeometry (Rml::Span<const Rml::Vertex> aVertex, Rml::Span<const int> aIndex) override;
@@ -126,7 +129,8 @@ namespace SNEEZE
          int  m_nDrawCount;
          int  m_nDrawTextured;
 
-         CAPTURE* m_pCapture;
+         CAPTURE*         m_pCapture;
+         std::atomic<int> m_nLive;
       };
    } // namespace DEP
 }

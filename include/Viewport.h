@@ -48,18 +48,18 @@ namespace SNEEZE
          //   m_dv3Position  the eye offset from Root's origin, in WORLD axes
          //                (metres). The compositor re-roots as the eye moves,
          //                so the eye travels with its body while it orbits.
-         //   m_adFrame    the up frame, in WORLD axes: unit columns X, Y and Z
-         //                (Z is up), three doubles each. The compositor sets it
-         //                from the node that says which way is up (see "Which
-         //                way is up" in Viewport.md). Identity until then.
+         //   m_dm33Frame  the up frame, in WORLD axes: unit columns X, Y and Z
+         //                (Z is up). The compositor sets it from the node that
+         //                says which way is up (see "Which way is up" in
+         //                Viewport.md). Identity until then.
          //   m_dTheta     yaw (azimuth about the frame's +Z); m_dPhi pitch from
          //                its XY plane. The view has no roll, so the horizon
          //                never tips. The look direction derives from these; the
          //                eye never derives from a pivot + distance.
-         float  m_dTheta     = 0.3f;
-         float  m_dPhi       = 0.4f;
-         ECLIPS3::DVECTOR3            m_dv3Position = { 0.0, 0.0, 0.0 };
-         double m_adFrame[9] = { 1.0, 0.0, 0.0,  0.0, 1.0, 0.0,  0.0, 0.0, 1.0, };
+         float              m_dTheta      = 0.3f;
+         float              m_dPhi        = 0.4f;
+         ECLIPS3::DVECTOR3  m_dv3Position = { 0.0, 0.0, 0.0 };
+         ECLIPS3::DMATRIX33 m_dm33Frame   = { { 1.0, 0.0, 0.0,  0.0, 1.0, 0.0,  0.0, 0.0, 1.0, } };
 
          // Set when the eye has crossed into a region whose up differs: the
          // wheel and keys do nothing until the user accepts the new up
@@ -110,13 +110,13 @@ namespace SNEEZE
          // the hard floor and the travel speed measure from the ellipsoid.
          double m_dRootSurfaceRadius = 0.0;
 
-         // Surface ellipsoid semi-axes in the surface node's local frame
-         // (metres), and that frame's axes in world (column-major 3x3, each
-         // column a unit local axis). The hard floor stops on this ellipsoid,
-         // along the ray from the body centre through the eye. Zero semi-axes
-         // leave the floor off.
-         double m_adRootSurfaceSemi[3]   = { 0.0, 0.0, 0.0 };
-         double m_adRootSurfaceOrient[9] = { 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0 };
+         // The surface ellipsoid in the surface node's local frame (metres,
+         // centred on the body), and that frame's axes in world (each column a
+         // unit local axis). The hard floor stops on this ellipsoid, along the
+         // ray from the body centre through the eye. Zero radii leave the floor
+         // off.
+         ECLIPS3::DELLIPSOID6 m_de6RootSurface  = { { 0.0, 0.0, 0.0, }, { 0.0, 0.0, 0.0, } };
+         ECLIPS3::DMATRIX33   m_dm33RootSurface = { { 1.0, 0.0, 0.0,  0.0, 1.0, 0.0,  0.0, 0.0, 1.0, } };
 
          // Final look basis in WORLD axes, recomputed every Update from yaw,
          // pitch and the up frame. The compositor builds the camera from THESE
@@ -143,12 +143,12 @@ namespace SNEEZE
                       bool bKeyA, bool bKeyS, bool bKeyD, bool bKeyW,
                       bool bKeySpace, bool bKeyCtrl, bool bKeyShift, float dMoveScale, float dDeltaSeconds);
 
-         // Sets the up frame (see m_adFrame). bKeepLook keeps the look pointing
-         // where it was in the world; otherwise the look turns by the shortest
-         // arc that carries the old up onto the new, as a body standing on the
-         // ground tilts with it. Either way yaw and pitch are re-derived in the
-         // new frame, pitch held short of the poles.
-         void Frame (const double adFrame[9], bool bKeepLook);
+         // Sets the up frame (see m_dm33Frame). bKeepLook keeps the look
+         // pointing where it was in the world; otherwise the look turns by the
+         // shortest arc that carries the old up onto the new, as a body
+         // standing on the ground tilts with it. Either way yaw and pitch are
+         // re-derived in the new frame, pitch held short of the poles.
+         void Frame (const ECLIPS3::DMATRIX33& dm33Frame, bool bKeepLook);
 
          // The look direction in WORLD axes, from yaw, pitch and the up frame.
          ECLIPS3::DVECTOR3 Forward () const;
@@ -162,8 +162,8 @@ namespace SNEEZE
 
       struct CAMERA
       {
-         double aPosition[3] = { 0.0, 0.0, 0.0 };
-         double aRotation[4] = { 0.0, 0.0, 0.0, 1.0 };
+         ECLIPS3::DPOINT3 dp3Position = { 0.0, 0.0, 0.0, };
+         ECLIPS3::DQUAT4  dq4Rotation = { 0.0, 0.0, 0.0, 1.0, };
       };
 
       // --- TEMPORARY movement diagnostic snapshot ---
@@ -248,11 +248,11 @@ namespace SNEEZE
 
          // One pointer ray in world metres, plus button edges since the last
          // consume. Origin and direction stay until the next Input_Ray.
-         double aRayOrigin[3]    = {};
-         double aRayDirection[3] = {};
-         bool   bRay              = false;
-         bool   bRayDown          = false;
-         bool   bRayUp            = false;
+         ECLIPS3::DPOINT3  dp3RayOrigin    = { 0.0, 0.0, 0.0, };
+         ECLIPS3::DVECTOR3 dv3RayDirection = { 0.0, 0.0, 0.0, };
+         bool              bRay            = false;
+         bool              bRayDown        = false;
+         bool              bRayUp          = false;
       };
 
       // Phase for Input_Ray. Down and up are edges; move is a position sample.
@@ -296,20 +296,16 @@ namespace SNEEZE
       // Queue a pointer ray in world metres, the frame the scene tree is
       // walked in. The compositor moves that ray onto the camera-relative
       // panel quads and, on a click, notifies that panel's fabric.
-      void  Input_Ray (double dOx, double dOy, double dOz, double dDx, double dDy, double dDz, int ePhase);
+      void  Input_Ray (const ECLIPS3::DPOINT3& dp3Origin, const ECLIPS3::DVECTOR3& dv3Direction, int ePhase);
 
       // World-metre ray through a viewport pixel, from the camera basis the
       // compositor published last frame. False until that basis exists.
-      bool  Ray_From_Pointer (int nX, int nY, double& dOx, double& dOy, double& dOz, double& dDx, double& dDy, double& dDz);
+      bool  Ray_From_Pointer (int nX, int nY, ECLIPS3::DPOINT3& dp3Origin, ECLIPS3::DVECTOR3& dv3Direction);
 
       // Compositor publishes the camera so Ray_From_Pointer can build a ray
       // that matches the picture on screen. Eye is metres; the three axes are
       // unit vectors in that same space.
-      void  Pointer_Basis (double dEyeX, double dEyeY, double dEyeZ,
-                           double dFwdX, double dFwdY, double dFwdZ,
-                           double dRightX, double dRightY, double dRightZ,
-                           double dUpX, double dUpY, double dUpZ,
-                           double dTanHalf, double dAspect, int nWidth, int nHeight);
+      void  Pointer_Basis (const ECLIPS3::DPOINT3& dp3Eye, const ECLIPS3::DVECTOR3& dv3Forward, const ECLIPS3::DVECTOR3& dv3Right, const ECLIPS3::DVECTOR3& dv3Up, double dTanHalf, double dAspect, int nWidth, int nHeight);
 
       // A press that landed on a panel holds the pointer until release, so
       // the free-fly camera does not also turn. Compositor thread only.
@@ -356,7 +352,7 @@ namespace SNEEZE
       // look direction. Uses the basis the compositor published last frame, so
       // this is where the picture is, including after the user orbits. Falls
       // back to the stored pose before that basis exists.
-      void   Camera_Live       (double aPosition[3], double aRotation[4]) const;
+      void   Camera_Live       (ECLIPS3::DPOINT3& dp3Position, ECLIPS3::DQUAT4& dq4Rotation) const;
 
       // TEMPORARY movement and position diagnostics (see MOVEMENT, POSITION).
       // The compositor sets them every frame; any thread reads them.

@@ -346,367 +346,44 @@ namespace
       }
    }
 
-   struct VEC3D
+   // The rotation of a transform, its scale divided out.
+   DQUAT4 Mat4_Rotation (const DMATRIX44& mat)
    {
-      double dX;
-      double dY;
-      double dZ;
-   };
+      DPOINT3    dp3Position;
+      DQUAT4     dq4Rotation;
+      DDIAGONAL3 dd3Scale;
 
-   struct QUATD
-   {
-      double dX;
-      double dY;
-      double dZ;
-      double dW;
-   };
+      mat.Decompose (dp3Position, dq4Rotation, dd3Scale);
 
-   double Vec_Dot (VEC3D vA, VEC3D vB)
-   {
-      return vA.dX * vB.dX + vA.dY * vB.dY + vA.dZ * vB.dZ;
+      return dq4Rotation;
    }
 
-   double Vec_Length (VEC3D v)
+   DVECTOR3 Aim_Vector (int nAxis)
    {
-      return std::sqrt (Vec_Dot (v, v));
-   }
-
-   VEC3D Vec_Cross (VEC3D vA, VEC3D vB)
-   {
-      VEC3D vR;
-      vR.dX = vA.dY * vB.dZ - vA.dZ * vB.dY;
-      vR.dY = vA.dZ * vB.dX - vA.dX * vB.dZ;
-      vR.dZ = vA.dX * vB.dY - vA.dY * vB.dX;
-      return vR;
-   }
-
-   VEC3D Vec_Normalize (VEC3D v)
-   {
-      VEC3D vR = v;
-      double dLen = Vec_Length (v);
-      if (dLen > 1.0e-12)
-      {
-         vR.dX /= dLen;
-         vR.dY /= dLen;
-         vR.dZ /= dLen;
-      }
-      return vR;
-   }
-
-   VEC3D Vec_Sub (VEC3D vA, VEC3D vB)
-   {
-      VEC3D vR = { vA.dX - vB.dX, vA.dY - vB.dY, vA.dZ - vB.dZ };
-      return vR;
-   }
-
-   QUATD Quat_Identity ()
-   {
-      QUATD q = { 0.0, 0.0, 0.0, 1.0 };
-      return q;
-   }
-
-   QUATD Quat_Normalize (QUATD q)
-   {
-      QUATD qR = q;
-      double dLen = std::sqrt (q.dX * q.dX + q.dY * q.dY + q.dZ * q.dZ + q.dW * q.dW);
-      if (dLen > 1.0e-12)
-      {
-         qR.dX /= dLen;
-         qR.dY /= dLen;
-         qR.dZ /= dLen;
-         qR.dW /= dLen;
-      }
-      return qR;
-   }
-
-   QUATD Quat_Mul (QUATD qA, QUATD qB)
-   {
-      QUATD qR;
-      qR.dX = qA.dW * qB.dX + qA.dX * qB.dW + qA.dY * qB.dZ - qA.dZ * qB.dY;
-      qR.dY = qA.dW * qB.dY - qA.dX * qB.dZ + qA.dY * qB.dW + qA.dZ * qB.dX;
-      qR.dZ = qA.dW * qB.dZ + qA.dX * qB.dY - qA.dY * qB.dX + qA.dZ * qB.dW;
-      qR.dW = qA.dW * qB.dW - qA.dX * qB.dX - qA.dY * qB.dY - qA.dZ * qB.dZ;
-      return qR;
-   }
-
-   QUATD Quat_Conjugate (QUATD q)
-   {
-      QUATD qR = { -q.dX, -q.dY, -q.dZ, q.dW };
-      return qR;
-   }
-
-   VEC3D Quat_Rotate (QUATD q, VEC3D v)
-   {
-      QUATD qV   = { v.dX, v.dY, v.dZ, 0.0 };
-      QUATD qOut = Quat_Mul (Quat_Mul (q, qV), Quat_Conjugate (q));
-      VEC3D vR   = { qOut.dX, qOut.dY, qOut.dZ };
-      return vR;
-   }
-
-   QUATD Quat_Slerp (QUATD qA, QUATD qB, double dT)
-   {
-      QUATD qR = qA;
-      double dDot = qA.dX * qB.dX + qA.dY * qB.dY + qA.dZ * qB.dZ + qA.dW * qB.dW;
-      QUATD qB2 = qB;
-      if (dDot < 0.0)
-      {
-         dDot   = -dDot;
-         qB2.dX = -qB.dX;
-         qB2.dY = -qB.dY;
-         qB2.dZ = -qB.dZ;
-         qB2.dW = -qB.dW;
-      }
-
-      if (dDot > 0.9995)
-      {
-         qR.dX = qA.dX + dT * (qB2.dX - qA.dX);
-         qR.dY = qA.dY + dT * (qB2.dY - qA.dY);
-         qR.dZ = qA.dZ + dT * (qB2.dZ - qA.dZ);
-         qR.dW = qA.dW + dT * (qB2.dW - qA.dW);
-         qR = Quat_Normalize (qR);
-      }
-      else
-      {
-         double dTheta = std::acos (dDot);
-         double dSin   = std::sin (dTheta);
-         double dW0    = std::sin ((1.0 - dT) * dTheta) / dSin;
-         double dW1    = std::sin (dT * dTheta) / dSin;
-         qR.dX = dW0 * qA.dX + dW1 * qB2.dX;
-         qR.dY = dW0 * qA.dY + dW1 * qB2.dY;
-         qR.dZ = dW0 * qA.dZ + dW1 * qB2.dZ;
-         qR.dW = dW0 * qA.dW + dW1 * qB2.dW;
-      }
-
-      return qR;
-   }
-
-   QUATD Quat_FromTo (VEC3D vFrom, VEC3D vTo)
-   {
-      QUATD q = Quat_Identity ();
-      VEC3D vA = Vec_Normalize (vFrom);
-      VEC3D vB = Vec_Normalize (vTo);
-      double dDot = Vec_Dot (vA, vB);
-      if (dDot < -0.999999)
-      {
-         VEC3D vOrtho = { 1.0, 0.0, 0.0 };
-         if (std::fabs (vA.dX) > 0.9)
-            vOrtho = { 0.0, 1.0, 0.0 };
-         VEC3D vAxis = Vec_Normalize (Vec_Cross (vA, vOrtho));
-         q.dX = vAxis.dX;
-         q.dY = vAxis.dY;
-         q.dZ = vAxis.dZ;
-         q.dW = 0.0;
-      }
-      else if (dDot < 0.999999)
-      {
-         VEC3D v = Vec_Cross (vA, vB);
-         q.dX = v.dX;
-         q.dY = v.dY;
-         q.dZ = v.dZ;
-         q.dW = 1.0 + dDot;
-         q = Quat_Normalize (q);
-      }
-      return q;
-   }
-
-   QUATD Quat_FromMatrix (const DMATRIX44& mat)
-   {
-      QUATD q = Quat_Identity ();
-      double dM00 = mat.adElement[0];
-      double dM10 = mat.adElement[1];
-      double dM20 = mat.adElement[2];
-      double dM01 = mat.adElement[4];
-      double dM11 = mat.adElement[5];
-      double dM21 = mat.adElement[6];
-      double dM02 = mat.adElement[8];
-      double dM12 = mat.adElement[9];
-      double dM22 = mat.adElement[10];
-      double dTrace = dM00 + dM11 + dM22;
-
-      if (dTrace > 0.0)
-      {
-         double dS = std::sqrt (dTrace + 1.0) * 2.0;
-         q.dW = 0.25 * dS;
-         q.dX = (dM21 - dM12) / dS;
-         q.dY = (dM02 - dM20) / dS;
-         q.dZ = (dM10 - dM01) / dS;
-      }
-      else if (dM00 > dM11  &&  dM00 > dM22)
-      {
-         double dS = std::sqrt (1.0 + dM00 - dM11 - dM22) * 2.0;
-         q.dW = (dM21 - dM12) / dS;
-         q.dX = 0.25 * dS;
-         q.dY = (dM01 + dM10) / dS;
-         q.dZ = (dM02 + dM20) / dS;
-      }
-      else if (dM11 > dM22)
-      {
-         double dS = std::sqrt (1.0 + dM11 - dM00 - dM22) * 2.0;
-         q.dW = (dM02 - dM20) / dS;
-         q.dX = (dM01 + dM10) / dS;
-         q.dY = 0.25 * dS;
-         q.dZ = (dM12 + dM21) / dS;
-      }
-      else
-      {
-         double dS = std::sqrt (1.0 + dM22 - dM00 - dM11) * 2.0;
-         q.dW = (dM10 - dM01) / dS;
-         q.dX = (dM02 + dM20) / dS;
-         q.dY = (dM12 + dM21) / dS;
-         q.dZ = 0.25 * dS;
-      }
-
-      return Quat_Normalize (q);
-   }
-
-   VEC3D Mat4_MulPoint (const DMATRIX44& mat, VEC3D v)
-   {
-      VEC3D vR;
-      vR.dX = mat.adElement[0] * v.dX + mat.adElement[4] * v.dY + mat.adElement[8]  * v.dZ + mat.adElement[12];
-      vR.dY = mat.adElement[1] * v.dX + mat.adElement[5] * v.dY + mat.adElement[9]  * v.dZ + mat.adElement[13];
-      vR.dZ = mat.adElement[2] * v.dX + mat.adElement[6] * v.dY + mat.adElement[10] * v.dZ + mat.adElement[14];
-      return vR;
-   }
-
-   bool Mat4_Inverse (const DMATRIX44& mat, DMATRIX44& matOut)
-   {
-      bool   bResult = true;
-      double a[4][8];
-
-      for (int nR = 0; nR < 4; nR++)
-      {
-         for (int nC = 0; nC < 4; nC++)
-         {
-            a[nR][nC]     = mat.adElement[nC * 4 + nR];
-            a[nR][nC + 4] = (nR == nC) ? 1.0 : 0.0;
-         }
-      }
-
-      for (int nI = 0; nI < 4  &&  bResult; nI++)
-      {
-         int nPivot = nI;
-         for (int nR = nI + 1; nR < 4; nR++)
-         {
-            if (std::fabs (a[nR][nI]) > std::fabs (a[nPivot][nI]))
-               nPivot = nR;
-         }
-         if (std::fabs (a[nPivot][nI]) < 1.0e-12)
-            bResult = false;
-         else
-         {
-            if (nPivot != nI)
-            {
-               for (int nC = 0; nC < 8; nC++)
-               {
-                  const double dTmp = a[nI][nC];
-                  a[nI][nC]     = a[nPivot][nC];
-                  a[nPivot][nC] = dTmp;
-               }
-            }
-            const double dDiv = a[nI][nI];
-            for (int nC = 0; nC < 8; nC++)
-               a[nI][nC] /= dDiv;
-            for (int nR = 0; nR < 4; nR++)
-            {
-               if (nR != nI)
-               {
-                  const double dF = a[nR][nI];
-                  for (int nC = 0; nC < 8; nC++)
-                     a[nR][nC] -= dF * a[nI][nC];
-               }
-            }
-         }
-      }
-
-      if (bResult)
-      {
-         for (int nC = 0; nC < 4; nC++)
-            for (int nR = 0; nR < 4; nR++)
-               matOut.adElement[nC * 4 + nR] = a[nR][nC + 4];
-      }
-      else
-         matOut = DMATRIX44::Identity ();
-
-      return bResult;
-   }
-
-   DMATRIX44 Mat4_FromTRS (VEC3D vT, QUATD qR, VEC3D vS)
-   {
-      qR = Quat_Normalize (qR);
-      double dR00 = 1.0 - 2.0 * (qR.dY * qR.dY + qR.dZ * qR.dZ);
-      double dR01 =       2.0 * (qR.dX * qR.dY - qR.dW * qR.dZ);
-      double dR02 =       2.0 * (qR.dX * qR.dZ + qR.dW * qR.dY);
-      double dR10 =       2.0 * (qR.dX * qR.dY + qR.dW * qR.dZ);
-      double dR11 = 1.0 - 2.0 * (qR.dX * qR.dX + qR.dZ * qR.dZ);
-      double dR12 =       2.0 * (qR.dY * qR.dZ - qR.dW * qR.dX);
-      double dR20 =       2.0 * (qR.dX * qR.dZ - qR.dW * qR.dY);
-      double dR21 =       2.0 * (qR.dY * qR.dZ + qR.dW * qR.dX);
-      double dR22 = 1.0 - 2.0 * (qR.dX * qR.dX + qR.dY * qR.dY);
-
-      DMATRIX44 mat = {};
-      mat.adElement[0]  = dR00 * vS.dX;  mat.adElement[1]  = dR10 * vS.dX;  mat.adElement[2]  = dR20 * vS.dX;  mat.adElement[3]  = 0.0;
-      mat.adElement[4]  = dR01 * vS.dY;  mat.adElement[5]  = dR11 * vS.dY;  mat.adElement[6]  = dR21 * vS.dY;  mat.adElement[7]  = 0.0;
-      mat.adElement[8]  = dR02 * vS.dZ;  mat.adElement[9]  = dR12 * vS.dZ;  mat.adElement[10] = dR22 * vS.dZ;  mat.adElement[11] = 0.0;
-      mat.adElement[12] = vT.dX;         mat.adElement[13] = vT.dY;         mat.adElement[14] = vT.dZ;         mat.adElement[15] = 1.0;
-      return mat;
-   }
-
-   void Mat4_Decompose (const DMATRIX44& mat, VEC3D& vT, QUATD& qR, VEC3D& vS)
-   {
-      vT = { mat.adElement[12], mat.adElement[13], mat.adElement[14] };
-      vS.dX = Vec_Length ({ mat.adElement[0], mat.adElement[1], mat.adElement[2] });
-      vS.dY = Vec_Length ({ mat.adElement[4], mat.adElement[5], mat.adElement[6] });
-      vS.dZ = Vec_Length ({ mat.adElement[8], mat.adElement[9], mat.adElement[10] });
-
-      DMATRIX44 matR = DMATRIX44::Identity ();
-      if (vS.dX > 1.0e-12)
-      {
-         matR.adElement[0] = mat.adElement[0] / vS.dX;
-         matR.adElement[1] = mat.adElement[1] / vS.dX;
-         matR.adElement[2] = mat.adElement[2] / vS.dX;
-      }
-      if (vS.dY > 1.0e-12)
-      {
-         matR.adElement[4] = mat.adElement[4] / vS.dY;
-         matR.adElement[5] = mat.adElement[5] / vS.dY;
-         matR.adElement[6] = mat.adElement[6] / vS.dY;
-      }
-      if (vS.dZ > 1.0e-12)
-      {
-         matR.adElement[8]  = mat.adElement[8]  / vS.dZ;
-         matR.adElement[9]  = mat.adElement[9]  / vS.dZ;
-         matR.adElement[10] = mat.adElement[10] / vS.dZ;
-      }
-
-      qR = Quat_FromMatrix (matR);
-   }
-
-   VEC3D Aim_Vector (int nAxis)
-   {
-      VEC3D v = { 0.0, 1.0, 0.0 };
+      DVECTOR3 dv3Aim = { 0.0, 1.0, 0.0 };
       if (nAxis == 0)
-         v = {  1.0,  0.0,  0.0 };
+         dv3Aim = {  1.0,  0.0,  0.0 };
       else if (nAxis == 1)
-         v = { -1.0,  0.0,  0.0 };
+         dv3Aim = { -1.0,  0.0,  0.0 };
       else if (nAxis == 2)
-         v = {  0.0,  1.0,  0.0 };
+         dv3Aim = {  0.0,  1.0,  0.0 };
       else if (nAxis == 3)
-         v = {  0.0, -1.0,  0.0 };
+         dv3Aim = {  0.0, -1.0,  0.0 };
       else if (nAxis == 4)
-         v = {  0.0,  0.0,  1.0 };
+         dv3Aim = {  0.0,  0.0,  1.0 };
       else if (nAxis == 5)
-         v = {  0.0,  0.0, -1.0 };
-      return v;
+         dv3Aim = {  0.0,  0.0, -1.0 };
+      return dv3Aim;
    }
 
-   VEC3D Roll_Vector (int nAxis)
+   DVECTOR3 Roll_Vector (int nAxis)
    {
-      VEC3D v = { 0.0, 1.0, 0.0 };
+      DVECTOR3 dv3Roll = { 0.0, 1.0, 0.0 };
       if (nAxis == 0)
-         v = { 1.0, 0.0, 0.0 };
+         dv3Roll = { 1.0, 0.0, 0.0 };
       else if (nAxis == 2)
-         v = { 0.0, 0.0, 1.0 };
-      return v;
+         dv3Roll = { 0.0, 0.0, 1.0 };
+      return dv3Roll;
    }
 
    void Node_Parents (const std::vector<DEP::GLTF_NODE>& aNode, std::vector<int>& aParent)
@@ -759,13 +436,13 @@ namespace
       }
    }
 
-   void Node_SetRotation (DEP::GLTF_NODE& node, QUATD qR)
+   void Node_SetRotation (DEP::GLTF_NODE& node, const DQUAT4& dq4Rotation)
    {
-      VEC3D vT;
-      QUATD qOld;
-      VEC3D vS;
-      Mat4_Decompose (node.transform, vT, qOld, vS);
-      node.transform = Mat4_FromTRS (vT, qR, vS);
+      DPOINT3    dp3Position;
+      DQUAT4     dq4Old;
+      DDIAGONAL3 dd3Scale;
+      node.transform.Decompose (dp3Position, dq4Old, dd3Scale);
+      node.transform = DMATRIX44::Compose (dp3Position, dq4Rotation.Unit (), dd3Scale);
    }
 
    void Constraint_ApplyOne (std::vector<DEP::GLTF_NODE>& aNode, const DEP::GLTF_CONSTRAINT& constraint, const std::vector<DMATRIX44>& aRest, const std::vector<DMATRIX44>& aGlobal, const std::vector<int>& aParent)
@@ -776,22 +453,11 @@ namespace
 
       if (nDest >= 0  &&  nDest < nNode  &&  nSource >= 0  &&  nSource < nNode)
       {
-      VEC3D vDstT;
-      QUATD qDstRest;
-      VEC3D vDstS;
-      Mat4_Decompose (aRest[static_cast<size_t> (nDest)], vDstT, qDstRest, vDstS);
+      DQUAT4 dq4DstRest = Mat4_Rotation (aRest[static_cast<size_t> (nDest)]);
+      DQUAT4 dq4SrcRest = Mat4_Rotation (aRest[static_cast<size_t> (nSource)]);
+      DQUAT4 dq4SrcNow  = Mat4_Rotation (aNode[static_cast<size_t> (nSource)].transform);
 
-      VEC3D vSrcRestT;
-      QUATD qSrcRest;
-      VEC3D vSrcRestS;
-      Mat4_Decompose (aRest[static_cast<size_t> (nSource)], vSrcRestT, qSrcRest, vSrcRestS);
-
-      VEC3D vSrcT;
-      QUATD qSrcNow;
-      VEC3D vSrcS;
-      Mat4_Decompose (aNode[static_cast<size_t> (nSource)].transform, vSrcT, qSrcNow, vSrcS);
-
-      QUATD qOut = qDstRest;
+      DQUAT4 dq4Out = dq4DstRest;
       double dWeight = constraint.dWeight;
       if (dWeight < 0.0)
          dWeight = 0.0;
@@ -800,50 +466,38 @@ namespace
 
       if (constraint.eKind == DEP::GLTF_CONSTRAINT::kROTATION)
       {
-         QUATD qDelta = Quat_Mul (Quat_Conjugate (qSrcRest), qSrcNow);
-         qOut = Quat_Mul (qDstRest, qDelta);
+         DQUAT4 dq4Delta = dq4SrcRest.Conjugate () * dq4SrcNow;
+         dq4Out = dq4DstRest * dq4Delta;
       }
       else if (constraint.eKind == DEP::GLTF_CONSTRAINT::kROLL)
       {
-         QUATD qDelta = Quat_Mul (Quat_Conjugate (qSrcRest), qSrcNow);
-         VEC3D vAxis  = Roll_Vector (constraint.nAxis);
-         VEC3D vTwist = Quat_Rotate (qDelta, vAxis);
-         QUATD qSwing = Quat_FromTo (vAxis, vTwist);
-         QUATD qTwist = Quat_Mul (Quat_Conjugate (qSwing), qDelta);
-         qOut = Quat_Mul (qDstRest, qTwist);
+         DQUAT4   dq4Delta = dq4SrcRest.Conjugate () * dq4SrcNow;
+         DVECTOR3 dv3Axis  = Roll_Vector (constraint.nAxis);
+         DVECTOR3 dv3Twist = dq4Delta.Rotate (dv3Axis);
+         DQUAT4   dq4Swing = DQUAT4::Arc (dv3Axis, dv3Twist);
+         DQUAT4   dq4Twist = dq4Swing.Conjugate () * dq4Delta;
+         dq4Out = dq4DstRest * dq4Twist;
       }
       else if (constraint.eKind == DEP::GLTF_CONSTRAINT::kAIM)
       {
          const DMATRIX44& matDst = aGlobal[static_cast<size_t> (nDest)];
          const DMATRIX44& matSrc = aGlobal[static_cast<size_t> (nSource)];
-         VEC3D vDstPos = { matDst.adElement[12], matDst.adElement[13], matDst.adElement[14] };
-         VEC3D vSrcPos = { matSrc.adElement[12], matSrc.adElement[13], matSrc.adElement[14] };
-         VEC3D vTo     = Vec_Sub (vSrcPos, vDstPos);
-         if (Vec_Length (vTo) > 1.0e-8)
+         DVECTOR3 dv3To = (matSrc * DPOINT3 { 0.0, 0.0, 0.0 }) - (matDst * DPOINT3 { 0.0, 0.0, 0.0 });
+         if (dv3To.Length () > 1.0e-8)
          {
-            VEC3D vDstWT;
-            QUATD qDstWorld;
-            VEC3D vDstWS;
-            Mat4_Decompose (matDst, vDstWT, qDstWorld, vDstWS);
-
-            VEC3D vFrom = Quat_Rotate (qDstWorld, Aim_Vector (constraint.nAxis));
-            QUATD qTurn = Quat_FromTo (vFrom, vTo);
-            QUATD qWorld = Quat_Mul (qTurn, qDstWorld);
-
-            QUATD qParent = Quat_Identity ();
+            DQUAT4   dq4DstWorld = Mat4_Rotation (matDst);
+            DVECTOR3 dv3From     = dq4DstWorld.Rotate (Aim_Vector (constraint.nAxis));
+            DQUAT4   dq4World    = DQUAT4::Arc (dv3From, dv3To) * dq4DstWorld;
+            DQUAT4   dq4Parent   = DQUAT4::Identity ();
             const int nParent = aParent[static_cast<size_t> (nDest)];
             if (nParent >= 0  &&  nParent < nNode)
-            {
-               VEC3D vPT;
-               VEC3D vPS;
-               Mat4_Decompose (aGlobal[static_cast<size_t> (nParent)], vPT, qParent, vPS);
-            }
-            qOut = Quat_Mul (Quat_Conjugate (qParent), qWorld);
+               dq4Parent = Mat4_Rotation (aGlobal[static_cast<size_t> (nParent)]);
+            dq4Out = dq4Parent.Conjugate () * dq4World;
          }
       }
 
-      qOut = Quat_Slerp (qDstRest, qOut, dWeight);
-      Node_SetRotation (aNode[static_cast<size_t> (nDest)], qOut);
+      dq4Out = dq4DstRest.Interpolate (dq4Out, dWeight);
+      Node_SetRotation (aNode[static_cast<size_t> (nDest)], dq4Out);
       }
    }
 
@@ -979,8 +633,7 @@ namespace
             &&  prim.aWeight.size () == prim.aJoint.size ();
 
          const DMATRIX44& matDraw = bSkinned ? matInstance : matWorld;
-         for (int n = 0; n < 16; n++)
-            data.mWorld.afElement[n] = static_cast<float> (matDraw.adElement[n]);
+         data.mWorld = matDraw.Float ();
 
          if (bSkinned)
          {
@@ -1296,56 +949,37 @@ namespace
    // Uses each primitive's CPU AABB (8 corners) instead of walking every vertex.
    void Bounds_Compute (GLTF_RENDER_MODEL& out)
    {
-      double dMin[3] = {  std::numeric_limits<double>::max (),  std::numeric_limits<double>::max (),  std::numeric_limits<double>::max (), };
-      double dMax[3] = { -std::numeric_limits<double>::max (), -std::numeric_limits<double>::max (), -std::numeric_limits<double>::max (), };
-      bool   bAny    = false;
+      DPOINT3 dp3Min = {  std::numeric_limits<double>::max (),  std::numeric_limits<double>::max (),  std::numeric_limits<double>::max (), };
+      DPOINT3 dp3Max = { -std::numeric_limits<double>::max (), -std::numeric_limits<double>::max (), -std::numeric_limits<double>::max (), };
+      bool    bAny   = false;
 
       for (const MESH_DATA& mesh : out.aMesh)
       {
          if (!mesh.bBound)
             continue;
 
+         const DMATRIX44 mWorld = mesh.mWorld.Double ();
+
          for (int nCorner = 0; nCorner < 8; nCorner++)
          {
-            double px = (nCorner & 1) ? mesh.aBoundMax[0] : mesh.aBoundMin[0];
-            double py = (nCorner & 2) ? mesh.aBoundMax[1] : mesh.aBoundMin[1];
-            double pz = (nCorner & 4) ? mesh.aBoundMax[2] : mesh.aBoundMin[2];
+            DPOINT3 dp3Corner = mWorld * DPOINT3 { (nCorner & 1) ? mesh.aBoundMax[0] : mesh.aBoundMin[0], (nCorner & 2) ? mesh.aBoundMax[1] : mesh.aBoundMin[1], (nCorner & 4) ? mesh.aBoundMax[2] : mesh.aBoundMin[2] };
 
-            double wx = mesh.mWorld.afElement[0] * px + mesh.mWorld.afElement[4] * py + mesh.mWorld.afElement[8]  * pz + mesh.mWorld.afElement[12];
-            double wy = mesh.mWorld.afElement[1] * px + mesh.mWorld.afElement[5] * py + mesh.mWorld.afElement[9]  * pz + mesh.mWorld.afElement[13];
-            double wz = mesh.mWorld.afElement[2] * px + mesh.mWorld.afElement[6] * py + mesh.mWorld.afElement[10] * pz + mesh.mWorld.afElement[14];
-
-            if (wx < dMin[0]) dMin[0] = wx;
-            if (wy < dMin[1]) dMin[1] = wy;
-            if (wz < dMin[2]) dMin[2] = wz;
-            if (wx > dMax[0]) dMax[0] = wx;
-            if (wy > dMax[1]) dMax[1] = wy;
-            if (wz > dMax[2]) dMax[2] = wz;
-            bAny = true;
+            dp3Min = { std::min (dp3Min.dX, dp3Corner.dX), std::min (dp3Min.dY, dp3Corner.dY), std::min (dp3Min.dZ, dp3Corner.dZ) };
+            dp3Max = { std::max (dp3Max.dX, dp3Corner.dX), std::max (dp3Max.dY, dp3Corner.dY), std::max (dp3Max.dZ, dp3Corner.dZ) };
+            bAny   = true;
          }
       }
 
       if (bAny)
       {
-         out.dp3Center = { 0.5 * (dMin[0] + dMax[0]), 0.5 * (dMin[1] + dMax[1]), 0.5 * (dMin[2] + dMax[2]) };
-         double dx = dMax[0] - dMin[0];
-         double dy = dMax[1] - dMin[1];
-         double dz = dMax[2] - dMin[2];
-         out.dRadius = 0.5 * std::sqrt (dx * dx + dy * dy + dz * dz);
+         out.dp3Center = ((dp3Min.Vector () + dp3Max.Vector ()) * 0.5).Point ();
+         out.dRadius   = 0.5 * (dp3Max - dp3Min).Length ();
       }
    }
 
    void Mesh_World_Set (MESH_DATA& mesh, const DMATRIX44& mWorld)
    {
-      DMATRIX44 mLocal;
-
-      for (int n = 0; n < 16; n++)
-         mLocal.adElement[n] = mesh.mWorld.afElement[n];
-
-      const DMATRIX44 m = mWorld * mLocal;
-
-      for (int n = 0; n < 16; n++)
-         mesh.mWorld.afElement[n] = static_cast<float> (m.adElement[n]);
+      mesh.mWorld = (mWorld * mesh.mWorld.Double ()).Float ();
    }
 
    double Mat4_MaxColumn (const DMATRIX44& m)
@@ -1377,9 +1011,7 @@ namespace
          double                                dScale = Mat4_MaxColumn (mInstance);
 
          next.mInstance = mInstance * draw.mInstance;
-         next.aCenter[0] = mInstance.adElement[0] * draw.aCenter[0] + mInstance.adElement[4] * draw.aCenter[1] + mInstance.adElement[8]  * draw.aCenter[2] + mInstance.adElement[12];
-         next.aCenter[1] = mInstance.adElement[1] * draw.aCenter[0] + mInstance.adElement[5] * draw.aCenter[1] + mInstance.adElement[9]  * draw.aCenter[2] + mInstance.adElement[13];
-         next.aCenter[2] = mInstance.adElement[2] * draw.aCenter[0] + mInstance.adElement[6] * draw.aCenter[1] + mInstance.adElement[10] * draw.aCenter[2] + mInstance.adElement[14];
+         next.dp3Center = mInstance * draw.dp3Center;
          next.dRadius   *= dScale;
          out.aExternal.push_back (next);
       }
@@ -1466,10 +1098,7 @@ namespace
                      if (DEP::GLTF::Load (aBytes.data (), aBytes.size (), child, sError, mapChild.empty () ? nullptr : &mapChild))
                      {
                         std::unique_ptr<GLTF_RENDER_MODEL> pChild (new GLTF_RENDER_MODEL ());
-                        DMATRIX44 matIdentity = {};
-                        matIdentity.adElement[0] = matIdentity.adElement[5] = matIdentity.adElement[10] = matIdentity.adElement[15] = 1.0;
-
-                        if (Gltf_Render_Model_Build (std::move (child), matIdentity, *pChild, &mapChild))
+                        if (Gltf_Render_Model_Build (std::move (child), DMATRIX44::Identity (), *pChild, &mapChild))
                         {
                            nPack = static_cast<int> (out.aPackaged.size ());
                            out.aPackaged.push_back (std::move (pChild));
@@ -1495,9 +1124,7 @@ namespace
                   draw.sUrl      = File.sUri;
                   draw.mInstance = matPlace;
                   draw.bVolume   = node.bVolume;
-                  draw.aCenter[0] = matWorld.adElement[0] * node.aVolumeCenter[0] + matWorld.adElement[4] * node.aVolumeCenter[1] + matWorld.adElement[8]  * node.aVolumeCenter[2] + matWorld.adElement[12];
-                  draw.aCenter[1] = matWorld.adElement[1] * node.aVolumeCenter[0] + matWorld.adElement[5] * node.aVolumeCenter[1] + matWorld.adElement[9]  * node.aVolumeCenter[2] + matWorld.adElement[13];
-                  draw.aCenter[2] = matWorld.adElement[2] * node.aVolumeCenter[0] + matWorld.adElement[6] * node.aVolumeCenter[1] + matWorld.adElement[10] * node.aVolumeCenter[2] + matWorld.adElement[14];
+                  draw.dp3Center  = matWorld * node.dp3VolumeCenter;
                   draw.dRadius    = node.dVolumeRadius * dScale;
                   out.aExternal.push_back (draw);
                }
@@ -1709,10 +1336,7 @@ namespace
 
    void Node_Compose (DEP::GLTF_NODE& node)
    {
-      VEC3D vT = { node.aTranslation[0], node.aTranslation[1], node.aTranslation[2] };
-      QUATD qR = { node.aRotation[0], node.aRotation[1], node.aRotation[2], node.aRotation[3] };
-      VEC3D vS = { node.aScale[0], node.aScale[1], node.aScale[2] };
-      node.transform = Mat4_FromTRS (vT, qR, vS);
+      node.transform = DMATRIX44::Compose (node.dp3Translation, node.dq4Rotation.Unit (), node.dd3Scale);
    }
 
    void Rest_FromTrs (const std::vector<DEP::GLTF_NODE>& aNode, std::vector<DMATRIX44>& aRest)
@@ -1721,10 +1345,7 @@ namespace
       for (size_t nI = 0; nI < aNode.size (); nI++)
       {
          const DEP::GLTF_NODE& node = aNode[nI];
-         VEC3D vT = { node.aTranslation[0], node.aTranslation[1], node.aTranslation[2] };
-         QUATD qR = { node.aRotation[0], node.aRotation[1], node.aRotation[2], node.aRotation[3] };
-         VEC3D vS = { node.aScale[0], node.aScale[1], node.aScale[2] };
-         aRest[nI] = Mat4_FromTRS (vT, qR, vS);
+         aRest[nI] = DMATRIX44::Compose (node.dp3Translation, node.dq4Rotation.Unit (), node.dd3Scale);
       }
    }
 
@@ -1736,9 +1357,9 @@ namespace
       {
          for (size_t nI = 0; nI < aNode.size (); nI++)
          {
-            std::memcpy (aNode[nI].aTranslation, model.aNode[nI].aTranslation, sizeof (aNode[nI].aTranslation));
-            std::memcpy (aNode[nI].aRotation,    model.aNode[nI].aRotation,    sizeof (aNode[nI].aRotation));
-            std::memcpy (aNode[nI].aScale,       model.aNode[nI].aScale,       sizeof (aNode[nI].aScale));
+            aNode[nI].dp3Translation = model.aNode[nI].dp3Translation;
+            aNode[nI].dq4Rotation    = model.aNode[nI].dq4Rotation;
+            aNode[nI].dd3Scale       = model.aNode[nI].dd3Scale;
          }
       }
 
@@ -1848,13 +1469,13 @@ namespace
          Channel_Read (channel, n1, nStride, nSlot, nComp, aB);
          if (nComp == 4)
          {
-            QUATD qA = { aA[0], aA[1], aA[2], aA[3] };
-            QUATD qB = { aB[0], aB[1], aB[2], aB[3] };
-            QUATD qR = Quat_Slerp (qA, qB, dU);
-            aOut[0] = qR.dX;
-            aOut[1] = qR.dY;
-            aOut[2] = qR.dZ;
-            aOut[3] = qR.dW;
+            DQUAT4 dq4A = { aA[0], aA[1], aA[2], aA[3] };
+            DQUAT4 dq4B = { aB[0], aB[1], aB[2], aB[3] };
+            DQUAT4 dq4R = dq4A.Interpolate (dq4B, dU);
+            aOut[0] = dq4R.dX;
+            aOut[1] = dq4R.dY;
+            aOut[2] = dq4R.dZ;
+            aOut[3] = dq4R.dW;
          }
          else
          {
@@ -1865,12 +1486,11 @@ namespace
 
       if (nComp == 4)
       {
-         QUATD qR = { aOut[0], aOut[1], aOut[2], aOut[3] };
-         qR = Quat_Normalize (qR);
-         aOut[0] = qR.dX;
-         aOut[1] = qR.dY;
-         aOut[2] = qR.dZ;
-         aOut[3] = qR.dW;
+         DQUAT4 dq4R = DQUAT4 { aOut[0], aOut[1], aOut[2], aOut[3] }.Unit ();
+         aOut[0] = dq4R.dX;
+         aOut[1] = dq4R.dY;
+         aOut[2] = dq4R.dZ;
+         aOut[3] = dq4R.dW;
       }
    }
 
@@ -1886,27 +1506,16 @@ namespace
          {
             double aV[4] = {};
             Channel_Sample (channel, dTime, 4, aV);
-            node.aRotation[0] = aV[0];
-            node.aRotation[1] = aV[1];
-            node.aRotation[2] = aV[2];
-            node.aRotation[3] = aV[3];
+            node.dq4Rotation = { aV[0], aV[1], aV[2], aV[3] };
          }
          else
          {
             double aV[4] = {};
             Channel_Sample (channel, dTime, 3, aV);
             if (channel.ePath == DEP::GLTF_CHANNEL::kSCALE)
-            {
-               node.aScale[0] = aV[0];
-               node.aScale[1] = aV[1];
-               node.aScale[2] = aV[2];
-            }
+               node.dd3Scale = { aV[0], aV[1], aV[2] };
             else
-            {
-               node.aTranslation[0] = aV[0];
-               node.aTranslation[1] = aV[1];
-               node.aTranslation[2] = aV[2];
-            }
+               node.dp3Translation = { aV[0], aV[1], aV[2] };
          }
          Node_Compose (node);
       }
@@ -1940,10 +1549,9 @@ namespace
       return sName;
    }
 
-   QUATD Quat_Local (const DEP::GLTF_NODE& node)
+   DQUAT4 Quat_Local (const DEP::GLTF_NODE& node)
    {
-      QUATD q = { node.aRotation[0], node.aRotation[1], node.aRotation[2], node.aRotation[3] };
-      return Quat_Normalize (q);
+      return node.dq4Rotation.Unit ();
    }
 
    void Rest_World (const DEP::GLTF_MODEL& model, std::vector<DEP::GLTF_NODE>& aNode, std::vector<DMATRIX44>& aGlobal, std::vector<int>& aParent)
@@ -1957,23 +1565,20 @@ namespace
 
    // VRMC_vrm_animation pose compatibility: NormalizedLocalRotation =
    // W * L^-1 * A.local * W^-1, then dest local = L * W^-1 * N * W.
-   QUATD Retarget_Rotation (QUATD qA, QUATD qLsrc, QUATD qWsrc, QUATD qLdst, QUATD qWdst)
+   DQUAT4 Retarget_Rotation (const DQUAT4& dq4A, const DQUAT4& dq4Lsrc, const DQUAT4& dq4Wsrc, const DQUAT4& dq4Ldst, const DQUAT4& dq4Wdst)
    {
-      QUATD qN = Quat_Mul (Quat_Mul (Quat_Mul (qWsrc, Quat_Conjugate (qLsrc)), qA), Quat_Conjugate (qWsrc));
-      QUATD qB = Quat_Mul (Quat_Mul (Quat_Mul (qLdst, Quat_Conjugate (qWdst)), qN), qWdst);
-      return Quat_Normalize (qB);
+      DQUAT4 dq4N = dq4Wsrc * dq4Lsrc.Conjugate () * dq4A * dq4Wsrc.Conjugate ();
+      DQUAT4 dq4B = dq4Ldst * dq4Wdst.Conjugate () * dq4N * dq4Wdst;
+      return dq4B.Unit ();
    }
 
-   VEC3D Retarget_HipsT (VEC3D vLocal, const DMATRIX44& matParentSrc, const DMATRIX44& matParentDstInv, double dScale)
+   DPOINT3 Retarget_HipsT (const DPOINT3& dp3Local, const DMATRIX44& matParentSrc, const DMATRIX44& matParentDstInv, double dScale)
    {
-      VEC3D vWorld = Mat4_MulPoint (matParentSrc, vLocal);
-      vWorld.dX *= dScale;
-      vWorld.dY *= dScale;
-      vWorld.dZ *= dScale;
-      return Mat4_MulPoint (matParentDstInv, vWorld);
+      DPOINT3 dp3World = ((matParentSrc * dp3Local).Vector () * dScale).Point ();
+      return matParentDstInv * dp3World;
    }
 
-   void Channel_RetargetRotation (DEP::GLTF_CHANNEL& channel, QUATD qLsrc, QUATD qWsrc, QUATD qLdst, QUATD qWdst)
+   void Channel_RetargetRotation (DEP::GLTF_CHANNEL& channel, const DQUAT4& dq4Lsrc, const DQUAT4& dq4Wsrc, const DQUAT4& dq4Ldst, const DQUAT4& dq4Wdst)
    {
       const int nComp   = 4;
       const int nStride = (channel.eInterp == DEP::GLTF_CHANNEL::kCUBIC) ? nComp * 3 : nComp;
@@ -1985,12 +1590,12 @@ namespace
             const size_t nBase = nKey * static_cast<size_t> (nStride) + static_cast<size_t> (nI) * static_cast<size_t> (nComp);
             if (nBase + 3 < channel.aValue.size ())
             {
-               QUATD qA = { channel.aValue[nBase], channel.aValue[nBase + 1], channel.aValue[nBase + 2], channel.aValue[nBase + 3] };
-               QUATD qB = Retarget_Rotation (qA, qLsrc, qWsrc, qLdst, qWdst);
-               channel.aValue[nBase]     = static_cast<float> (qB.dX);
-               channel.aValue[nBase + 1] = static_cast<float> (qB.dY);
-               channel.aValue[nBase + 2] = static_cast<float> (qB.dZ);
-               channel.aValue[nBase + 3] = static_cast<float> (qB.dW);
+               DQUAT4 dq4A = { channel.aValue[nBase], channel.aValue[nBase + 1], channel.aValue[nBase + 2], channel.aValue[nBase + 3] };
+               DQUAT4 dq4B = Retarget_Rotation (dq4A, dq4Lsrc, dq4Wsrc, dq4Ldst, dq4Wdst);
+               channel.aValue[nBase]     = static_cast<float> (dq4B.dX);
+               channel.aValue[nBase + 1] = static_cast<float> (dq4B.dY);
+               channel.aValue[nBase + 2] = static_cast<float> (dq4B.dZ);
+               channel.aValue[nBase + 3] = static_cast<float> (dq4B.dW);
             }
          }
       }
@@ -2008,11 +1613,11 @@ namespace
             const size_t nBase = nKey * static_cast<size_t> (nStride) + static_cast<size_t> (nI) * static_cast<size_t> (nComp);
             if (nBase + 2 < channel.aValue.size ())
             {
-               VEC3D vA = { channel.aValue[nBase], channel.aValue[nBase + 1], channel.aValue[nBase + 2] };
-               VEC3D vB = Retarget_HipsT (vA, matParentSrc, matParentDstInv, dScale);
-               channel.aValue[nBase]     = static_cast<float> (vB.dX);
-               channel.aValue[nBase + 1] = static_cast<float> (vB.dY);
-               channel.aValue[nBase + 2] = static_cast<float> (vB.dZ);
+               DPOINT3 dp3A = { channel.aValue[nBase], channel.aValue[nBase + 1], channel.aValue[nBase + 2] };
+               DPOINT3 dp3B = Retarget_HipsT (dp3A, matParentSrc, matParentDstInv, dScale);
+               channel.aValue[nBase]     = static_cast<float> (dp3B.dX);
+               channel.aValue[nBase + 1] = static_cast<float> (dp3B.dY);
+               channel.aValue[nBase + 2] = static_cast<float> (dp3B.dZ);
             }
          }
       }
@@ -2029,21 +1634,19 @@ namespace
           ||  draw.nNode < 0
           ||  draw.nNode >= static_cast<int> (aGlobal.size ()))
          {
-            for (int n = 0; n < 16; n++)
-               mWorld.adElement[n] = draw.mWorld.afElement[n];
+            mWorld = draw.mWorld.Double ();
          }
          else
             mWorld = render.mConvert * aGlobal[static_cast<size_t> (draw.nNode)];
 
-         for (int n = 0; n < 16; n++)
-            aMeshWorld[nI].afElement[n] = static_cast<float> (mWorld.adElement[n]);
+         aMeshWorld[nI] = mWorld.Float ();
       }
    }
 }
 
 void SNEEZE::Gltf_Tile_Normals (GLTF_RENDER_MODEL& Model)
 {
-   const double dCenter = std::sqrt (Model.dp3Center.dX * Model.dp3Center.dX + Model.dp3Center.dY * Model.dp3Center.dY + Model.dp3Center.dZ * Model.dp3Center.dZ);
+   const double dCenter = Model.dp3Center.Vector ().Length ();
 
    if (dCenter > 1.0e5)
    {
@@ -2064,48 +1667,21 @@ void SNEEZE::Gltf_Tile_Normals (GLTF_RENDER_MODEL& Model)
 
          if (!bSeen)
          {
-            float*       pNormal = const_cast<float*> (mesh.pfNormal);
-            const float* pM      = mesh.mWorld.afElement;
+            float*          pNormal   = const_cast<float*> (mesh.pfNormal);
+            const DMATRIX33 dm33Local = mesh.mWorld.Cartesian ().Double ().Transpose ();
 
             aDone.push_back (pNormal);
 
             for (uint32_t nV = 0; nV < mesh.uCount_Vertex; nV++)
             {
-               const float* pP   = mesh.pfPosition + static_cast<size_t> (nV) * 3;
-               const double dX   = pM[0] * pP[0] + pM[4] * pP[1] + pM[8]  * pP[2] + pM[12];
-               const double dY   = pM[1] * pP[0] + pM[5] * pP[1] + pM[9]  * pP[2] + pM[13];
-               const double dZ   = pM[2] * pP[0] + pM[6] * pP[1] + pM[10] * pP[2] + pM[14];
-               const double dLen = std::sqrt (dX * dX + dY * dY + dZ * dZ);
-               double       dNx  = 0.0;
-               double       dNy  = 0.0;
-               double       dNz  = 1.0;
-               double       dLx;
-               double       dLy;
-               double       dLz;
-               double       dN;
+               const float*   pP        = mesh.pfPosition + static_cast<size_t> (nV) * 3;
+               const DVECTOR3 dv3World  = (mesh.mWorld * FPOINT3 { pP[0], pP[1], pP[2] }).Double ().Vector ();
+               const DVECTOR3 dv3Radial = (dv3World.Length () > 0.0) ? dv3World.Unit () : DVECTOR3 { 0.0, 0.0, 1.0 };
+               const DVECTOR3 dv3Normal = (dm33Local * dv3Radial).Unit ();
 
-               if (dLen > 0.0)
-               {
-                  dNx = dX / dLen;
-                  dNy = dY / dLen;
-                  dNz = dZ / dLen;
-               }
-
-               dLx = pM[0] * dNx + pM[1] * dNy + pM[2]  * dNz;
-               dLy = pM[4] * dNx + pM[5] * dNy + pM[6]  * dNz;
-               dLz = pM[8] * dNx + pM[9] * dNy + pM[10] * dNz;
-               dN  = std::sqrt (dLx * dLx + dLy * dLy + dLz * dLz);
-
-               if (dN > 0.0)
-               {
-                  dLx /= dN;
-                  dLy /= dN;
-                  dLz /= dN;
-               }
-
-               pNormal[static_cast<size_t> (nV) * 3 + 0] = static_cast<float> (dLx);
-               pNormal[static_cast<size_t> (nV) * 3 + 1] = static_cast<float> (dLy);
-               pNormal[static_cast<size_t> (nV) * 3 + 2] = static_cast<float> (dLz);
+               pNormal[static_cast<size_t> (nV) * 3 + 0] = static_cast<float> (dv3Normal.dX);
+               pNormal[static_cast<size_t> (nV) * 3 + 1] = static_cast<float> (dv3Normal.dY);
+               pNormal[static_cast<size_t> (nV) * 3 + 2] = static_cast<float> (dv3Normal.dZ);
             }
          }
       }
@@ -2303,7 +1879,7 @@ bool SNEEZE::Gltf_Vrma_Retarget (const DEP::GLTF_MODEL& modelSrc, const DEP::GLT
       {
          const int nParent = aParentDst[static_cast<size_t> (nHipsDst)];
          if (nParent >= 0  &&  nParent < static_cast<int> (aGlobalDst.size ()))
-            Mat4_Inverse (aGlobalDst[static_cast<size_t> (nParent)], matHipsParentDstInv);
+            matHipsParentDstInv = aGlobalDst[static_cast<size_t> (nParent)].Inverse ();
       }
 
       animOut.sName     = animSrc.sName;
@@ -2335,11 +1911,11 @@ bool SNEEZE::Gltf_Vrma_Retarget (const DEP::GLTF_MODEL& modelSrc, const DEP::GLT
 
          if (channel.ePath == DEP::GLTF_CHANNEL::kROTATION)
          {
-            const QUATD qLsrc = Quat_Local (aNodeSrc[static_cast<size_t> (channelSrc.nNode)]);
-            const QUATD qWsrc = Quat_FromMatrix (aGlobalSrc[static_cast<size_t> (channelSrc.nNode)]);
-            const QUATD qLdst = Quat_Local (aNodeDst[static_cast<size_t> (nDst)]);
-            const QUATD qWdst = Quat_FromMatrix (aGlobalDst[static_cast<size_t> (nDst)]);
-            Channel_RetargetRotation (channel, qLsrc, qWsrc, qLdst, qWdst);
+            const DQUAT4 dq4Lsrc = Quat_Local (aNodeSrc[static_cast<size_t> (channelSrc.nNode)]);
+            const DQUAT4 dq4Wsrc = Mat4_Rotation (aGlobalSrc[static_cast<size_t> (channelSrc.nNode)]);
+            const DQUAT4 dq4Ldst = Quat_Local (aNodeDst[static_cast<size_t> (nDst)]);
+            const DQUAT4 dq4Wdst = Mat4_Rotation (aGlobalDst[static_cast<size_t> (nDst)]);
+            Channel_RetargetRotation (channel, dq4Lsrc, dq4Wsrc, dq4Ldst, dq4Wdst);
          }
          else
             Channel_RetargetHipsT (channel, matHipsParentSrc, matHipsParentDstInv, dScale);

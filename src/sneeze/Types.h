@@ -15,6 +15,7 @@
 #ifndef SNEEZE_CORE_TYPES_H
 #define SNEEZE_CORE_TYPES_H
 
+#include <Eclips3/Chrono.h>
 #include <Eclips3/Geometry.h>
 
 // Layout-compatible with float[3] / ANARI_FLOAT32_VEC3, so it passes straight
@@ -63,8 +64,7 @@ constexpr double GM_SUN_M3S2  = 1.32712440041279419e20;
 constexpr double JULIAN_YEAR  = 365.25 * 86400.0;
 constexpr double G_M3_KG_S2   = 6.67430e-11;
 
-constexpr int64_t TICKS_PER_S  = 64;
-constexpr int64_t TICKS_PER_CY = 36525LL * 86400LL * TICKS_PER_S;
+constexpr int64_t TICKS_PER_CY = 36525LL * 86400LL * ECLIPS3::TICKS_PER_SECOND;
 
 constexpr double OBLIQUITY_J2000 = 23.4392911;
 

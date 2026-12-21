@@ -1,7 +1,8 @@
 name: Build Linux
 
 # Linux first, then Android on the same run. Android and Quest need host matc
-# from this run's linux-filament artifact. macOS stays in build-macos.yml.
+# from this run's linux-filament artifact. The combined Linux, Android, and
+# macOS build is build-all.yml.
 
 on:
   push:

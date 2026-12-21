@@ -27,17 +27,13 @@ namespace
 
    struct CUT_POINT
    {
-      double dX = 0.0;
-      double dY = 0.0;
-      double dZ = 0.0;
-      double dCutX = 0.0;
-      double dCutY = 0.0;
-      double dCutZ = 0.0;
-      float  afNormal[3]   = {};
-      float  afTexCoord[2] = {};
-      float  afTexCoord1[2] = {};
-      float  afTangent[4]  = {};
-      float  afColor[4]    = {};
+      DPOINT3 dp3Position    = { 0.0, 0.0, 0.0 };
+      DPOINT3 dp3Cut         = { 0.0, 0.0, 0.0 };
+      float   afNormal[3]    = {};
+      float   afTexCoord[2]  = {};
+      float   afTexCoord1[2] = {};
+      float   afTangent[4]   = {};
+      float   afColor[4]     = {};
    };
 
    struct CUT_PLANE
@@ -48,62 +44,13 @@ namespace
       double dD = 0.0;
    };
 
-   DMATRIX44 Mat4_Inverse (const DMATRIX44& m)
-   {
-      DMATRIX44 mInverse = DMATRIX44::Identity ();
-      double    dA00 = m.adElement[0];
-      double    dA01 = m.adElement[4];
-      double    dA02 = m.adElement[8];
-      double    dA10 = m.adElement[1];
-      double    dA11 = m.adElement[5];
-      double    dA12 = m.adElement[9];
-      double    dA20 = m.adElement[2];
-      double    dA21 = m.adElement[6];
-      double    dA22 = m.adElement[10];
-      double    dDet = dA00 * (dA11 * dA22 - dA12 * dA21) - dA01 * (dA10 * dA22 - dA12 * dA20) + dA02 * (dA10 * dA21 - dA11 * dA20);
-
-      if (dDet > 1.0e-30  ||  dDet < -1.0e-30)
-      {
-         double dInvDet = 1.0 / dDet;
-         double dTx = m.adElement[12];
-         double dTy = m.adElement[13];
-         double dTz = m.adElement[14];
-
-         mInverse.adElement[0]  = (dA11 * dA22 - dA12 * dA21) * dInvDet;
-         mInverse.adElement[1]  = (dA12 * dA20 - dA10 * dA22) * dInvDet;
-         mInverse.adElement[2]  = (dA10 * dA21 - dA11 * dA20) * dInvDet;
-         mInverse.adElement[4]  = (dA02 * dA21 - dA01 * dA22) * dInvDet;
-         mInverse.adElement[5]  = (dA00 * dA22 - dA02 * dA20) * dInvDet;
-         mInverse.adElement[6]  = (dA01 * dA20 - dA00 * dA21) * dInvDet;
-         mInverse.adElement[8]  = (dA01 * dA12 - dA02 * dA11) * dInvDet;
-         mInverse.adElement[9]  = (dA02 * dA10 - dA00 * dA12) * dInvDet;
-         mInverse.adElement[10] = (dA00 * dA11 - dA01 * dA10) * dInvDet;
-         mInverse.adElement[12] = -(mInverse.adElement[0] * dTx + mInverse.adElement[4] * dTy + mInverse.adElement[8]  * dTz);
-         mInverse.adElement[13] = -(mInverse.adElement[1] * dTx + mInverse.adElement[5] * dTy + mInverse.adElement[9]  * dTz);
-         mInverse.adElement[14] = -(mInverse.adElement[2] * dTx + mInverse.adElement[6] * dTy + mInverse.adElement[10] * dTz);
-      }
-
-      return mInverse;
-   }
-
-   void Point_Transform (const DMATRIX44& m, double dX, double dY, double dZ, double& dOutX, double& dOutY, double& dOutZ)
-   {
-      dOutX = m.adElement[0] * dX + m.adElement[4] * dY + m.adElement[8]  * dZ + m.adElement[12];
-      dOutY = m.adElement[1] * dX + m.adElement[5] * dY + m.adElement[9]  * dZ + m.adElement[13];
-      dOutZ = m.adElement[2] * dX + m.adElement[6] * dY + m.adElement[10] * dZ + m.adElement[14];
-   }
-
    CUT_POINT Point_Lerp (const CUT_POINT& A, const CUT_POINT& B, double dT)
    {
       CUT_POINT P;
       int       i;
 
-      P.dX    = A.dX    + (B.dX    - A.dX)    * dT;
-      P.dY    = A.dY    + (B.dY    - A.dY)    * dT;
-      P.dZ    = A.dZ    + (B.dZ    - A.dZ)    * dT;
-      P.dCutX = A.dCutX + (B.dCutX - A.dCutX) * dT;
-      P.dCutY = A.dCutY + (B.dCutY - A.dCutY) * dT;
-      P.dCutZ = A.dCutZ + (B.dCutZ - A.dCutZ) * dT;
+      P.dp3Position = A.dp3Position + (B.dp3Position - A.dp3Position) * dT;
+      P.dp3Cut      = A.dp3Cut      + (B.dp3Cut      - A.dp3Cut)      * dT;
 
       for (i = 0; i < 3; i++)
          P.afNormal[i] = static_cast<float> (A.afNormal[i] + (B.afNormal[i] - A.afNormal[i]) * dT);
@@ -123,7 +70,7 @@ namespace
 
    double Plane_Side (const CUT_PLANE& Plane, const CUT_POINT& P)
    {
-      return Plane.dA * P.dCutX + Plane.dB * P.dCutY + Plane.dC * P.dCutZ + Plane.dD;
+      return Plane.dA * P.dp3Cut.dX + Plane.dB * P.dp3Cut.dY + Plane.dC * P.dp3Cut.dZ + Plane.dD;
    }
 
    void Poly_Clip (const std::vector<CUT_POINT>& aIn, const CUT_PLANE& Plane, bool bKeepInside, std::vector<CUT_POINT>& aOut)
@@ -274,9 +221,9 @@ namespace
    {
       uint32_t nIndex = static_cast<uint32_t> (Out.aPosition.size () / 3);
 
-      Out.aPosition.push_back (static_cast<float> (P.dX));
-      Out.aPosition.push_back (static_cast<float> (P.dY));
-      Out.aPosition.push_back (static_cast<float> (P.dZ));
+      Out.aPosition.push_back (static_cast<float> (P.dp3Position.dX));
+      Out.aPosition.push_back (static_cast<float> (P.dp3Position.dY));
+      Out.aPosition.push_back (static_cast<float> (P.dp3Position.dZ));
 
       if (Src.pfNormal)
       {
@@ -330,12 +277,7 @@ namespace
 
    void Point_Cut (CUT_POINT& P, const DMATRIX44& mWorld, const DMATRIX44& mCutInv)
    {
-      double dWorldX;
-      double dWorldY;
-      double dWorldZ;
-
-      Point_Transform (mWorld, P.dX, P.dY, P.dZ, dWorldX, dWorldY, dWorldZ);
-      Point_Transform (mCutInv, dWorldX, dWorldY, dWorldZ, P.dCutX, P.dCutY, P.dCutZ);
+      P.dp3Cut = mCutInv * (mWorld * P.dp3Position);
    }
 
    CUT_POINT Vertex_Load (const MESH_DATA& Src, uint32_t nVertex, const DMATRIX44& mWorld, const DMATRIX44& mCutInv)
@@ -343,9 +285,7 @@ namespace
       CUT_POINT P;
       int       i;
 
-      P.dX = Src.pfPosition[nVertex * 3 + 0];
-      P.dY = Src.pfPosition[nVertex * 3 + 1];
-      P.dZ = Src.pfPosition[nVertex * 3 + 2];
+      P.dp3Position = { Src.pfPosition[nVertex * 3 + 0], Src.pfPosition[nVertex * 3 + 1], Src.pfPosition[nVertex * 3 + 2] };
       Point_Cut (P, mWorld, mCutInv);
 
       if (Src.pfNormal)
@@ -395,7 +335,7 @@ namespace
 
       if (Src.bBound  &&  Prism.Cut.adRing.size () >= 6)
       {
-         DMATRIX44 mCutInv = Mat4_Inverse (Prism.mWorld);
+         DMATRIX44 mCutInv = Prism.mWorld.Inverse ();
 
          dRingMinX = dRingMaxX = Prism.Cut.adRing[0];
          dRingMinY = dRingMaxY = Prism.Cut.adRing[1];
@@ -413,33 +353,23 @@ namespace
 
          for (nCorner = 0; nCorner < 8; nCorner++)
          {
-            double dX = (nCorner & 1) ? Src.aBoundMax[0] : Src.aBoundMin[0];
-            double dY = (nCorner & 2) ? Src.aBoundMax[1] : Src.aBoundMin[1];
-            double dZ = (nCorner & 4) ? Src.aBoundMax[2] : Src.aBoundMin[2];
-            double dWorldX;
-            double dWorldY;
-            double dWorldZ;
-            double dCutX;
-            double dCutY;
-            double dCutZ;
-
-            Point_Transform (mWorld, dX, dY, dZ, dWorldX, dWorldY, dWorldZ);
-            Point_Transform (mCutInv, dWorldX, dWorldY, dWorldZ, dCutX, dCutY, dCutZ);
+            DPOINT3 dp3Corner = { (nCorner & 1) ? Src.aBoundMax[0] : Src.aBoundMin[0], (nCorner & 2) ? Src.aBoundMax[1] : Src.aBoundMin[1], (nCorner & 4) ? Src.aBoundMax[2] : Src.aBoundMin[2] };
+            DPOINT3 dp3Cut    = mCutInv * (mWorld * dp3Corner);
 
             if (nCorner == 0)
             {
-               dMinX = dMaxX = dCutX;
-               dMinY = dMaxY = dCutY;
-               dMinZ = dMaxZ = dCutZ;
+               dMinX = dMaxX = dp3Cut.dX;
+               dMinY = dMaxY = dp3Cut.dY;
+               dMinZ = dMaxZ = dp3Cut.dZ;
             }
             else
             {
-               if (dCutX < dMinX) dMinX = dCutX;
-               if (dCutY < dMinY) dMinY = dCutY;
-               if (dCutZ < dMinZ) dMinZ = dCutZ;
-               if (dCutX > dMaxX) dMaxX = dCutX;
-               if (dCutY > dMaxY) dMaxY = dCutY;
-               if (dCutZ > dMaxZ) dMaxZ = dCutZ;
+               if (dp3Cut.dX < dMinX) dMinX = dp3Cut.dX;
+               if (dp3Cut.dY < dMinY) dMinY = dp3Cut.dY;
+               if (dp3Cut.dZ < dMinZ) dMinZ = dp3Cut.dZ;
+               if (dp3Cut.dX > dMaxX) dMaxX = dp3Cut.dX;
+               if (dp3Cut.dY > dMaxY) dMaxY = dp3Cut.dY;
+               if (dp3Cut.dZ > dMaxZ) dMaxZ = dp3Cut.dZ;
             }
          }
 
@@ -504,7 +434,7 @@ void SNEEZE::Cut_Relative (const DMATRIX44& mWorld, const std::vector<CUT_PRISM>
    aRelative.reserve (aCut.size ());
 
    for (const CUT_PRISM& Prism : aCut)
-      aRelative.push_back (Mat4_Inverse (Prism.mWorld) * mWorld);
+      aRelative.push_back (Prism.mWorld.Inverse () * mWorld);
 }
 
 bool SNEEZE::Cut_Moved (const std::vector<DMATRIX44>& aWas, const std::vector<DMATRIX44>& aNow)
@@ -583,7 +513,7 @@ bool SNEEZE::Cut_Mesh (const MESH_DATA& Src, const DMATRIX44& mWorld, const std:
             {
                if (Prism.Cut.bCut)
                {
-                  DMATRIX44              mCutInv = Mat4_Inverse (Prism.mWorld);
+                  DMATRIX44              mCutInv = Prism.mWorld.Inverse ();
                   std::vector<CUT_PLANE> aOuter;
                   std::vector<std::vector<CUT_POINT>> aaNext;
 

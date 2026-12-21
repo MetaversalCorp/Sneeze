@@ -105,7 +105,7 @@ Missing any one of these produces a symptom that's easy to misdiagnose:
 - Missing #5 → C++ compile error "cannot open <Dep\Dep.h>" in Sneeze
 - Missing #6 (include) → C++ compile error in `Sneeze.vcxproj` (Debug or Release)
 - Missing #7 → LNK2019 in `SneezeTest.exe`
-- Missing #8 → LNK2019 in Artemis (`Sneeze.lib(...)` references an unresolved
+- Missing #8 → LNK2019 in the host app (`Sneeze.lib(...)` references an unresolved
   symbol even though `Sneeze.lib` and the dep both compiled cleanly)
 
 Checklist — apply in order:
@@ -119,7 +119,7 @@ Checklist — apply in order:
 | 5 | `src/CMakeLists.txt` | `find_package (<Dep> CONFIG REQUIRED PATHS ...)`, add to `_tgt` dualization loop, `target_link_libraries (Sneeze PUBLIC <Dep>::<Dep>)`. PUBLIC is required so consumers get transitive propagation. |
 | 6 | `msvc/Sneeze.vcxproj` | `AdditionalIncludeDirectories` entries for Debug **and** Release configs. Sneeze is a static lib so nothing to link here. |
 | 7 | `msvc/SneezeTest.vcxproj` | Both `AdditionalIncludeDirectories` **and** `AdditionalDependencies` entries for Debug and Release configs. |
-| 8 | `Artemis/msvc/Artemis.vcxproj` (separate repo) | Same as #7 — include path + lib entry, both configs. This one is easily forgotten because it's in a different repo. |
+| 8 | Each host app's hand-maintained `.vcxproj` (separate repo) | Same as #7 — include path + lib entry, both configs. This one is easily forgotten because it's in a different repo. |
 
 Optional #9: `src/sneeze/Pch.h` — add `#include <Dep/Dep.h>` if Sneeze's own code
 uses the dep's headers (versus just linking against its lib). If the dep header
@@ -132,7 +132,7 @@ After all eight edits, run three builds to catch drift at each layer:
 
 1. `./scripts/build-linux.sh --only <dep>` — dep builds standalone
 2. `./scripts/build-linux.sh --all` — Sneeze links against the dep
-3. `.\scripts\build-windows.ps1 -All` then build Artemis from its `.sln` — hand-maintained msvc projects link cleanly
+3. `.\scripts\build-windows.ps1 -All` then build the host app from its `.sln` — hand-maintained msvc projects link cleanly
 
 If any layer errors out with LNK2019 or "cannot open", cross-reference the
 error against the symptom table above to identify which of the 8 steps was

@@ -47,6 +47,8 @@
 #include "scene/RmcObject.h"
 #include "wasm/Chrono.h"
 #include "ui/Ui_Panel.h"
+#include "ui/Ui_Context.h"
+#include "ui/Ui_Render.h"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -194,8 +196,8 @@ static constexpr double STAR_WHITE_K        = 5900.0;   // kelvin
 // that is the brightest useful setting.
 static constexpr float  AMBIENT_RADIANCE_MAX = 0.5f;
 
-// A body takes the camera from its root only once it looks this many times larger
-// (see View_Root).
+// A body or region takes the camera from its anchor only once it looks this many
+// times larger (see View_Anchor).
 static constexpr double ROOT_HANDOFF        = 1.25;
 
 // Points along a full orbit's trail before splitting; a trail covering part of
@@ -226,20 +228,40 @@ static constexpr float  TRAIL_OPACITY_PLANET = 0.45f;
 static constexpr float  TRAIL_OPACITY_MOON   = 0.20f;
 static constexpr float  TRAIL_OPACITY_DEBRIS = 0.25f;
 
-// Trail visibility. M is the parent system's bound and Q the orbiting system's
-// bound over M -- both read from the two nodes, nothing else. A trail starts to
-// appear when the camera comes within M * (1 + lead) of the parent system's
-// centre and brightens linearly to full strength at M. Q spans six decades in
-// practice (the Moon in Earth's system 4e-3, Ganymede in Jupiter's 7e-5, a 5 km
-// rock in Jupiter's 1e-7), so the lead is logarithmic in Q: 1 at
-// TRAIL_RATIO_REF (the Moon's lead), falling by 1 / TRAIL_RATIO_DECADES per
-// decade below it, clamped to [TRAIL_LEAD_MIN, 1] so even the smallest trail
-// fades in rather than popping on at M. The fade is quantized to
-// TRAIL_FADE_STEPS levels, because each level is a new colour.
-static constexpr double TRAIL_RATIO_REF     = 0.004;
-static constexpr double TRAIL_RATIO_DECADES = 5.0;
-static constexpr double TRAIL_LEAD_MIN      = 0.1;
-static constexpr double TRAIL_FADE_STEPS    = 32.0;
+// Trail visibility (see Orbit_Fade). An orbit in a star system (a planet's, a
+// comet's) is seen across the whole system. M is the parent system's bound and
+// Q the orbiting system's bound over M -- both read from the two nodes, nothing
+// else. A trail starts to appear when the camera comes within M * (1 + lead) of
+// the parent system's centre and brightens linearly to full strength at M. Q
+// spans six decades in practice, so the lead is logarithmic in Q: 1 at
+// TRAIL_RATIO_REF, falling by 1 / TRAIL_RATIO_DECADES per decade below it,
+// clamped to [TRAIL_LEAD_MIN, 1] so even the smallest trail fades in rather
+// than popping on at M.
+//
+// Every other orbit (a moon's, a satellite's) shows by the orbiting system's
+// apparent size, its bound over its distance from the camera. Outside its
+// parent system it starts to appear ORBIT_APPARENT_DECADES decades below
+// ORBIT_APPARENT_FULL and is full strength there, linear in the logarithm
+// between, so bigger moons appear first, and nearer ones before farther ones of
+// their size, from whichever side the camera comes. Inside its parent system
+// it is never hidden (see INSIDE_*). The fade is quantized to TRAIL_FADE_STEPS
+// levels, because each level is a new colour.
+static constexpr double TRAIL_RATIO_REF        = 0.004;
+static constexpr double TRAIL_RATIO_DECADES    = 5.0;
+static constexpr double TRAIL_LEAD_MIN         = 0.1;
+static constexpr double ORBIT_APPARENT_FULL    = 3.0e-3;
+static constexpr double ORBIT_APPARENT_DECADES = 2.0;
+static constexpr double TRAIL_FADE_STEPS       = 32.0;
+
+// Strength inside the container that holds an object (see Inside_Fade): never
+// below INSIDE_FADE_MIN, the dimmest that still reads, rising to full as the
+// object's apparent size rises INSIDE_APPARENT_DECADES decades to
+// INSIDE_APPARENT_FULL, linear in the logarithm, so nearer and bigger things
+// read brighter. Moons' trails and labels inside their planet's system, and
+// every label shown inside its region, use it.
+static constexpr double INSIDE_FADE_MIN         = 0.375;
+static constexpr double INSIDE_APPARENT_FULL    = 1.0e-3;
+static constexpr double INSIDE_APPARENT_DECADES = 4.0;
 
 // Trail rebuilds. A drawn trail is re-emitted unchanged until its live shape
 // (body phase, parent motion, tube thickness against the camera) has drifted
@@ -316,10 +338,14 @@ static const RGB        GUIDE_RGB_SOLSTICE     = { 0.8f, 0.1f, 0.8f };   // sols
 // LABEL_FONT_PX high, over a tick LABEL_TICK_PX long that starts LABEL_GAP_PX
 // above the body's drawn disk, the same size on screen at any distance. A
 // label's quad and tick keys carry LABEL_KEY, which no node key or object
-// index sets. A label shows as strongly as its orbit trail, in
-// LABEL_FADE_STEPS steps: text and tick are grey, from LABEL_GREY_DIM (the
-// first step) to LABEL_GREY_FULL (sRGB byte values). At most
-// LABEL_RASTER_BUDGET names are drawn into pixels a frame.
+// index sets. A label shows in LABEL_FADE_STEPS steps: text and tick are grey,
+// from LABEL_GREY_DIM (the first step) to LABEL_GREY_FULL (sRGB byte values).
+// A label is as bright as its object looks large, and inside the container that
+// holds its object never hidden (see INSIDE_*). A star's label is always full.
+// A moon's or a satellite's shows as strongly as its trail, which can hide it
+// while the camera is outside its parent system. Every other label is shown
+// only inside its region (see Labels_Build). At most LABEL_RASTER_BUDGET names
+// are drawn into pixels a frame.
 static constexpr uint64_t LABEL_KEY            = 1ull << 63;
 static constexpr int      LABEL_FONT_PX        = 13;
 static constexpr int      LABEL_GREY_DIM       = 0x11;
@@ -333,9 +359,11 @@ static constexpr int      LABEL_FADE_STEPS     = 8;
 static constexpr int      LABEL_RASTER_BUDGET  = 8;
 static constexpr double   LABEL_ANGLE_MAX      = 1.5;     // radians above the view axis past which a disk's top has no place on screen
 
-// A star is drawn only once its surface has arrived, and is never hidden: its
-// sphere is drawn at least STAR_MIN_PX across, so it shrinks with distance down
-// to a small dot and holds there. Tunable.
+// A star is drawn only once its surface's texture has arrived, and is then never
+// hidden: its sphere is drawn at least STAR_MIN_PX across, so it shrinks with
+// distance down to a small dot and holds there. Being seen is not being a light
+// source -- for that a star system holding it must hold the eye (see
+// Lights_Star_Cull). Tunable.
 static constexpr double STAR_MIN_PX           = 2.0;     // least drawn diameter, pixels
 
 // Default camera frustum. The base vertical FOV assumes a reference viewport
@@ -468,60 +496,7 @@ static void ColorFromKelvin (float fColor, RGB& rgb)
    }
 }
 
-// Map's own vector, as a point (metres).
-static DPOINT3 Map_Point (const RMAP::MAP::MAP_OBJECT::VEC3& vPoint)
-{
-   return { vPoint.dX, vPoint.dY, vPoint.dZ };
-}
-
 // --- Double-precision 4x4 transforms (column-major, translation in adElement[12..14]) ---
-
-// Affine inverse of a column-major TRS matrix (last row 0,0,0,1). Singular
-// input yields identity so a degenerate parent scale cannot collapse the walk.
-static DMATRIX44 Mat4_Inverse (const DMATRIX44& m)
-{
-   DMATRIX44 mInverse = DMATRIX44::Identity ();
-
-   double dA00 = m.adElement[0];
-   double dA01 = m.adElement[4];
-   double dA02 = m.adElement[8];
-   double dA10 = m.adElement[1];
-   double dA11 = m.adElement[5];
-   double dA12 = m.adElement[9];
-   double dA20 = m.adElement[2];
-   double dA21 = m.adElement[6];
-   double dA22 = m.adElement[10];
-
-   double dDet =
-      dA00 * (dA11 * dA22 - dA12 * dA21) -
-      dA01 * (dA10 * dA22 - dA12 * dA20) +
-      dA02 * (dA10 * dA21 - dA11 * dA20);
-
-   if (dDet > 1e-30  ||  dDet < -1e-30)
-   {
-      double dInvDet = 1.0 / dDet;
-
-      mInverse.adElement[0]  = (dA11 * dA22 - dA12 * dA21) * dInvDet;
-      mInverse.adElement[1]  = (dA12 * dA20 - dA10 * dA22) * dInvDet;
-      mInverse.adElement[2]  = (dA10 * dA21 - dA11 * dA20) * dInvDet;
-      mInverse.adElement[4]  = (dA02 * dA21 - dA01 * dA22) * dInvDet;
-      mInverse.adElement[5]  = (dA00 * dA22 - dA02 * dA20) * dInvDet;
-      mInverse.adElement[6]  = (dA01 * dA20 - dA00 * dA21) * dInvDet;
-      mInverse.adElement[8]  = (dA01 * dA12 - dA02 * dA11) * dInvDet;
-      mInverse.adElement[9]  = (dA02 * dA10 - dA00 * dA12) * dInvDet;
-      mInverse.adElement[10] = (dA00 * dA11 - dA01 * dA10) * dInvDet;
-
-      double dTranslateX = m.adElement[12];
-      double dTranslateY = m.adElement[13];
-      double dTranslateZ = m.adElement[14];
-
-      mInverse.adElement[12] = -(mInverse.adElement[0] * dTranslateX + mInverse.adElement[4] * dTranslateY + mInverse.adElement[8]  * dTranslateZ);
-      mInverse.adElement[13] = -(mInverse.adElement[1] * dTranslateX + mInverse.adElement[5] * dTranslateY + mInverse.adElement[9]  * dTranslateZ);
-      mInverse.adElement[14] = -(mInverse.adElement[2] * dTranslateX + mInverse.adElement[6] * dTranslateY + mInverse.adElement[10] * dTranslateZ);
-   }
-
-   return mInverse;
-}
 
 // The frame's average axis scale: the mean length of its three basis columns.
 static double Mat4_Scale (const DMATRIX44& m)
@@ -533,30 +508,12 @@ static double Mat4_Scale (const DMATRIX44& m)
 }
 
 // The frame's rotation: its upper 3x3 with the frame's scale divided out.
-static void Mat4_Basis (const DMATRIX44& m, double adBasis[9])
+static DMATRIX33 Mat4_Basis (const DMATRIX44& m)
 {
    double dScale = Mat4_Scale (m);
    double dInv   = (dScale > 1.0e-300) ? 1.0 / dScale : 0.0;
 
-   for (int j = 0; j < 3; j++)
-   {
-      for (int i = 0; i < 3; i++)
-         adBasis[j * 3 + i] = m.adElement[j * 4 + i] * dInv;
-   }
-}
-
-// The inverse of Mat4_Basis: a rotation as a DMATRIX44 with no translation.
-static DMATRIX44 Mat4_FromBasis (const double adBasis[9])
-{
-   DMATRIX44 m = DMATRIX44::Identity ();
-
-   for (int j = 0; j < 3; j++)
-   {
-      for (int i = 0; i < 3; i++)
-         m.adElement[j * 4 + i] = adBasis[j * 3 + i];
-   }
-
-   return m;
+   return DMATRIX33::Scale ({ dInv, dInv, dInv }) * m.Cartesian ();
 }
 
 // Ray against the panel quad. The quad is anchor + s * dv3AxisX + t * dv3AxisY
@@ -886,33 +843,21 @@ static constexpr double TERRESTRIAL_CULL_MAX = 2.0;
 static constexpr double TERRESTRIAL_CULL_RAISE = 1.08;
 static constexpr double TERRESTRIAL_CULL_EASE  = 0.97;
 
-// Drawable leaf bodies (star / planet / moon / debris) get their own appear /
-// persist thresholds on their true radius. The system thresholds above would
-// load a body's surface only once it is a large disc and drop it while still
-// plainly visible, so a body instead loads and unloads at (nearly) the SAME
-// distance, while it is still a dot of a pixel or two (Earth loads ~7 million
-// km out). The two ratios are kept very close on purpose: the thin gap is just
-// enough hysteresis to stop per-frame Expand/Collapse flicker at the boundary
-// (in absolute terms the band is still ~900 thousand km wide for Earth, far
-// wider than any camera jitter). Tune to taste: a larger load ratio appears
-// nearer/later; a smaller unload ratio persists slightly farther. Keep
-// LOAD >= UNLOAD.
-static constexpr double BODY_LOAD_ANGULAR_RATIO   = 0.0009;   // appear  (~0.10 deg disc, a small dot)
-static constexpr double BODY_UNLOAD_ANGULAR_RATIO = 0.0008;   // vanish  (~0.09 deg disc, just beyond appear)
-
-// Body-bearing SYSTEM nodes (planet / moon / debris systems) are the direct
-// parents of drawable bodies: a planet's body node only exists while its planet
-// system is expanded, and collapsing the system erases the body. With the default
-// system band (0.15 load / 0.01 unload) the parent expands ~15x nearer than it
-// collapses, so a planet pops in already huge but lingers out to a tiny dot --
-// a glaring load/unload asymmetry. These systems therefore get a NEAR-SYMMETRIC
-// band so the body appears and disappears at essentially the same distance. UNLOAD
-// matches the default (where a planet reads as a small dot); LOAD sits just above
-// it -- the thin gap is hysteresis only. (Their own-bound is the satellite-orbit
-// radius, not the body; the body's own BODY_* thresholds still gate when its
-// surface streams once the system is resident.)
-static constexpr double BODY_SYSTEM_LOAD_ANGULAR_RATIO   = 0.011;   // expand (parent reveals its body)
-static constexpr double BODY_SYSTEM_UNLOAD_ANGULAR_RATIO = 0.01;    // collapse (same distance, minus hysteresis)
+// A celestial node is gated on its bounding sphere: its radius (the largest of
+// its bound's semi-axes, never less than the body's own radius) over its
+// distance from the camera, against one ratio for showing and hiding alike.
+//
+// A body (see Celestial_GatedAsBody) loads once it would be big enough to see. A
+// pixel covers the same angle at any window size (the field of view grows with
+// the window's height, see REFERENCE_HEIGHT_PX), about 0.00107 rad, so 0.001 is
+// a disc about two pixels across.
+//
+// Every other celestial node is a container, whose sphere is mostly empty
+// space: a galaxy's looks large long before anything in it could be seen. A
+// container loads as the eye approaches it, once its sphere's radius is a tenth
+// of its distance.
+static constexpr double CELESTIAL_BODY_ANGULAR_RATIO      = 0.001;
+static constexpr double CELESTIAL_CONTAINER_ANGULAR_RATIO = 0.1;
 
 static int64_t s_nGlobalFrameSeq = 0;
 
@@ -1049,9 +994,9 @@ struct SPHERE_BUILD
    DPOINT3                       dp3Position;             // metres
    double                        dRadiusM;             // the surface's own radius, metres
    bool                          bEmissive;
-   bool                          bRoot;                // body may carry the camera (see View_Root)
+   bool                          bRoot;                // body may carry the camera (see View_Anchor)
    bool                          bTerrestrial;         // body is a planet or moon
-   NODE*                         pAnchor = nullptr;    // the body node the camera anchors to (see View_Root)
+   NODE*                         pAnchor = nullptr;    // the body node the camera anchors to (see View_Anchor)
    NODE*                         pNode   = nullptr;    // the surface node, whose resource is its texture
    RGB                           rgbColor;
    DMATRIX44                     mOrient = DMATRIX44::Identity ();   // body orientation (rotation only); ties the texture to the body
@@ -1085,19 +1030,20 @@ struct TRAIL_BUILD
    uint64_t                           qwKey;          // Node_Key of the system node
    RMAP::MAP::MAP_OBJECT_CELESTIAL*   pCelestial;     // the orbiting system; valid while the live lock is held
    DMATRIX44                          mParent;        // parent frame the orbit lives in, counterweight included, metres
-   RMAP::MAP::MAP_OBJECT::QUAT        qOrbit;         // the orbit plane's orientation at ttNow, in the parent frame
+   DQUAT4                             dq4Orbit;       // the orbit plane's orientation at ttNow, in the parent frame
    DPOINT3                            dp3Head;        // the system's world position, metres
    double                             dFactor;        // spread factor on the orbit points
    double                             dScreenFrac;    // tube radius as a fraction of camera distance
    double                             dRatio;         // the system's bound over its parent system's bound (both as authored)
    double                             dSize_Parent;   // the parent system's bound as drawn (spread factor applied), metres
+   bool                               bApparent;      // an orbit outside a star system: shown by its own apparent size (see Orbit_Fade)
+   double                             dSize;          // the system's bound, metres
    RGB                                rgbColor;
 };
 
 // One label gathered during traversal (see Labels_Build): an orbiting
-// system's body, faded like the system's trail, or a star or a region (a star
-// system up to a supercluster), not faded. Labels_Build applies the region
-// rule to all of them.
+// system's body, a star, always full, or a region (a star system up to a
+// supercluster). Labels_Build applies the region rule to all of them.
 struct LABEL_BUILD
 {
    uint64_t                      qwKey;          // Node_Key of pNode, slot 0, with LABEL_KEY
@@ -1105,10 +1051,11 @@ struct LABEL_BUILD
    std::string                   sName;          // UTF-8
    const NODE*                   pBody;          // the body, once streamed in; its drawn sphere places the label
    DPOINT3                       dp3Position;    // pNode's world position, metres, while the body has no sphere
-   bool                          bFade;          // fades with its orbit trail
-   DPOINT3                       dp3Origin;      // fade only: as Orbit_Fade
-   double                        dRatio;         // fade only: as TRAIL_BUILD
-   double                        dSize_Parent;   // fade only: as TRAIL_BUILD
+   bool                          bApparent;      // a moon's or satellite's: as strong as its trail (as TRAIL_BUILD)
+   bool                          bDepth;         // any other but a star's: as bright as it looks large (see Inside_Fade)
+   DPOINT3                       dp3Origin;      // bApparent only: the parent system's centre, metres
+   double                        dSize_Parent;   // bApparent only: as TRAIL_BUILD
+   double                        dSize;          // pNode's bound, metres
 };
 
 struct GUIDE_BUILD
@@ -1140,6 +1087,7 @@ struct LIGHT_BUILD
    double                        dWorldScale   = 1.0;                    // accumulated linear scale at the light's node frame
    bool                          bCompensate   = true;                   // apply worldScale^2 falloff invariance to a point/spot light
    bool                          bStar         = false;                  // engine-generated star light: always global; intensity from the camera's distance (see flatten)
+   NODE*                         pNode_Star    = nullptr;                // a star light's star body, whose star systems decide whether it lights (see Lights_Star_Cull)
    int                           eType         = LIGHT_DATA::kPOINT;
    float                         fOpeningAngle = 0.0f;                   // spot cone opening, radians
    float                         fFalloffAngle = 0.0f;                   // spot cone penumbra, radians
@@ -1377,6 +1325,41 @@ static bool Node_IsRegion (NODE* pNode)
       &&  (nSubtype == 0  ||  nSubtype == 255);
 }
 
+// A celestial type gated as a body: something drawn (a star, planet, moon,
+// debris, satellite or transport), or the system wrapped around one. A body
+// exists only once its system is loaded, and a system's bound can be as small
+// as its body (Mercury System's is Mercury), so the system must load as early
+// as its body could be seen. Every other celestial type is a container.
+static bool Celestial_GatedAsBody (int nType)
+{
+   return nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_STAR
+      ||  nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_PLANETSYSTEM
+      ||  nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_PLANET
+      ||  nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_MOONSYSTEM
+      ||  nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_MOON
+      ||  nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_DEBRISSYSTEM
+      ||  nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_DEBRIS
+      ||  nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_SATELLITESYSTEM
+      ||  nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_SATELLITE
+      ||  nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_TRANSPORT;
+}
+
+// A sub-container: a container with a subtype above 0 (255 is an attachment
+// point, not a sub-container) whose parent is the same type with subtype 0,
+// such as a star subsystem of a star system or a sub-sector of a sector. It
+// divides its parent rather than holding space of its own, so it loads
+// whenever its parent is loaded.
+static bool Node_IsSubContainer (NODE* pNode)
+{
+   NODE* pParent  = pNode ? pNode->Parent () : nullptr;
+   int   nType    = Node_CelestialType (pNode);
+   int   nSubtype = pNode ? pNode->Subtype () : 0;
+
+   return pParent  &&  nType >= 0  &&  !Celestial_GatedAsBody (nType)
+      &&  nSubtype > 0  &&  nSubtype != 255
+      &&  Node_CelestialType (pParent) == nType  &&  pParent->Subtype () == 0;
+}
+
 // The shift a system node applies to each of its children so that its origin is
 // its barycentre (see MAP_OBJECT_CELESTIAL::Counterweight), added to a child's
 // position after spread. Map balances the children's true positions; spread
@@ -1386,8 +1369,8 @@ static bool Node_IsRegion (NODE* pNode)
 // share one. Zero under anything that is not such a system.
 static DVECTOR3 Node_Counterweight (NODE* pNode, int64_t ttNow, double dSpread)
 {
-   RMAP::MAP::MAP_OBJECT::VEC3 vShift = { 0.0, 0.0, 0.0 };
-   RMAP::MAP::MAP_OBJECT*      pObj   = pNode ? pNode->Map_Object () : nullptr;
+   DVECTOR3               dv3Shift = { 0.0, 0.0, 0.0 };
+   RMAP::MAP::MAP_OBJECT* pObj     = pNode ? pNode->Map_Object () : nullptr;
 
    if (pObj  &&  pObj->m_wClass == RMAP::MAP::MAP_OBJECT_CLASS_CELESTIAL  &&  static_cast<RMAP::MAP::MAP_OBJECT_CELESTIAL*> (pObj)->IsCounterweight ())
    {
@@ -1396,7 +1379,7 @@ static DVECTOR3 Node_Counterweight (NODE* pNode, int64_t ttNow, double dSpread)
          NODE* pChild = pNode->Child (static_cast<int> (n));
 
          return pChild ? pChild->Map_Object () : nullptr;
-      }, vShift);
+      }, dv3Shift);
 
       int    nType   = Node_CelestialType (pNode);
       double dFactor = 1.0;
@@ -1420,10 +1403,10 @@ static DVECTOR3 Node_Counterweight (NODE* pNode, int64_t ttNow, double dSpread)
          }
       }
 
-      vShift = vShift * dFactor;
+      dv3Shift *= dFactor;
    }
 
-   return { vShift.dX, vShift.dY, vShift.dZ };
+   return dv3Shift;
 }
 
 // nType is pNode's own celestial type (its children's parent type), or -1.
@@ -1442,29 +1425,22 @@ static double Node_ExtentMeasured (NODE* pNode, int nType, const DMATRIX44& mWor
          RMAP::MAP::MAP_OBJECT_POD ChildPod;
          pChildObj->GetPOD (ChildPod);
 
-         DVECTOR3   dv3Position;
-         DQUAT4     dq4Rotation;
-         DDIAGONAL3 dd3Scale;
-
-         pChildObj->Position (ttNow, dv3Position.dX, dv3Position.dY, dv3Position.dZ);
-         pChildObj->Rotation (ttNow, dq4Rotation.dX, dq4Rotation.dY, dq4Rotation.dZ, dq4Rotation.dW);
-         pChildObj->Scale (dd3Scale.dX, dd3Scale.dY, dd3Scale.dZ);
+         DVECTOR3   dv3Position = pChildObj->Position (ttNow).Vector ();
+         DQUAT4     dq4Rotation = pChildObj->Rotation (ttNow);
+         DDIAGONAL3 dd3Scale    = pChildObj->Scale ();
 
          dv3Position = dv3Position * Spread_Factor (pChildObj, ChildPod.Type.bType, nType, dSpread) + dv3Shift;
 
          DMATRIX44 mChild = mWorld * DMATRIX44::Compose (dv3Position.Point (), dq4Rotation, dd3Scale);
 
-         double dOffsetX = mChild.adElement[12] - dp3World.dX;
-         double dOffsetY = mChild.adElement[13] - dp3World.dY;
-         double dOffsetZ = mChild.adElement[14] - dp3World.dZ;
-         double dOffset  = std::sqrt (dOffsetX * dOffsetX + dOffsetY * dOffsetY + dOffsetZ * dOffsetZ);
+         double dOffset = DPOINT3 { mChild.adElement[12], mChild.adElement[13], mChild.adElement[14] }.Distance (dp3World);
 
          const double* d3Child      = ChildPod.Bound.d3Max;
          double        dChildExtent = Bound_Box_Radius (d3Child);
 
          if (pChildObj->m_wClass == RMAP::MAP::MAP_OBJECT_CLASS_CELESTIAL)
          {
-            dChildExtent = 0.5 * std::sqrt (d3Child[0] * d3Child[0] + d3Child[1] * d3Child[1] + d3Child[2] * d3Child[2]);
+            dChildExtent = std::max (std::max (d3Child[0], d3Child[1]), d3Child[2]);
 
             double dRadius = static_cast<RMAP::MAP::MAP_OBJECT_CELESTIAL*> (pChildObj)->Radius ();
             if (dRadius > dChildExtent)
@@ -1508,18 +1484,14 @@ static DMATRIX44 Node_LocalTRS (NODE* pNode, int64_t ttNow, double dSpread)
       pObj->GetPOD (Pod);
 
       DVECTOR3   dv3Position = { 0.0, 0.0, 0.0 };
-      DQUAT4     dq4Rotation = { 0.0, 0.0, 0.0, 1.0 };
-      DDIAGONAL3 dd3Scale    = { 1.0, 1.0, 1.0 };
+      DQUAT4     dq4Rotation = DQUAT4::Identity ();
+      DDIAGONAL3 dd3Scale    = pObj->Scale ();
 
       if (!Node_IsRoot (pNode))
       {
-         pObj->Position (ttNow, dv3Position.dX, dv3Position.dY, dv3Position.dZ);
-         pObj->Rotation (ttNow, dq4Rotation.dX, dq4Rotation.dY, dq4Rotation.dZ, dq4Rotation.dW);
-
-         dv3Position = dv3Position * Spread_Factor (pObj, Pod.Type.bType, Node_CelestialType (pNode->Parent ()), dSpread) + Node_Counterweight (pNode->Parent (), ttNow, dSpread);
+         dv3Position = pObj->Position (ttNow).Vector () * Spread_Factor (pObj, Pod.Type.bType, Node_CelestialType (pNode->Parent ()), dSpread) + Node_Counterweight (pNode->Parent (), ttNow, dSpread);
+         dq4Rotation = pObj->Rotation (ttNow);
       }
-
-      pObj->Scale (dd3Scale.dX, dd3Scale.dY, dd3Scale.dZ);
 
       mLocal = DMATRIX44::Compose (dv3Position.Point (), dq4Rotation, dd3Scale);
    }
@@ -1550,10 +1522,7 @@ static void Spread_Point_Container (NODE* pNode, const DMATRIX44& mTrue, const D
             pObj->GetPOD (Pod);
 
             double dRadius = std::max (std::max (std::max (Pod.Bound.d3Max[0], Pod.Bound.d3Max[1]), Pod.Bound.d3Max[2]), static_cast<RMAP::MAP::MAP_OBJECT_CELESTIAL*> (pObj)->Radius ());
-            double dDx     = mTrue_Node.adElement[12] - dp3Point.dX;
-            double dDy     = mTrue_Node.adElement[13] - dp3Point.dY;
-            double dDz     = mTrue_Node.adElement[14] - dp3Point.dZ;
-            double dDist   = std::sqrt (dDx * dDx + dDy * dDy + dDz * dDz);
+            double dDist   = DPOINT3 { mTrue_Node.adElement[12], mTrue_Node.adElement[13], mTrue_Node.adElement[14] }.Distance (dp3Point);
 
             if (dRadius > 0.0  &&  dDist <= dRadius  &&  (dContainer < 0.0  ||  dRadius < dContainer))
             {
@@ -1587,7 +1556,7 @@ static DPOINT3 Spread_Point (NODE* pSomRoot, int64_t ttNow, double dSpread, cons
 
    Spread_Point_Container (pSomRoot, DMATRIX44::Identity (), DMATRIX44::Identity (), ttNow, dSpread, dp3Point, mTrue_Container, mSpread_Container, dContainer);
 
-   return mSpread_Container * (Mat4_Inverse (mTrue_Container) * dp3Point);
+   return mSpread_Container * (mTrue_Container.Inverse () * dp3Point);
 }
 
 // Strips scale and translation from a world transform, leaving the pure
@@ -1596,20 +1565,17 @@ static DPOINT3 Spread_Point (NODE* pSomRoot, int64_t ttNow, double dSpread, cons
 // texture by the body's own frame instead of the render-space axes.
 static DMATRIX44 Mat4_OrientOnly (const DMATRIX44& m)
 {
-   DMATRIX44 mOrient = DMATRIX44::Identity ();
+   DMATRIX33 dm33Orient = m.Cartesian ();
+   DVECTOR3  dv3X       = dm33Orient.Column (0);
+   DVECTOR3  dv3Y       = dm33Orient.Column (1);
+   DVECTOR3  dv3Z       = dm33Orient.Column (2);
 
-   double dLenX = std::sqrt (m.adElement[0] * m.adElement[0]  +  m.adElement[1] * m.adElement[1]  +  m.adElement[2]  * m.adElement[2]);
-   double dLenY = std::sqrt (m.adElement[4] * m.adElement[4]  +  m.adElement[5] * m.adElement[5]  +  m.adElement[6]  * m.adElement[6]);
-   double dLenZ = std::sqrt (m.adElement[8] * m.adElement[8]  +  m.adElement[9] * m.adElement[9]  +  m.adElement[10] * m.adElement[10]);
+   if (dv3X.Length () > 1.0e-12  &&  dv3Y.Length () > 1.0e-12  &&  dv3Z.Length () > 1.0e-12)
+      dm33Orient = DMATRIX33::Basis (dv3X.Unit (), dv3Y.Unit (), dv3Z.Unit ());
+   else
+      dm33Orient = DMATRIX33::Identity ();
 
-   if (dLenX > 1.0e-12  &&  dLenY > 1.0e-12  &&  dLenZ > 1.0e-12)
-   {
-      mOrient.adElement[0] = m.adElement[0] / dLenX;   mOrient.adElement[1] = m.adElement[1] / dLenX;   mOrient.adElement[2]  = m.adElement[2]  / dLenX;
-      mOrient.adElement[4] = m.adElement[4] / dLenY;   mOrient.adElement[5] = m.adElement[5] / dLenY;   mOrient.adElement[6]  = m.adElement[6]  / dLenY;
-      mOrient.adElement[8] = m.adElement[8] / dLenZ;   mOrient.adElement[9] = m.adElement[9] / dLenZ;   mOrient.adElement[10] = m.adElement[10] / dLenZ;
-   }
-
-   return mOrient;
+   return dm33Orient.Homogeneous ();
 }
 
 // One straight guide, from dp3Origin + dv3Dir * dFrom to dp3Origin + dv3Dir * dTo.
@@ -1772,11 +1738,10 @@ static int Guide_Arcs (const GUIDE_BUILD& Guide_Build, GUIDE_ARC aArc[3])
       const DVECTOR3& dv3Y      = Guide_Build.dv3AxisY;
       const DVECTOR3& dv3Z      = Guide_Build.dv3AxisZ;
       double          dRadius   = Guide_Build.dRadiusM * GUIDE_SURFACE_LIFT;
-      double          dHalfPi   = TWO_PI * 0.25;
 
-      aArc[0] = { dp3Center, dv3X, dv3Y, dRadius, 0.0,      TWO_PI,                 GUIDE_SEGMENTS,     GUIDE_RGB_EQUATOR,      5 };
-      aArc[1] = { dp3Center, dv3X, dv3Z, dRadius, -dHalfPi, dHalfPi,                GUIDE_SEGMENTS / 2, GUIDE_RGB_MERIDIAN_0,   6 };
-      aArc[2] = { dp3Center, dv3X, dv3Z, dRadius, dHalfPi,  dHalfPi + TWO_PI * 0.5, GUIDE_SEGMENTS / 2, GUIDE_RGB_MERIDIAN_180, 7 };
+      aArc[0] = { dp3Center, dv3X, dv3Y, dRadius, 0.0,      TWO_PI,         GUIDE_SEGMENTS,     GUIDE_RGB_EQUATOR,      5 };
+      aArc[1] = { dp3Center, dv3X, dv3Z, dRadius, -HALF_PI, HALF_PI,        GUIDE_SEGMENTS / 2, GUIDE_RGB_MERIDIAN_0,   6 };
+      aArc[2] = { dp3Center, dv3X, dv3Z, dRadius, HALF_PI,  HALF_PI + PI,   GUIDE_SEGMENTS / 2, GUIDE_RGB_MERIDIAN_180, 7 };
       nArc = 3;
    }
 
@@ -1890,7 +1855,7 @@ static void Guides_Build (const GUIDE_BUILD& Guide_Build, const DPOINT3& dp3Eye,
 // A body's drawn diameter in pixels; from inside, the body spans a half turn.
 static double Sphere_Pixels (double dRadius, double dEye, double dPixelPerRad)
 {
-   double dAngle = TWO_PI * 0.5;
+   double dAngle = PI;
 
    if (dEye > dRadius)
       dAngle = 2.0 * std::asin (dRadius / dEye);
@@ -1931,18 +1896,14 @@ static const uint8_t* Resource_Texture (VIEWPORT::COMPOSITOR_STATE& rState, RESO
 
 // The X, Y, Z and barycenter directions a body's guides are drawn along; for an
 // orbit, the equinox direction in place of the barycenter's.
-static void Guide_Axes (const GUIDE_BUILD& Guide_Build, double adAxis[12])
+static void Guide_Axes (const GUIDE_BUILD& Guide_Build, DVECTOR3 adv3Axis[4])
 {
-   const DVECTOR3* apdv3Axis[4] = { &Guide_Build.dv3AxisX, &Guide_Build.dv3AxisY, &Guide_Build.dv3AxisZ, Guide_Build.bOrbit ? &Guide_Build.dv3EquinoxDir : &Guide_Build.dv3BaryDir };
-   bool            bFourth      = Guide_Build.bOrbit ? Guide_Build.bEquinox : Guide_Build.bBary;
+   bool bFourth = Guide_Build.bOrbit ? Guide_Build.bEquinox : Guide_Build.bBary;
 
-   for (int i = 0; i < 4; i++)
-   {
-      bool bAxis = (i < 3  ||  bFourth);
-      adAxis[i * 3 + 0] = bAxis ? apdv3Axis[i]->dX : 0.0;
-      adAxis[i * 3 + 1] = bAxis ? apdv3Axis[i]->dY : 0.0;
-      adAxis[i * 3 + 2] = bAxis ? apdv3Axis[i]->dZ : 0.0;
-   }
+   adv3Axis[0] = Guide_Build.dv3AxisX;
+   adv3Axis[1] = Guide_Build.dv3AxisY;
+   adv3Axis[2] = Guide_Build.dv3AxisZ;
+   adv3Axis[3] = !bFourth ? DVECTOR3 { 0.0, 0.0, 0.0 } : Guide_Build.bOrbit ? Guide_Build.dv3EquinoxDir : Guide_Build.dv3BaryDir;
 }
 
 // How far a body's, orbit's or system's guides reach from their centre: a
@@ -2013,15 +1974,18 @@ static void Guides_Orbit_Nearest (std::vector<GUIDE_BUILD>& aGuide_Build, const 
 // its length times the thickness fraction, which shows most at the nearest
 // point; it also moves where the guides pack their points. dNear is the
 // guides' nearest distance to the eye (Guide_Near). Metres.
-static double Guide_Error (const VIEWPORT::COMPOSITOR_STATE::SURFACE_CACHE& Surface_Cache, const DPOINT3& dp3Center, const double adAxis[12], double dReach, const DPOINT3& dp3Eye, double dNear, double dScreenFrac, double dPixelPerRad)
+static double Guide_Error (const VIEWPORT::COMPOSITOR_STATE::SURFACE_CACHE& Surface_Cache, const DPOINT3& dp3Center, const DVECTOR3 adv3Axis[4], double dReach, const DPOINT3& dp3Eye, double dNear, double dScreenFrac, double dPixelPerRad)
 {
    double dError = CURVE_UNBUILT_PX;
 
    if (!Surface_Cache.aGuide.empty ()  &&  dNear > 0.0)
    {
       double dTurn = 0.0;
-      for (int i = 0; i < 12; i++)
-         dTurn = std::max (dTurn, std::fabs (adAxis[i] - Surface_Cache.adAxis[i]));
+      for (int i = 0; i < 4; i++)
+      {
+         DVECTOR3 dv3Turn = adv3Axis[i] - Surface_Cache.adv3Axis[i];
+         dTurn = std::max ({ dTurn, std::fabs (dv3Turn.dX), std::fabs (dv3Turn.dY), std::fabs (dv3Turn.dZ) });
+      }
 
       double dMove    = dp3Center.Distance (Surface_Cache.dp3Center) + dTurn * dReach + std::fabs (dReach - Surface_Cache.dReach);
       double dShapePx = dMove / dNear * dPixelPerRad;
@@ -2033,25 +1997,63 @@ static double Guide_Error (const VIEWPORT::COMPOSITOR_STATE::SURFACE_CACHE& Surf
    return dError;
 }
 
-// An orbit's strength, 0 (not drawn) to 1, from the camera's distance to the
-// parent system's centre vOrigin (see TRAIL_FADE_*); dRatio and dSize_Parent
-// as TRAIL_BUILD. Its trail and its guides share it. Metres.
-static double Orbit_Fade (const DPOINT3& dp3Origin, double dRatio, double dSize_Parent, const DPOINT3& dp3Eye)
+// How strongly something shows by its apparent size, 0 to 1: its bound dSize
+// over its distance from the camera, 1 from dFull up, falling linearly in the
+// logarithm to 0 dDecades decades below. 0 without a bound. Metres.
+static double Apparent_Fade (const DPOINT3& dp3Position, double dSize, const DPOINT3& dp3Eye, double dFull, double dDecades)
 {
-   double dLead  = TRAIL_LEAD_MIN;
-   double dFade  = 0.0;
-   double dEye   = dp3Eye.Distance (dp3Origin);
-   double dFull  = dSize_Parent;
+   double dFade = 0.0;
 
-   if (dRatio > 0.0)
-      dLead = std::min (std::max (1.0 + std::log10 (dRatio / TRAIL_RATIO_REF) / TRAIL_RATIO_DECADES, TRAIL_LEAD_MIN), 1.0);
+   if (dSize > 0.0)
+   {
+      double dEye = std::max (dp3Eye.Distance (dp3Position), dSize);
 
-   double dStart = dFull * (1.0 + dLead);
+      dFade = std::min (std::max (1.0 + std::log10 (dSize / dEye / dFull) / dDecades, 0.0), 1.0);
+   }
 
-   if (dEye <= dFull)
-      dFade = 1.0;
-   else if (dEye < dStart)
-      dFade = (dStart - dEye) / (dStart - dFull);
+   return dFade;
+}
+
+// How strongly something shows inside the container that holds it, from
+// INSIDE_FADE_MIN to 1, by its apparent size (see INSIDE_*). Metres.
+static double Inside_Fade (const DPOINT3& dp3Position, double dSize, const DPOINT3& dp3Eye)
+{
+   return INSIDE_FADE_MIN + (1.0 - INSIDE_FADE_MIN) * Apparent_Fade (dp3Position, dSize, dp3Eye, INSIDE_APPARENT_FULL, INSIDE_APPARENT_DECADES);
+}
+
+// An orbit's strength, 0 (not drawn) to 1 (see TRAIL_FADE_STEPS). In a star
+// system, from the camera's distance to the parent system's centre dp3Origin,
+// with dRatio and dSize_Parent as TRAIL_BUILD; otherwise (bApparent) from the
+// apparent size of the orbiting system, at dp3Head with bound dSize, by
+// Inside_Fade while the camera is within dSize_Parent of dp3Origin. Its
+// trail, its label and its guides share it. Metres.
+static double Orbit_Fade (const DPOINT3& dp3Origin, double dRatio, double dSize_Parent, bool bApparent, const DPOINT3& dp3Head, double dSize, const DPOINT3& dp3Eye)
+{
+   double dFade = 0.0;
+
+   if (bApparent)
+   {
+      if (dp3Eye.Distance (dp3Origin) <= dSize_Parent)
+         dFade = Inside_Fade (dp3Head, dSize, dp3Eye);
+      else
+         dFade = Apparent_Fade (dp3Head, dSize, dp3Eye, ORBIT_APPARENT_FULL, ORBIT_APPARENT_DECADES);
+   }
+   else
+   {
+      double dLead = TRAIL_LEAD_MIN;
+      double dEye  = dp3Eye.Distance (dp3Origin);
+      double dFull = dSize_Parent;
+
+      if (dRatio > 0.0)
+         dLead = std::min (std::max (1.0 + std::log10 (dRatio / TRAIL_RATIO_REF) / TRAIL_RATIO_DECADES, TRAIL_LEAD_MIN), 1.0);
+
+      double dStart = dFull * (1.0 + dLead);
+
+      if (dEye <= dFull)
+         dFade = 1.0;
+      else if (dEye < dStart)
+         dFade = (dStart - dEye) / (dStart - dFull);
+   }
 
    return std::round (dFade * TRAIL_FADE_STEPS) / TRAIL_FADE_STEPS;
 }
@@ -2060,7 +2062,7 @@ static double Trail_Fade (const TRAIL_BUILD& Trail_Build, const DPOINT3& dp3Eye)
 {
    DPOINT3 dp3Origin = { Trail_Build.mParent.adElement[12], Trail_Build.mParent.adElement[13], Trail_Build.mParent.adElement[14] };
 
-   return Orbit_Fade (dp3Origin, Trail_Build.dRatio, Trail_Build.dSize_Parent, dp3Eye);
+   return Orbit_Fade (dp3Origin, Trail_Build.dRatio, Trail_Build.dSize_Parent, Trail_Build.bApparent, Trail_Build.dp3Head, Trail_Build.dSize, dp3Eye);
 }
 
 // How far, in pixels, a drawn trail is from the trail a rebuild would draw now.
@@ -2080,12 +2082,11 @@ static double Trail_Error (const TRAIL_BUILD& Trail_Build, const VIEWPORT::COMPO
       DPOINT3  dp3Origin = { Trail_Build.mParent.adElement[12], Trail_Build.mParent.adElement[13], Trail_Build.mParent.adElement[14] };
       DVECTOR3 dv3Head   = { Trail_Build.dp3Head.dX - dp3Origin.dX, Trail_Build.dp3Head.dY - dp3Origin.dY, Trail_Build.dp3Head.dZ - dp3Origin.dZ };
 
-      double adBasis[9];
-      Mat4_Basis (Trail_Build.mParent, adBasis);
+      DMATRIX33 dm33Basis = Mat4_Basis (Trail_Build.mParent);
 
       double dTurn = 0.0;
       for (int i = 0; i < 9; i++)
-         dTurn = std::max (dTurn, std::fabs (adBasis[i] - Trail_Cache.adBasis[i]));
+         dTurn = std::max (dTurn, std::fabs (dm33Basis.adElement[i] - Trail_Cache.dm33Basis.adElement[i]));
 
       double dShift   = dp3Eye.Distance (Trail_Cache.dp3Eye);
       double dNearWas = std::max (Trail_Cache.dEyeNear, 1.0e-6);
@@ -2130,7 +2131,7 @@ static TRAIL_POINT Trail_Point (const TRAIL_BUILD& Trail_Build, int64_t ttNow, d
    TRAIL_POINT Point;
    Point.dE          = dE;
    Point.dT          = dT;
-   Point.dp3Position = Trail_Build.mParent * Map_Point (Trail_Build.pCelestial->OrbitTrailPoint (dE, Trail_Build.qOrbit) * Trail_Build.dFactor);
+   Point.dp3Position = Trail_Build.mParent * (Trail_Build.pCelestial->OrbitTrailPoint (dE, Trail_Build.dq4Orbit).Vector () * Trail_Build.dFactor).Point ();
 
    return Point;
 }
@@ -2211,7 +2212,7 @@ static void Trail_Compute (const TRAIL_BUILD& Trail_Build, int64_t ttNow, double
    Trail_Cache.dFactor      = Trail_Build.dFactor;
    Trail_Cache.dTrailLength = dTrailLength;
    Trail_Cache.bBuilt       = true;
-   Mat4_Basis (Trail_Build.mParent, Trail_Cache.adBasis);
+   Trail_Cache.dm33Basis    = Mat4_Basis (Trail_Build.mParent);
 }
 
 // Decides each gathered trail's strength, rebuilds the most-drifted visible
@@ -2481,7 +2482,7 @@ static void Tile_Frustum (const DPOINT3& dp3Eye, const CAMERA_DATA& Camera, TILE
    DVECTOR3 dv3Up      = Camera_ScreenUp (Camera.dv3Direction, Camera.dv3Up);
    DVECTOR3 dv3Right   = Vec3_Unit (dv3Forward.Cross (dv3Up), { 0.0, 1.0, 0.0 });
    // A few degrees past the screen, so a tile starts loading before a turn brings it in.
-   double   dPad    = 8.0 * 3.14159265358979323846 / 180.0;
+   double   dPad    = 8.0 * DEG_TO_RAD;
    double   dHalfY  = std::min (static_cast<double> (Camera.fFovY) * 0.5 + dPad, 1.5);
    double   dHalfX  = std::atan (std::tan (static_cast<double> (Camera.fFovY) * 0.5) * static_cast<double> (Camera.fAspect)) + dPad;
    double   dTanY   = std::tan (dHalfY);
@@ -2616,7 +2617,6 @@ static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset
    TILE_HOLD_MAP& mapHold    = rState.m_mapHold_Tile[pNode];
    TILE_QUERY     Query;
    std::vector<TILESET_DRAW> aDraw;
-   double         adEye[3]   = { dp3Eye.dX, dp3Eye.dY, dp3Eye.dZ, };
    double         dReach     = 0.0;
    int            nLoading   = 0;
 
@@ -2626,7 +2626,7 @@ static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset
    Query.pmapHold = &mapHold;
    Query.tpNow    = std::chrono::steady_clock::now ();
 
-   Tileset_Select (Tileset, Model_Build.mWorld, adEye, dPixelPerRad, Body_Occluder (pNode), dAltitude, pFrustum, Tile_Content, Tile_Held, &Query, aDraw, &dReach, bStreaming);
+   Tileset_Select (Tileset, Model_Build.mWorld, &dp3Eye, dPixelPerRad, Body_Occluder (pNode), dAltitude, pFrustum, Tile_Content, Tile_Held, &Query, aDraw, &dReach, bStreaming);
    if (dReach > dMaxReach)
       dMaxReach = dReach;
 
@@ -2674,10 +2674,7 @@ static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset
 
       for (const MESH_DATA& draw : pModel->aMesh)
       {
-         DMATRIX44 mLocal;
-
-         for (int j = 0; j < 16; j++)
-            mLocal.adElement[j] = draw.mWorld.afElement[j];
+         DMATRIX44 mLocal = draw.mWorld.Double ();
 
          MESH_BUILD mb;
          mb.mWorld         = mTile * mLocal;
@@ -2704,8 +2701,7 @@ static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset
                   DMATRIX44 mLocal_Cut;
                   DMATRIX44 mWorld_Cut;
 
-                  for (int j = 0; j < 16; j++)
-                     mLocal_Cut.adElement[j] = pModel->aMesh[nCut].mWorld.afElement[j];
+                  mLocal_Cut = pModel->aMesh[nCut].mWorld.Double ();
 
                   mWorld_Cut = mTile * mLocal_Cut;
                   Tile.aCut[nCut] = std::make_unique<CUT_MESH> ();
@@ -2747,7 +2743,7 @@ static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset
          // Relative to the tileset node. The node turns with its parent, and a
          // world matrix saved from this frame would stay put while the Earth
          // turned, so the tile would sweep off to the west.
-         Tile.mDrawn       = Mat4_Inverse (Model_Build.mWorld) * Draw.mWorld;
+         Tile.mDrawn       = Model_Build.mWorld.Inverse () * Draw.mWorld;
          Tile.bDrawnZUp    = Draw.bContentZUp;
       }
    }
@@ -2861,7 +2857,7 @@ static void External_Emit (NODE* pNode, const GLTF_RENDER_MODEL* pModel, const D
 
                if (!bAsk)
                {
-                  DPOINT3 dp3Center = { draw.aCenter[0], draw.aCenter[1], draw.aCenter[2] };
+                  DPOINT3 dp3Center = draw.dp3Center;
                   const double dMinPx = MODEL_MIN_PX * (bHeld ? PIXEL_GATE_HYSTERESIS : 1.0);
 
                   dp3Center = mParent * dp3Center;
@@ -2886,10 +2882,7 @@ static void External_Emit (NODE* pNode, const GLTF_RENDER_MODEL* pModel, const D
 
                      for (const MESH_DATA& src : pChild->aMesh)
                      {
-                        DMATRIX44 mLocal;
-
-                        for (int n = 0; n < 16; n++)
-                           mLocal.adElement[n] = src.mWorld.afElement[n];
+                        DMATRIX44 mLocal = src.mWorld.Double ();
 
                         MESH_BUILD mb;
 
@@ -2978,8 +2971,7 @@ static void Model_Emit (const MODEL_BUILD& Model_Build, VIEWPORT::COMPOSITOR_STA
          DMATRIX44 mLocal;
          if (draw.nSkin >= 0  ||  !pNode->MeshWorld (nDrawIx, mLocal))
          {
-            for (int j = 0; j < 16; j++)
-               mLocal.adElement[j] = draw.mWorld.afElement[j];
+            mLocal = draw.mWorld.Double ();
          }
 
          MESH_BUILD mb;
@@ -3132,21 +3124,18 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
       // mid-walk. Requests are idempotent -- MapSvc dedups, and non-map containers
       // no-op.
       {
-         double dEyeX = dp3World.dX - dp3EyeMetre.dX;
-         double dEyeY = dp3World.dY - dp3EyeMetre.dY;
-         double dEyeZ = dp3World.dZ - dp3EyeMetre.dZ;
-         double dDist = std::sqrt (dEyeX * dEyeX + dEyeY * dEyeY + dEyeZ * dEyeZ);
+         double dDist = dp3World.Distance (dp3EyeMetre);
 
          // Node radius in metres. A terrestrial or physical node's box stands on
-         // its origin (see Bound_Box_Radius); celestial bodies instead carry their
-         // size in Radius(). Take the larger so both geometry-bearing and
-         // celestial nodes get a meaningful size.
+         // its origin (see Bound_Box_Radius); a celestial node's bound is three
+         // semi-axes, so its sphere is the largest of them, never less than the
+         // body's own Radius().
          const double* d3Ext   = Pod.Bound.d3Max;
          double        dExtent = Bound_Box_Radius (d3Ext);
 
          if (pObj->m_wClass == RMAP::MAP::MAP_OBJECT_CLASS_CELESTIAL)
          {
-            dExtent = 0.5 * std::sqrt (d3Ext[0] * d3Ext[0] + d3Ext[1] * d3Ext[1] + d3Ext[2] * d3Ext[2]);
+            dExtent = std::max (std::max (d3Ext[0], d3Ext[1]), d3Ext[2]);
 
             double dRadius = static_cast<RMAP::MAP::MAP_OBJECT_CELESTIAL*> (pObj)->Radius ();
             if (dRadius > dExtent)
@@ -3187,44 +3176,29 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
          }
 
          // A STAR anchors its own system: its visible disk is its SURFACE child,
-         // which only streams once the star is expanded. Gating that on angular
-         // size fails -- a star's radius over any in-system viewing distance sits
-         // far below the load ratio (the Sun must be within ~6.7 solar radii,
-         // ~0.03 AU, before it crosses 0.15), so the disk would never appear. So a
-         // star is forced always-visible (and never self-unloads) whenever it is
-         // resident -- i.e. whenever its parent system is expanded enough to have
-         // streamed it in. A star system (and a star subsystem) is treated the
-         // same way, so its stars stream in from any distance: a star is seen by
-         // its light long after a lit body its size would be too small to see.
-         // Flying away collapses the galaxy (which Node_Closes its systems and
-         // their stars with it), so this never pins a star resident forever.
-         bool bIsStar = (pObj->m_wClass == RMAP::MAP::MAP_OBJECT_CLASS_CELESTIAL
-                     && (Pod.Type.bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_STAR
-                     ||  Pod.Type.bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_STARSYSTEM));
+         // which only streams once the star is expanded. A star is seen by the
+         // light it emits long after a ball its size would be too small to see
+         // (from Pluto the Sun's disk is far under the ratio, its light is not),
+         // so a star is forced always-visible (and never self-unloads) whenever
+         // it is resident -- i.e. whenever its star system is expanded -- and its
+         // surface is drawn no smaller than STAR_MIN_PX. A sub-container
+         // (Node_IsSubContainer) is forced the same way. A star system is gated
+         // by its size like any other node, and collapsing a system closes its
+         // stars and sub-containers with it.
+         bool bForced = (nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_STAR)  ||  Node_IsSubContainer (pNode);
 
-         // Drawable leaf bodies (star / planet / moon / debris) and the systems
-         // that hold them use the dedicated BODY_* thresholds; every other node
-         // keeps the standard proximity thresholds. dAngularRatio is
+         // A celestial body shows and hides at CELESTIAL_BODY_ANGULAR_RATIO,
+         // any other celestial node at CELESTIAL_CONTAINER_ANGULAR_RATIO;
+         // terrestrial tiles use the adaptive cull; every other node keeps the
+         // standard proximity thresholds. dAngularRatio is
          // PROXIMITY_LOAD_ANGULAR_RATIO threaded in from the caller.
          double dLoadRatio   = dAngularRatio;
          double dUnloadRatio = PROXIMITY_UNLOAD_ANGULAR_RATIO;
 
-         if (pObj->m_wClass == RMAP::MAP::MAP_OBJECT_CLASS_CELESTIAL
-         && (Pod.Type.bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_STAR
-         ||  Pod.Type.bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_PLANET
-         ||  Pod.Type.bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_MOON
-         ||  Pod.Type.bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_DEBRIS))
+         if (nType >= 0)
          {
-            dLoadRatio   = BODY_LOAD_ANGULAR_RATIO;
-            dUnloadRatio = BODY_UNLOAD_ANGULAR_RATIO;
-         }
-         else if (pObj->m_wClass == RMAP::MAP::MAP_OBJECT_CLASS_CELESTIAL
-              && (Pod.Type.bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_PLANETSYSTEM
-              ||  Pod.Type.bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_MOONSYSTEM
-              ||  Pod.Type.bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_DEBRISSYSTEM))
-         {
-            dLoadRatio   = BODY_SYSTEM_LOAD_ANGULAR_RATIO;
-            dUnloadRatio = BODY_SYSTEM_UNLOAD_ANGULAR_RATIO;
+            dLoadRatio   = Celestial_GatedAsBody (nType) ? CELESTIAL_BODY_ANGULAR_RATIO : CELESTIAL_CONTAINER_ANGULAR_RATIO;
+            dUnloadRatio = dLoadRatio;
          }
          else if (pObj->m_wClass == RMAP::MAP::MAP_OBJECT_CLASS_TERRESTRIAL)
          {
@@ -3237,11 +3211,11 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
 
          // Visible when the eye is inside the node's radius, or the node subtends
          // more than the load ratio. Unload only when outside the radius AND under
-         // the (lower) unload ratio -- the band between them is hysteresis. A node
+         // the unload ratio -- any band between them is hysteresis. A node
          // with no known size never triggers (avoids cascading boundless nodes).
-         bool bVisible = bIsStar
+         bool bVisible = bForced
                       || ((dExtentGate > 0.0)  &&  (dDist <= dExtentGate  ||  (dExtentGate / dDist) > dLoadRatio));
-         bool bUnload  = !bIsStar
+         bool bUnload  = !bForced
                       && (dExtentGate > 0.0)  &&  (dDist > dExtentGate)  &&  ((dExtentGate / dDist) < dUnloadRatio);
 
          if (bVisible  ||  bUnload)
@@ -3326,8 +3300,8 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
 
          // A region's label, gated by Config.bLabels_Body: a star system up to
          // a supercluster (Node_IsRegion; never a sub-object such as a star
-         // subsystem), always shown (Labels_Build decides where). An attached
-         // fabric's root is labelled by its attachment point.
+         // subsystem), dimmed by its apparent size (Labels_Build decides where).
+         // An attached fabric's root is labelled by its attachment point.
          if (bLabels_Body  &&  bType != RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_UNIVERSE  &&  Node_IsRegion (pNode)  &&  Region_Key (pNode) == pNode)
          {
             LABEL_BUILD Label_Build;
@@ -3336,10 +3310,11 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
             Label_Build.sName        = pNode->Name ();
             Label_Build.pBody        = nullptr;
             Label_Build.dp3Position  = dp3World;
-            Label_Build.bFade        = false;
+            Label_Build.bApparent    = false;
+            Label_Build.bDepth       = true;
             Label_Build.dp3Origin    = { 0.0, 0.0, 0.0 };
-            Label_Build.dRatio       = 0.0;
             Label_Build.dSize_Parent = 0.0;
+            Label_Build.dSize        = wfChild.dSize;
             aLabel.push_back (Label_Build);
          }
 
@@ -3390,19 +3365,22 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
                Trail_Build.qwKey          = Node_Key (pNode, 0);
                Trail_Build.pCelestial     = pCelestial;
                Trail_Build.mParent        = wfParent.mWorld * DMATRIX44::Translation (Node_Counterweight (pNode->Parent (), ttNow, dSpread));
-               Trail_Build.qOrbit         = pCelestial->OrbitOrientation (ttNow);
+               Trail_Build.dq4Orbit       = pCelestial->OrbitOrientation (ttNow);
                Trail_Build.dp3Head        = dp3World;
                Trail_Build.dFactor        = dFactor;
                Trail_Build.dScreenFrac    = (bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_PLANETSYSTEM) ? TRAIL_SCREEN_PLANET : TRAIL_SCREEN_MOON;
                Trail_Build.dRatio         = (wfParent.dSize > 0.0) ? wfChild.dSize / wfParent.dSize : 0.0;
                Trail_Build.dSize_Parent   = (wfParent.dSize > 0.0) ? wfParent.dSize * dFactor * Mat4_Scale (wfParent.mWorld) : wfParent.dExtent;
+               Trail_Build.bApparent      = (wfParent.nType != RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_STARSYSTEM);
+               Trail_Build.dSize          = wfChild.dSize;
                ColorFromPropertyFloat (Pod.Properties.Celestial.fColor, Trail_Build.rgbColor);
                float fOpacity = (bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_MOONSYSTEM  ||  bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_SATELLITESYSTEM) ? TRAIL_OPACITY_MOON : (bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_DEBRISSYSTEM) ? TRAIL_OPACITY_DEBRIS : TRAIL_OPACITY_PLANET;
                Trail_Build.rgbColor = Trail_Build.rgbColor * (ORBIT_TRAIL_DIM * fOpacity);
                aTrail_Build.push_back (Trail_Build);
 
-               // The body's label, gated by Config.bLabels_Body, shown as
-               // strongly as this trail.
+               // The body's label, gated by Config.bLabels_Body: a moon's or a
+               // satellite's as strong as this trail, a planet's or a comet's
+               // as bright as it looks large.
                if (bLabels_Body)
                {
                   NODE* pBody = System_Body (pNode);
@@ -3413,10 +3391,11 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
                   Label_Build.sName        = Label_Name (pNode, pBody);
                   Label_Build.pBody        = pBody;
                   Label_Build.dp3Position  = dp3World;
-                  Label_Build.bFade        = true;
+                  Label_Build.bApparent    = Trail_Build.bApparent;
+                  Label_Build.bDepth       = !Trail_Build.bApparent;
                   Label_Build.dp3Origin    = { Trail_Build.mParent.adElement[12], Trail_Build.mParent.adElement[13], Trail_Build.mParent.adElement[14] };
-                  Label_Build.dRatio       = Trail_Build.dRatio;
                   Label_Build.dSize_Parent = Trail_Build.dSize_Parent;
+                  Label_Build.dSize        = Trail_Build.dSize;
                   aLabel.push_back (Label_Build);
                }
 
@@ -3429,12 +3408,12 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
                // frame's origin.
                if (bGuides_Orbit  &&  wfParent.nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_STARSYSTEM)
                {
-                  auto fnOrbit = [&] (double dE) { return Trail_Build.mParent * Map_Point (pCelestial->OrbitTrailPoint (dE, Trail_Build.qOrbit) * dFactor); };
+                  auto fnOrbit = [&] (double dE) { return Trail_Build.mParent * (pCelestial->OrbitTrailPoint (dE, Trail_Build.dq4Orbit).Vector () * dFactor).Point (); };
 
                   DPOINT3 dp3Peri   = fnOrbit (0.0);
-                  DPOINT3 dp3Apo    = fnOrbit (TWO_PI * 0.5);
-                  DPOINT3 dp3MinorA = fnOrbit (TWO_PI * 0.25);
-                  DPOINT3 dp3MinorB = fnOrbit (-TWO_PI * 0.25);
+                  DPOINT3 dp3Apo    = fnOrbit (PI);
+                  DPOINT3 dp3MinorA = fnOrbit (HALF_PI);
+                  DPOINT3 dp3MinorB = fnOrbit (-HALF_PI);
 
                   GUIDE_BUILD Guide_Build;
                   Guide_Build.qwKey         = Trail_Build.qwKey;
@@ -3480,8 +3459,8 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
             {
                // A satellite system with no orbit (one that holds its place,
                // such as a station turning with its planet) draws no trail, but
-               // its label, gated by Config.bLabels_Body, fades as a trail there
-               // would.
+               // its label, gated by Config.bLabels_Body, shows as a trail
+               // there would.
                DMATRIX44 mParent = wfParent.mWorld * DMATRIX44::Translation (Node_Counterweight (pNode->Parent (), ttNow, dSpread));
                NODE*     pBody   = System_Body (pNode);
 
@@ -3491,10 +3470,11 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
                Label_Build.sName        = Label_Name (pNode, pBody);
                Label_Build.pBody        = pBody;
                Label_Build.dp3Position  = dp3World;
-               Label_Build.bFade        = true;
+               Label_Build.bApparent    = (wfParent.nType != RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_STARSYSTEM);
+               Label_Build.bDepth       = !Label_Build.bApparent;
                Label_Build.dp3Origin    = { mParent.adElement[12], mParent.adElement[13], mParent.adElement[14] };
-               Label_Build.dRatio       = (wfParent.dSize > 0.0) ? wfChild.dSize / wfParent.dSize : 0.0;
                Label_Build.dSize_Parent = (wfParent.dSize > 0.0) ? wfParent.dSize * dFactor * Mat4_Scale (wfParent.mWorld) : wfParent.dExtent;
+               Label_Build.dSize        = wfChild.dSize;
                aLabel.push_back (Label_Build);
             }
          }
@@ -3519,10 +3499,13 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
                // intensity is set at the flatten seam (bStar) from the camera's
                // distance to the star; fIntensity here is the reference
                // illumination knob, scaled by STAR_GAIN. Its colour is its
-               // temperature's.
+               // temperature's, the only thing a star's temperature decides.
+               // Whether it lights at all is decided after the walk
+               // (Lights_Star_Cull).
                Light_Build.fIntensity  = 0.09f;
                Light_Build.bCompensate = false;
                Light_Build.bStar       = true;
+               Light_Build.pNode_Star  = pNode;
                ColorFromKelvin (Pod.Properties.Celestial.fColor, Light_Build.rgbColor);
                aLight.push_back (Light_Build);
 
@@ -3535,10 +3518,11 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
                   Label_Build.sName        = pNode->Name ();
                   Label_Build.pBody        = pNode;
                   Label_Build.dp3Position  = dp3World;
-                  Label_Build.bFade        = false;
+                  Label_Build.bApparent    = false;
+                  Label_Build.bDepth       = false;
                   Label_Build.dp3Origin    = { 0.0, 0.0, 0.0 };
-                  Label_Build.dRatio       = 0.0;
                   Label_Build.dSize_Parent = 0.0;
+                  Label_Build.dSize        = 0.0;
                   aLabel.push_back (Label_Build);
                }
             }
@@ -3564,11 +3548,10 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
          // surface is a sphere: a satellite or transport is not spherical, and
          // draws through its 3D model instead. The sphere is gathered as soon
          // as the surface is resident, since the anchor, the altitude and the
-         // surface floor need it, whatever the resource turns out to be, but a
-         // planet's or moon's is drawn only once an image has arrived; without
-         // one it draws nothing. A star's surface is drawn at once: until it
-         // has an image, in its star's colour (see ColorFromKelvin), the one
-         // thing a surface takes from its body's appearance. Filament rejects a
+         // surface floor need it, whatever the resource turns out to be, but it
+         // is drawn only once an image has arrived; without one it draws
+         // nothing, a star's no differently from a planet's -- only a node's
+         // assigned resource gives it an appearance. Filament rejects a
          // radius-0 mesh, so a surface without a finite, positive radius is not
          // gathered.
          else if (bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_SURFACE
@@ -3594,15 +3577,6 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
             sphere.pNode        = pNode;
             sphere.mOrient      = Mat4_OrientOnly (wfChild.mWorld);
             ColorFromPropertyFloat (Pod.Properties.Celestial.fColor, sphere.rgbColor);
-
-            // The colour shows only while the sphere has no texture.
-            RMAP::MAP::MAP_OBJECT* pBody = pNode->Parent () ? pNode->Parent ()->Map_Object () : nullptr;
-            if (bStar  &&  pBody)
-            {
-               RMAP::MAP::MAP_OBJECT_POD Pod_Body;
-               pBody->GetPOD (Pod_Body);
-               ColorFromKelvin (Pod_Body.Properties.Celestial.fColor, sphere.rgbColor);
-            }
 
             aSphere.push_back (sphere);
 
@@ -3641,13 +3615,13 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
                   NODE*     pWalk  = pNode->Parent ();
                   while (pWalk  &&  pWalk != pOwner)
                   {
-                     mOwner = mOwner * Mat4_Inverse (Node_LocalTRS (pWalk, ttNow, dSpread));
+                     mOwner = mOwner * Node_LocalTRS (pWalk, ttNow, dSpread).Inverse ();
                      pWalk  = pWalk->Parent ();
                   }
 
                   if (pWalk == pOwner)
                   {
-                     DVECTOR3 dv3ToBary = { mOwner.adElement[12] - dp3World.dX, mOwner.adElement[13] - dp3World.dY, mOwner.adElement[14] - dp3World.dZ };
+                     DVECTOR3 dv3ToBary = DPOINT3 { mOwner.adElement[12], mOwner.adElement[13], mOwner.adElement[14] } - dp3World;
                      if (dv3ToBary.Length () > 1e-6)
                      {
                         Guide_Build.dv3BaryDir = Vec3_Unit (dv3ToBary, { 0.0, 0.0, 0.0 });
@@ -3699,13 +3673,33 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
          if (bSized)
             Panel_ResolveRaster (PanelProps.nWidth, PanelProps.nHeight, PanelProps.bDensity, dAspect, nRasterW, nRasterH, dDensity);
 
-         if (bSized  &&  pNode->Render (pEngine, nRasterW, nRasterH, dDensity)  &&  pNode->Pixels ())
+         bool bStale = bSized  &&  pNode->Panel_Stale (nRasterW, nRasterH);
+         bool bLive  = false;
+         bool bPanelDrawn = false;
+         const uint8_t* pbPixels = nullptr;
+         int nPanelW = 0;
+         int nPanelH = 0;
+         uint32_t nSerial = 0;
+
+         if (pEngine  &&  pEngine->Ui_Context ()  &&  pEngine->Ui_Context ()->Render ())
+            bLive = pEngine->Ui_Context ()->Render ()->LiveTexture_Has ();
+
+         // Full rasters run on a RESOURCE agent. The walk draws whatever pixels
+         // the panel already has and asks for a new raster when the document,
+         // size, or a live camera frame needs one.
+         if (bSized  &&  (bStale  ||  bLive))
+            pNode->Panel_Want (pEngine, nRasterW, nRasterH, dDensity);
+
+         pNode->Panel_Snapshot (pbPixels, nPanelW, nPanelH, nSerial);
+         bPanelDrawn = (pbPixels != nullptr);
+
+         if (bPanelDrawn)
          {
             PANEL_BUILD panel;
-            panel.pbPixels   = pNode->Pixels ();
-            panel.dim.nW     = pNode->Width ();
-            panel.dim.nH     = pNode->Height ();
-            panel.nSerial    = pNode->Serial ();
+            panel.pbPixels   = pbPixels;
+            panel.dim.nW     = nPanelW;
+            panel.dim.nH     = nPanelH;
+            panel.nSerial    = nSerial;
             panel.qwObjectIx = OBJECTIX_COMPOSE (pObj->m_wClass, pNode->ObjectIx ());
             panel.pNode      = pNode;
             panel.mWorld     = wfChild.mWorld;
@@ -3866,45 +3860,43 @@ static const FRAME_BUILD* Frame_Find (const std::vector<FRAME_BUILD>& aFrameBuil
 // surface stop. A body with no surface child (a star, or a body whose surface
 // has not streamed in) uses its own radius as its surface.
 
-// Local-frame semi-axes of a bound, and the node's world axes (unit columns).
-// A missing Y or Z semi-axis copies X, so a one-radius bound stays a sphere.
-static void Surface_Ellipsoid (const double adBound[3], const DMATRIX44* pWorld, double adSemi[3], double adOrient[9])
+// A bound as an ellipsoid about its body's centre in its own frame, and the
+// node's world axes (unit columns). A missing Y or Z semi-axis copies X, so a
+// one-radius bound stays a sphere.
+static void Surface_Ellipsoid (const double adBound[3], const DMATRIX44* pWorld, DELLIPSOID6& de6Surface, DMATRIX33& dm33Orient)
 {
-   adSemi[0] = adBound[0];
-   adSemi[1] = (adBound[1] > 0.0) ? adBound[1] : adBound[0];
-   adSemi[2] = (adBound[2] > 0.0) ? adBound[2] : adBound[0];
+   de6Surface.dp3Center = { 0.0, 0.0, 0.0 };
+   de6Surface.dd3Radius = { adBound[0], (adBound[1] > 0.0) ? adBound[1] : adBound[0], (adBound[2] > 0.0) ? adBound[2] : adBound[0] };
+   dm33Orient           = DMATRIX33::Identity ();
 
-   adOrient[0] = 1.0; adOrient[1] = 0.0; adOrient[2] = 0.0;
-   adOrient[3] = 0.0; adOrient[4] = 1.0; adOrient[5] = 0.0;
-   adOrient[6] = 0.0; adOrient[7] = 0.0; adOrient[8] = 1.0;
-
-   if (pWorld  &&  adSemi[0] > 0.0)
+   if (pWorld  &&  de6Surface.dd3Radius.dX > 0.0)
    {
       for (int nCol = 0; nCol < 3; ++nCol)
       {
-         double dX   = pWorld->adElement[nCol * 4];
-         double dY   = pWorld->adElement[nCol * 4 + 1];
-         double dZ   = pWorld->adElement[nCol * 4 + 2];
-         double dLen = std::sqrt (dX * dX + dY * dY + dZ * dZ);
+         DVECTOR3 dv3Axis = pWorld->Column (nCol).Cartesian ();
 
-         if (dLen > 0.0)
-         {
-            adOrient[nCol * 3]     = dX / dLen;
-            adOrient[nCol * 3 + 1] = dY / dLen;
-            adOrient[nCol * 3 + 2] = dZ / dLen;
-         }
+         if (dv3Axis.Length () > 0.0)
+            dm33Orient.Column (nCol, dv3Axis.Unit ());
       }
    }
 }
 
+// The radius of a surface ellipsoid along a WORLD offset from its centre; 0
+// when the offset or a radius is missing. Same rule as the hard floor in
+// VIEW::Update.
+static double Surface_Radius (const DELLIPSOID6& de6Surface, const DMATRIX33& dm33Orient, const DVECTOR3& dv3World)
+{
+   return de6Surface.Radius (dm33Orient.Transpose () * dv3World);
+}
+
 static void View_Root_Radii (VIEWPORT::VIEW& View, const std::vector<FRAME_BUILD>& aFrameBuild, const FRAME_BUILD* pRoot)
 {
-   double   dRootRadius    = 0.0;                      // atmosphere (body bounding sphere)
-   double   dSurfaceRadius = 0.0;                      // surface (surface-child bounding sphere)
-   double   adSemi[3]      = { 0.0, 0.0, 0.0 };
-   double   adOrient[9]    = { 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0 };
-   DVECTOR3 dv3Body        = { 0.0, 0.0, 0.0 };
-   NODE*    pBody          = pRoot ? pRoot->pNode : nullptr;
+   double      dRootRadius    = 0.0;                      // atmosphere (body bounding sphere)
+   double      dSurfaceRadius = 0.0;                      // surface (surface-child bounding sphere)
+   DELLIPSOID6 de6Surface     = { { 0.0, 0.0, 0.0 }, { 0.0, 0.0, 0.0 } };
+   DMATRIX33   dm33Orient     = DMATRIX33::Identity ();
+   DVECTOR3    dv3Body        = { 0.0, 0.0, 0.0 };
+   NODE*       pBody          = pRoot ? pRoot->pNode : nullptr;
 
    while (pBody  &&  !Celestial_IsBody (Node_CelestialType (pBody)))
       pBody = pBody->Parent ();
@@ -3916,7 +3908,7 @@ static void View_Root_Radii (VIEWPORT::VIEW& View, const std::vector<FRAME_BUILD
       const FRAME_BUILD* pBody_Frame = Frame_Find (aFrameBuild, Node_Key (pBody, 0));
 
       if (pBody_Frame)
-         dv3Body = { pBody_Frame->mWorld.adElement[12] - pRoot->mWorld.adElement[12], pBody_Frame->mWorld.adElement[13] - pRoot->mWorld.adElement[13], pBody_Frame->mWorld.adElement[14] - pRoot->mWorld.adElement[14] };
+         dv3Body = DPOINT3 { pBody_Frame->mWorld.adElement[12], pBody_Frame->mWorld.adElement[13], pBody_Frame->mWorld.adElement[14] } - DPOINT3 { pRoot->mWorld.adElement[12], pRoot->mWorld.adElement[13], pRoot->mWorld.adElement[14] };
    }
 
    if (pRootObj)
@@ -3961,7 +3953,7 @@ static void View_Root_Radii (VIEWPORT::VIEW& View, const std::vector<FRAME_BUILD
             }
          }
 
-         Surface_Ellipsoid (adBound, pOrient, adSemi, adOrient);
+         Surface_Ellipsoid (adBound, pOrient, de6Surface, dm33Orient);
          dRootRadius = std::max (std::max (std::max (Pod.Bound.d3Max[0], Pod.Bound.d3Max[1]), Pod.Bound.d3Max[2]), dSurfaceRadius);
       }
    }
@@ -3970,49 +3962,9 @@ static void View_Root_Radii (VIEWPORT::VIEW& View, const std::vector<FRAME_BUILD
    View.m_qwRootBody         = (pBody  &&  pRootObj) ? Node_Key (pBody, 0) : 0;
    View.m_dRootRadius        = dRootRadius;
    View.m_dRootSurfaceRadius = dSurfaceRadius;
-   View.m_adRootSurfaceSemi[0] = adSemi[0];
-   View.m_adRootSurfaceSemi[1] = adSemi[1];
-   View.m_adRootSurfaceSemi[2] = adSemi[2];
-   for (int n = 0; n < 9; ++n)
-      View.m_adRootSurfaceOrient[n] = adOrient[n];
+   View.m_de6RootSurface     = de6Surface;
+   View.m_dm33RootSurface    = dm33Orient;
    View.m_dRootDistance      = (View.m_dv3Position - dv3Body).Length ();
-}
-
-// Picks the body the camera rides with (see VIEW) from this frame's root
-// candidates (bRoot spheres) when the eye is inside no body (inside one, the
-// anchor is the node that says which way is up; see View_Up). pRoot is the
-// current root's sphere, or null when the current root was not drawn this
-// frame. The anchor is the star, planet or moon that looks largest from the
-// eye (Root_Apparent). Inside a planet's system the planet keeps the eye until
-// a moon outgrows it, so the camera is not handed from moon to orbiting moon.
-// A challenger must look ROOT_HANDOFF times larger than the current root to
-// take over, so two bodies of similar apparent size do not trade the eye back
-// and forth. Returns pRoot when the root holds. dp3Eye is metres in the walk's
-// frame.
-static const SPHERE_BUILD* View_Root (const std::vector<SPHERE_BUILD>& aSphereBuild, const SPHERE_BUILD* pRoot, const DPOINT3& dp3Eye)
-{
-   const SPHERE_BUILD* pLargest = nullptr;
-   double              dLargest = 0.0;
-   const SPHERE_BUILD* pAnchor  = pRoot;
-
-   for (const SPHERE_BUILD& sb : aSphereBuild)
-   {
-      if (sb.bRoot  &&  sb.pAnchor)
-      {
-         double dApparent = Root_Apparent (sb, dp3Eye);
-
-         if (pLargest == nullptr  ||  dApparent > dLargest)
-         {
-            pLargest = &sb;
-            dLargest = dApparent;
-         }
-      }
-   }
-
-   if (pLargest  &&  pLargest != pRoot  &&  (pRoot == nullptr  ||  dLargest > ROOT_HANDOFF * Root_Apparent (*pRoot, dp3Eye)))
-      pAnchor = pLargest;
-
-   return pAnchor;
 }
 
 // Which way is up, from the nodes this frame's walk gathered (FRAME_BUILD).
@@ -4065,6 +4017,38 @@ static bool Frame_Inside (const FRAME_BUILD& Frame_Build, const DPOINT3& dp3Eye)
    }
 
    return bInside;
+}
+
+// Seeing a star and being lit by one are different tests. A star is a light
+// source only while the eye is inside a star system that holds it: at
+// interstellar range even the nearest star illuminates nothing, however
+// plainly its disk shows. Every star a star system holds lights it together,
+// sub-star systems included, so in Alpha Centauri all three are lights, two
+// of them doing next to nothing. Decided here, from the walk's frames, and
+// never during the walk, whose order says nothing about which systems hold
+// the eye. Every other light is kept.
+static void Lights_Star_Cull (std::vector<LIGHT_BUILD>& aLight_Build, const std::vector<FRAME_BUILD>& aFrameBuild, const DPOINT3& dp3Eye)
+{
+   std::vector<NODE*> apSystem;
+
+   for (const FRAME_BUILD& Frame_Build : aFrameBuild)
+      if (Frame_Build.nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_STARSYSTEM  &&  Frame_Inside (Frame_Build, dp3Eye))
+         apSystem.push_back (Frame_Build.pNode);
+
+   size_t nKeep = 0;
+
+   for (size_t i = 0; i < aLight_Build.size (); i++)
+   {
+      bool bKeep = !aLight_Build[i].bStar;
+
+      for (NODE* pWalk = aLight_Build[i].pNode_Star; pWalk  &&  !bKeep; pWalk = pWalk->Parent ())
+         bKeep = (std::find (apSystem.begin (), apSystem.end (), pWalk) != apSystem.end ());
+
+      if (bKeep)
+         aLight_Build[nKeep++] = aLight_Build[i];
+   }
+
+   aLight_Build.resize (nKeep);
 }
 
 // The smaller of two regions by their largest semi-axis. An attached fabric's
@@ -4159,6 +4143,120 @@ static const NODE* Region_Key (NODE* pNode)
    }
 
    return pKey;
+}
+
+// The regions the camera anchors to and takes its up from (see View_Up): a
+// universe, a galaxy or a star system, star subsystems included.
+static bool Celestial_IsUpRegion (int nType)
+{
+   return nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_UNIVERSE
+      ||  nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_GALAXY
+      ||  nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_STARSYSTEM;
+}
+
+// The region (Celestial_IsUpRegion) a node sits in: its nearest ancestor that
+// is one, by Region_Key, past the node's own region, or null at the top. An
+// attached fabric's root and its attachment point sit in the same region.
+static const NODE* Anchor_Region (NODE* pNode)
+{
+   const NODE* pRegion = nullptr;
+   const NODE* pSelf   = Region_Key (pNode);
+   NODE*       pWalk   = pNode->Parent ();
+
+   while (pWalk  &&  !pRegion)
+   {
+      if (Celestial_IsUpRegion (Node_CelestialType (pWalk))  &&  Region_Key (pWalk) != pSelf)
+         pRegion = Region_Key (pWalk);
+
+      pWalk = pWalk->Parent ();
+   }
+
+   return pRegion;
+}
+
+// How a region looks from the eye: its largest semi-axis over its centre
+// distance, like a body (Root_Apparent).
+static double Frame_Apparent (const FRAME_BUILD& Frame_Build, const DPOINT3& dp3Eye)
+{
+   double  dRadius   = std::max (std::max (Frame_Build.ad3Bound[0], Frame_Build.ad3Bound[1]), Frame_Build.ad3Bound[2]);
+   DPOINT3 dp3Centre = { Frame_Build.mWorld.adElement[12], Frame_Build.mWorld.adElement[13], Frame_Build.mWorld.adElement[14] };
+
+   return (dRadius > 0.0) ? dRadius / std::max (dp3Centre.Distance (dp3Eye), dRadius) : 0.0;
+}
+
+// Picks the node the camera rides with (see VIEW) when the eye is inside no
+// body (inside one, the anchor is the node that says which way is up; see
+// View_Up). The eye's region (pRegion, from View_Up) is the anchor unless
+// something directly in it, with no other region between, looks large
+// enough to take over: a drawn body (a bRoot sphere), or a region judged by
+// its bound once it looks larger than PROXIMITY_LOAD_ANGULAR_RATIO. Type
+// does not matter; the candidate that looks largest wins (Root_Apparent,
+// Frame_Apparent). So inside a planet's system the planet keeps the eye until
+// a moon outgrows it, and nothing inside a star system the eye is outside of
+// takes the anchor: the system competes on its behalf. A challenger must look
+// ROOT_HANDOFF times larger than the current anchor to take over, and a
+// region holding the anchor keeps competing until it looks ROOT_HANDOFF times
+// smaller than the ratio, so near-ties do not trade the eye back and forth.
+// pRoot is the current anchor, or null. Returns pRoot when it holds, or null
+// when there is nothing to anchor to. dp3Eye is metres in the walk's frame.
+static NODE* View_Anchor (const std::vector<SPHERE_BUILD>& aSphereBuild, const std::vector<FRAME_BUILD>& aFrameBuild, const FRAME_BUILD* pRegion, NODE* pRoot, const DPOINT3& dp3Eye)
+{
+   const NODE* pRegion_Key = pRegion ? Region_Key (pRegion->pNode) : nullptr;
+   const NODE* pRoot_Key   = pRoot ? Region_Key (pRoot) : nullptr;
+   NODE*       pLargest    = nullptr;
+   double      dLargest    = 0.0;
+   double      dRoot       = -1.0;
+   NODE*       pAnchor     = pRoot;
+
+   for (const SPHERE_BUILD& sb : aSphereBuild)
+   {
+      if (sb.bRoot  &&  sb.pAnchor  &&  Anchor_Region (sb.pAnchor) == pRegion_Key)
+      {
+         double dApparent = Root_Apparent (sb, dp3Eye);
+
+         if (sb.pAnchor == pRoot)
+            dRoot = dApparent;
+
+         if (pLargest == nullptr  ||  dApparent > dLargest)
+         {
+            pLargest = sb.pAnchor;
+            dLargest = dApparent;
+         }
+      }
+   }
+
+   for (const FRAME_BUILD& Frame_Build : aFrameBuild)
+   {
+      if (Celestial_IsUpRegion (Frame_Build.nType)  &&  Region_Key (Frame_Build.pNode) != pRegion_Key  &&  Anchor_Region (Frame_Build.pNode) == pRegion_Key)
+      {
+         double dApparent = Frame_Apparent (Frame_Build, dp3Eye);
+         bool   bRoot     = (Region_Key (Frame_Build.pNode) == pRoot_Key);
+
+         if (dApparent > (bRoot ? PROXIMITY_LOAD_ANGULAR_RATIO / ROOT_HANDOFF : PROXIMITY_LOAD_ANGULAR_RATIO))
+         {
+            if (bRoot)
+               dRoot = std::max (dRoot, dApparent);
+
+            if (pLargest == nullptr  ||  dApparent > dLargest)
+            {
+               pLargest = Frame_Build.pNode;
+               dLargest = dApparent;
+            }
+         }
+      }
+   }
+
+   if (dRoot >= 0.0)
+   {
+      if (pLargest  &&  Region_Key (pLargest) != pRoot_Key  &&  dLargest > ROOT_HANDOFF * dRoot)
+         pAnchor = pLargest;
+   }
+   else if (pLargest)
+      pAnchor = pLargest;
+   else if (pRegion  &&  pRoot_Key != pRegion_Key)
+      pAnchor = pRegion->pNode;
+
+   return pAnchor;
 }
 
 // The region's name for the host's message.
@@ -4305,9 +4403,17 @@ static void Labels_Build (const std::vector<LABEL_BUILD>& aLabel_Build, const st
       VIEWPORT::COMPOSITOR_STATE::LABEL_CACHE& Label_Cache = rState.m_mapLabel[Label_Build.qwKey];
       Label_Cache.nFrame = rState.m_nFrame;
 
-      // Shown whenever its trail is, so a faint trail rounds up a step.
-      double dFade = Label_Build.bFade ? Orbit_Fade (Label_Build.dp3Origin, Label_Build.dRatio, Label_Build.dSize_Parent, dp3Eye) : 1.0;
-      int    nFade = static_cast<int> (std::ceil (dFade * LABEL_FADE_STEPS - 1.0e-9));
+      // As bright as its object looks large. A moon's or a satellite's is
+      // shown whenever its trail is, so a faint trail rounds up a step. Any
+      // other is shown only inside its region, so it is always inside.
+      double dFade = 1.0;
+
+      if (Label_Build.bApparent)
+         dFade = Orbit_Fade (Label_Build.dp3Origin, 0.0, Label_Build.dSize_Parent, true, Label_Build.dp3Position, Label_Build.dSize, dp3Eye);
+      else if (Label_Build.bDepth)
+         dFade = Inside_Fade (Label_Build.dp3Position, Label_Build.dSize, dp3Eye);
+
+      int nFade = static_cast<int> (std::ceil (dFade * LABEL_FADE_STEPS - 1.0e-9));
 
       const NODE* pRegion = Label_Region (Label_Build.pNode);
       if ((pRegion  &&  setRegion_Eye.count (pRegion) == 0)  ||  (Node_IsRegion (Label_Build.pNode)  &&  setRegion_Eye.count (Region_Key (Label_Build.pNode)) > 0))
@@ -4411,23 +4517,11 @@ static void Labels_Build (const std::vector<LABEL_BUILD>& aLabel_Build, const st
          DVECTOR3 dv3AxisZ    = dv3Forward * -1.0;
          DPOINT3  dp3Anchor   = fnPoint (dLabel_Left + 0.5 * Label_Cache.dim.nW, dLabel_Base + 0.5 * Label_Cache.dim.nH);
 
+         DMATRIX44 mPanel = DMATRIX33::Basis (dv3AxisX, dv3AxisY, dv3AxisZ).Homogeneous ();
+         mPanel.Column (3, { dp3Anchor.dX, dp3Anchor.dY, dp3Anchor.dZ, 1.0 });
+
          PANEL_DATA Panel_Data;
-         Panel_Data.mWorld.afElement[0]  = static_cast<float> (dv3AxisX.dX);
-         Panel_Data.mWorld.afElement[1]  = static_cast<float> (dv3AxisX.dY);
-         Panel_Data.mWorld.afElement[2]  = static_cast<float> (dv3AxisX.dZ);
-         Panel_Data.mWorld.afElement[3]  = 0.0f;
-         Panel_Data.mWorld.afElement[4]  = static_cast<float> (dv3AxisY.dX);
-         Panel_Data.mWorld.afElement[5]  = static_cast<float> (dv3AxisY.dY);
-         Panel_Data.mWorld.afElement[6]  = static_cast<float> (dv3AxisY.dZ);
-         Panel_Data.mWorld.afElement[7]  = 0.0f;
-         Panel_Data.mWorld.afElement[8]  = static_cast<float> (dv3AxisZ.dX);
-         Panel_Data.mWorld.afElement[9]  = static_cast<float> (dv3AxisZ.dY);
-         Panel_Data.mWorld.afElement[10] = static_cast<float> (dv3AxisZ.dZ);
-         Panel_Data.mWorld.afElement[11] = 0.0f;
-         Panel_Data.mWorld.afElement[12] = static_cast<float> (dp3Anchor.dX);
-         Panel_Data.mWorld.afElement[13] = static_cast<float> (dp3Anchor.dY);
-         Panel_Data.mWorld.afElement[14] = static_cast<float> (dp3Anchor.dZ);
-         Panel_Data.mWorld.afElement[15] = 1.0f;
+         Panel_Data.mWorld = mPanel.Float ();
          Panel_Data.pbPixels             = Label_Cache.aPixel_Fade.data ();
          Panel_Data.dim                  = Label_Cache.dim;
          Panel_Data.nSerial              = Label_Cache.nSerial;
@@ -4458,36 +4552,13 @@ static void Labels_Build (const std::vector<LABEL_BUILD>& aLabel_Build, const st
    }
 }
 
-// The up frame in WORLD axes (see VIEW::m_adFrame): the source's rotation
+// The up frame in WORLD axes (see VIEW::m_dm33Frame): the source's rotation
 // (the walk's frame is the world's).
-static void Up_Frame (const UP& Up, double adFrame[9])
+static DMATRIX33 Up_Frame (const UP& Up)
 {
    DMATRIX44 mFrame = Up.pSource ? Mat4_OrientOnly (Up.pSource->mWorld) : DMATRIX44::Identity ();
 
-   Mat4_Basis (mFrame, adFrame);
-}
-
-// Radius of the surface ellipsoid along the ray from the body centre through
-// (dX, dY, dZ). adOrient is column-major: each column is a unit local axis in
-// world. 0 when the offset or a semi-axis is missing. Same rule as the hard
-// floor in VIEW::Update.
-static double Ellipsoid_Radius (double dX, double dY, double dZ, const double adSemi[3], const double adOrient[9])
-{
-   double dResult = 0.0;
-   double dLen    = std::sqrt (dX * dX + dY * dY + dZ * dZ);
-
-   if (dLen > 0.0  &&  adSemi[0] > 0.0  &&  adSemi[1] > 0.0  &&  adSemi[2] > 0.0)
-   {
-      double dLX = (dX * adOrient[0] + dY * adOrient[1] + dZ * adOrient[2]) / dLen;
-      double dLY = (dX * adOrient[3] + dY * adOrient[4] + dZ * adOrient[5]) / dLen;
-      double dLZ = (dX * adOrient[6] + dY * adOrient[7] + dZ * adOrient[8]) / dLen;
-      double dQ  = (dLX * dLX) / (adSemi[0] * adSemi[0]) + (dLY * dLY) / (adSemi[1] * adSemi[1]) + (dLZ * dLZ) / (adSemi[2] * adSemi[2]);
-
-      if (dQ > 0.0)
-         dResult = 1.0 / std::sqrt (dQ);
-   }
-
-   return dResult;
+   return Mat4_Basis (mFrame);
 }
 
 // Height of the eye above the surface ellipsoid of the body pNode sits on.
@@ -4532,12 +4603,12 @@ static double Tile_Altitude (NODE* pNode, const std::vector<FRAME_BUILD>& aFrame
          }
       }
 
-      double adSemi[3];
-      double adOrient[9];
-      double dEllip;
+      DELLIPSOID6 de6Surface;
+      DMATRIX33   dm33Orient;
+      double      dEllip;
 
-      Surface_Ellipsoid (adBound, pOrient, adSemi, adOrient);
-      dEllip = Ellipsoid_Radius (dp3Eye.dX - dp3Body.dX, dp3Eye.dY - dp3Body.dY, dp3Eye.dZ - dp3Body.dZ, adSemi, adOrient);
+      Surface_Ellipsoid (adBound, pOrient, de6Surface, dm33Orient);
+      dEllip = Surface_Radius (de6Surface, dm33Orient, dp3Eye - dp3Body);
       if (dEllip > 0.0)
          dAltitude = std::max (0.0, dp3Body.Distance (dp3Eye) - dEllip);
    }
@@ -4561,8 +4632,8 @@ static double Tile_Altitude (NODE* pNode, const std::vector<FRAME_BUILD>& aFrame
 // the one place the two meet.
 static double View_Altitude (const std::vector<SPHERE_BUILD>& aSphereBuild, const std::vector<BOUND_BUILD>& aBoundBuild, const VIEWPORT::VIEW& View, const DPOINT3& dp3Eye)
 {
-   DPOINT3 dp3Body = { View.m_dp3Root.dX + View.m_dv3RootBody.dX, View.m_dp3Root.dY + View.m_dv3RootBody.dY, View.m_dp3Root.dZ + View.m_dv3RootBody.dZ };
-   double  dEllip  = Ellipsoid_Radius (dp3Eye.dX - dp3Body.dX, dp3Eye.dY - dp3Body.dY, dp3Eye.dZ - dp3Body.dZ, View.m_adRootSurfaceSemi, View.m_adRootSurfaceOrient);
+   DPOINT3 dp3Body   = View.m_dp3Root + View.m_dv3RootBody;
+   double  dEllip    = Surface_Radius (View.m_de6RootSurface, View.m_dm33RootSurface, dp3Eye - dp3Body);
    double  dAltitude = -1.0;
 
    // Never negative: a negative altitude is the "not measured" mark below, and
@@ -4648,27 +4719,16 @@ static bool View_LatLon (const VIEWPORT::VIEW& View, const DPOINT3& dp3Eye, doub
 // the next frame re-roots it. Roll is discarded.
 static void View_Pose_Apply (VIEWPORT::VIEW& View, const std::vector<FRAME_BUILD>& aFrameBuild, NODE* pSomRoot, int64_t ttNow, double dSpread, const VIEWPORT::CAMERA& Pose)
 {
-   DPOINT3 dp3PosTrue = { Pose.aPosition[0], Pose.aPosition[1], Pose.aPosition[2] };
-
    View.m_qwRoot      = 0;
    View.m_dp3Root     = { 0.0, 0.0, 0.0 };
-   View.m_dv3Position = Spread_Point (pSomRoot, ttNow, dSpread, dp3PosTrue).Vector ();
+   View.m_dv3Position = Spread_Point (pSomRoot, ttNow, dSpread, Pose.dp3Position).Vector ();
    View_Root_Radii (View, aFrameBuild, nullptr);
 
-   Mat4_Basis (DMATRIX44::Identity (), View.m_adFrame);
-   DQUAT4   dq4Pose = { Pose.aRotation[0], Pose.aRotation[1], Pose.aRotation[2], Pose.aRotation[3] };
-   DVECTOR3 dv3T;
-   dv3T.dX = 2.0 * (dq4Pose.dY * 0.0 - dq4Pose.dZ * 0.0);
-   dv3T.dY = 2.0 * (dq4Pose.dZ * 1.0 - dq4Pose.dX * 0.0);
-   dv3T.dZ = 2.0 * (dq4Pose.dX * 0.0 - dq4Pose.dY * 1.0);
+   View.m_dm33Frame = DMATRIX33::Identity ();
 
-   DVECTOR3 dv3Dir;
-   dv3Dir.dX = 1.0 + dq4Pose.dW * dv3T.dX + (dq4Pose.dY * dv3T.dZ - dq4Pose.dZ * dv3T.dY);
-   dv3Dir.dY = 0.0 + dq4Pose.dW * dv3T.dY + (dq4Pose.dZ * dv3T.dX - dq4Pose.dX * dv3T.dZ);
-   dv3Dir.dZ = 0.0 + dq4Pose.dW * dv3T.dZ + (dq4Pose.dX * dv3T.dY - dq4Pose.dY * dv3T.dX);
-
-   double dLen = dv3Dir.Length ();
-   if (dLen > 1e-9) { dv3Dir.dX /= dLen; dv3Dir.dY /= dLen; dv3Dir.dZ /= dLen; }
+   DVECTOR3 dv3Dir = Pose.dq4Rotation.Rotate (DVECTOR3 { 1.0, 0.0, 0.0 });
+   if (dv3Dir.Length () > 1e-9)
+      dv3Dir = dv3Dir.Unit ();
 
    View.m_dPhi   = static_cast<float> (std::asin (std::max (-1.0, std::min (1.0, -dv3Dir.dZ))));
    View.m_dTheta = static_cast<float> (std::atan2 (-dv3Dir.dY, -dv3Dir.dX));
@@ -4894,7 +4954,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
          View.m_dTheta = 0.3f;
          View.m_dPhi   = 0.4f;
 
-         Mat4_Basis (DMATRIX44::Identity (), View.m_adFrame);
+         View.m_dm33Frame = DMATRIX33::Identity ();
 
          DVECTOR3 dv3Fwd = View.Forward ();
          View.m_qwRoot      = 0;
@@ -4958,12 +5018,12 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
 
          if (pRoot_Frame->pNode == rState.m_pRide_Node)
          {
-            DMATRIX44 mTurn = Mat4_OrientOnly (pRoot_Frame->mWorld) * Mat4_Inverse (Mat4_FromBasis (rState.m_adRide));
+            DMATRIX44 mTurn = Mat4_OrientOnly (pRoot_Frame->mWorld) * rState.m_dm33Ride.Inverse ().Homogeneous ();
 
             View.m_dv3Position = mTurn * View.m_dv3Position;
 
             if (!View.m_bHalted  &&  rState.m_pUp_Source == pRoot_Frame->pNode)
-               Mat4_Basis (mTurn * Mat4_FromBasis (View.m_adFrame), View.m_adFrame);
+               View.m_dm33Frame = Mat4_Basis (mTurn * View.m_dm33Frame.Homogeneous ());
          }
       }
 
@@ -4971,9 +5031,8 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
 
       // Which way is up here, and that up in world axes (applied at the end of
       // the frame; see "Which way is up" there).
-      UP     Up = View_Up (aFrameBuild, dp3Eye);
-      double adUp[9];
-      Up_Frame (Up, adUp);
+      UP        Up      = View_Up (aFrameBuild, dp3Eye);
+      DMATRIX33 dm33Up  = Up_Frame (Up);
 
       // Pixels per radian at the centre of the view, for the pixel gates and the
       // curve drift measures.
@@ -5013,8 +5072,8 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       rState.m_dReach = dReach;
 
       // Re-root onto this frame's anchor: inside a body, the node that says
-      // which way is up there (so the eye rides it); otherwise the body this
-      // frame's bodies chose (View_Root). The offset is re-expressed so the eye
+      // which way is up there (so the eye rides it); otherwise the body or
+      // region this frame chose (View_Anchor). The offset is re-expressed so the eye
       // itself does not move. Everything here is world metres; the camera and
       // every position are submitted relative to the submit origin
       // (Submit_Origin), so float32 keeps its precision near the camera however
@@ -5026,17 +5085,9 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
             pAnchor = Up.pSource;
          else
          {
-            const SPHERE_BUILD* pRoot = nullptr;
+            NODE* pChosen = View_Anchor (aSphereBuild, aFrameBuild, Up.pRegion, pRoot_Frame ? pRoot_Frame->pNode : nullptr, dp3Eye);
 
-            for (const SPHERE_BUILD& sb : aSphereBuild)
-            {
-               if (sb.bRoot  &&  sb.pAnchor  &&  Node_Key (sb.pAnchor, 0) == View.m_qwRoot)
-                  pRoot = &sb;
-            }
-
-            const SPHERE_BUILD* pChosen = View_Root (aSphereBuild, pRoot, dp3Eye);
-
-            pAnchor = (pChosen  &&  pChosen->pAnchor) ? Frame_Find (aFrameBuild, Node_Key (pChosen->pAnchor, 0)) : pRoot_Frame;
+            pAnchor = pChosen ? Frame_Find (aFrameBuild, Node_Key (pChosen, 0)) : pRoot_Frame;
          }
 
          if (pAnchor  &&  pAnchor != pRoot_Frame)
@@ -5082,14 +5133,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
          DVECTOR3 dv3Up      = Camera_ScreenUp (Camera.dv3Direction, Camera.dv3Up);
          DVECTOR3 dv3Right   = Vec3_Unit (dv3Forward.Cross (dv3Up), { 0.0, 1.0, 0.0 });
 
-         pViewport->Pointer_Basis (
-            dp3Eye.dX, dp3Eye.dY, dp3Eye.dZ,
-            dv3Forward.dX, dv3Forward.dY, dv3Forward.dZ,
-            dv3Right.dX, dv3Right.dY, dv3Right.dZ,
-            dv3Up.dX, dv3Up.dY, dv3Up.dZ,
-            std::tan (static_cast<double> (Camera.fFovY) * 0.5),
-            static_cast<double> (Camera.fAspect),
-            nW, nH);
+         pViewport->Pointer_Basis (dp3Eye, dv3Forward, dv3Right, dv3Up, std::tan (static_cast<double> (Camera.fFovY) * 0.5), static_cast<double> (Camera.fAspect), nW, nH);
       }
 
       // Clip planes. Render depth is infinite-far reverse-Z in Filament no matter
@@ -5172,8 +5216,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
          // the engine re-extracts the same theta/phi. Theta and phi here are
          // the look's in world axes, not the view's (which are in its up frame).
          DVECTOR3 dv3Look_Log = View.Forward ();
-         const double dPi_Log     = 3.14159265358979323846;
-         double       dHalfYaw    = (std::atan2 (-dv3Look_Log.dY, -dv3Look_Log.dX) + dPi_Log) * 0.5;
+         double       dHalfYaw    = (std::atan2 (-dv3Look_Log.dY, -dv3Look_Log.dX) + PI) * 0.5;
          double       dHalfPitch  = std::asin (std::max (-1.0, std::min (1.0, -dv3Look_Log.dZ))) * 0.5;
          double       dSinY       = std::sin (dHalfYaw),   dCosY = std::cos (dHalfYaw);
          double       dSinP_Log   = std::sin (dHalfPitch), dCosP_Log = std::cos (dHalfPitch);
@@ -5230,16 +5273,16 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
          else
             Surface_Cache.bSphere = Sphere_Pixels (dRadius, dEye, dPixelPerRad) >= SPHERE_MIN_PX * dHysteresis;
 
-         // No placeholders: a body is drawn only once its resource has arrived.
-         // A star is the one exception, because its colour comes from its
-         // temperature, not from a resource.
+         // No placeholders: a body is drawn only once its resource has arrived,
+         // a star's surface no differently from any other. A star's temperature
+         // colours the light it casts, never the body itself.
          const uint8_t* pTex       = nullptr;
          DIM2           dimTexture = { 0, 0 };
 
          if (Surface_Cache.bSphere)
             pTex = Resource_Texture (rState, pResource_Manager, sb.qwKey, sb.pNode, dimTexture);
 
-         if (Surface_Cache.bSphere  &&  (pTex  ||  sb.bEmissive))
+         if (Surface_Cache.bSphere  &&  pTex)
          {
             SPHERE_DATA Sphere_Data;
             Sphere_Data.qwKey           = sb.qwKey;
@@ -5252,8 +5295,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
 
             // Narrow the body's render-frame rotation to float for the renderer's
             // instance transform.
-            for (int i = 0; i < 16; i++)
-               Sphere_Data.mOrient.afElement[i] = static_cast<float> (sb.mOrient.adElement[i]);
+            Sphere_Data.mOrient = sb.mOrient.Float ();
 
             aSphere_Data.push_back (Sphere_Data);
          }
@@ -5281,20 +5323,20 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
          double  dRadius   = Guide_Build.dRadiusM;
          double  dReach    = Guide_Reach (Guide_Build);
          double  dEye      = dp3Center.Distance (dp3Eye);
-         double  dFade     = Guide_Build.bOrbit ? Orbit_Fade (dp3Center, Guide_Build.dRatio, Guide_Build.dSize_Parent, dp3Eye) : 1.0;
+         double  dFade     = Guide_Build.bOrbit ? Orbit_Fade (dp3Center, Guide_Build.dRatio, Guide_Build.dSize_Parent, false, Guide_Build.dp3Head, 0.0, dp3Eye) : 1.0;
 
          double dMinPx = GUIDE_MIN_PX * (Surface_Cache.bGuide ? PIXEL_GATE_HYSTERESIS : 1.0);
          Surface_Cache.bGuide = !bAtmosphere  &&  dFade > 0.0  &&  Sphere_Pixels (dRadius, dEye, dPixelPerRad) >= dMinPx;
 
          if (Surface_Cache.bGuide)
          {
-            double adAxis[12];
-            Guide_Axes (Guide_Build, adAxis);
+            DVECTOR3 adv3Axis[4];
+            Guide_Axes (Guide_Build, adv3Axis);
 
             double dNear       = Guide_Near (Guide_Build, dp3Eye, dReach);
             double dScreenFrac = 0.5 * GUIDE_WIDTH_PX / dPixelPerRad;
 
-            if (Guide_Error (Surface_Cache, dp3Center, adAxis, dReach, dp3Eye, dNear, dScreenFrac, dPixelPerRad) >= GUIDE_ERROR_PX)
+            if (Guide_Error (Surface_Cache, dp3Center, adv3Axis, dReach, dp3Eye, dNear, dScreenFrac, dPixelPerRad) >= GUIDE_ERROR_PX)
             {
                Surface_Cache.aGuide.clear ();
                Guides_Build (Guide_Build, dp3Eye, dScreenFrac, Surface_Cache.aGuide);
@@ -5303,7 +5345,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
                Surface_Cache.dReach    = dReach;
                Surface_Cache.dp3Eye    = dp3Eye;
                Surface_Cache.dNear     = dNear;
-               std::memcpy (Surface_Cache.adAxis, adAxis, sizeof (adAxis));
+               std::copy (adv3Axis, adv3Axis + 4, Surface_Cache.adv3Axis);
             }
 
             for (const CURVE_DATA& Guide : Surface_Cache.aGuide)
@@ -5410,6 +5452,8 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
             ++it;
       }
 
+      Lights_Star_Cull (aLightBuild, aFrameBuild, dp3Eye);
+
       std::vector<LIGHT_DATA> aLight;
       aLight.reserve (aLightBuild.size ());
 
@@ -5486,13 +5530,11 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
          DPOINT3 dp3C  = { bb.mWorld.adElement[12], bb.mWorld.adElement[13], bb.mWorld.adElement[14] };
          DPOINT3 dp3Cp = Submit_Relative (dp3Submit, dp3C);
 
+         DMATRIX44 mSubmit = bb.mWorld;
+         mSubmit.Column (3, { dp3Cp.dX, dp3Cp.dY, dp3Cp.dZ, mSubmit.adElement[15] });
+
          BOX_DATA Box_Data;
-         for (int j = 0; j < 12; j++)
-            Box_Data.mWorld.afElement[j] = static_cast<float> (bb.mWorld.adElement[j]);
-         Box_Data.mWorld.afElement[12] = static_cast<float> (dp3Cp.dX);
-         Box_Data.mWorld.afElement[13] = static_cast<float> (dp3Cp.dY);
-         Box_Data.mWorld.afElement[14] = static_cast<float> (dp3Cp.dZ);
-         Box_Data.mWorld.afElement[15] = static_cast<float> (bb.mWorld.adElement[15]);
+         Box_Data.mWorld   = mSubmit.Float ();
          Box_Data.rgbColor = bb.rgbColor;
          aBox_Data.push_back (Box_Data);
       }
@@ -5522,11 +5564,11 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
 
       if (bRay)
       {
-         DVECTOR3 dv3Dir = { Input.aRayDirection[0], Input.aRayDirection[1], Input.aRayDirection[2] };
+         DVECTOR3 dv3Dir = Input.dv3RayDirection;
 
          if (dv3Dir.Length () > 1.0e-12)
          {
-            DPOINT3 dp3Origin = { Input.aRayOrigin[0], Input.aRayOrigin[1], Input.aRayOrigin[2] };
+            DPOINT3 dp3Origin = Input.dp3RayOrigin;
             dp3RayO = Submit_Relative (dp3Submit, dp3Origin);
             dv3RayD = Vec3_Unit (dv3Dir, { 0.0, 0.0, 0.0 });
          }
@@ -5570,23 +5612,11 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
             }
          }
 
+         DMATRIX44 mPanel = DMATRIX33::Basis (dv3AxisX, dv3AxisY, dv3AxisZ).Homogeneous ();
+         mPanel.Column (3, { dp3Anchor.dX, dp3Anchor.dY, dp3Anchor.dZ, 1.0 });
+
          PANEL_DATA Panel_Data;
-         Panel_Data.mWorld.afElement[0]  = static_cast<float> (dv3AxisX.dX);
-         Panel_Data.mWorld.afElement[1]  = static_cast<float> (dv3AxisX.dY);
-         Panel_Data.mWorld.afElement[2]  = static_cast<float> (dv3AxisX.dZ);
-         Panel_Data.mWorld.afElement[3]  = 0.0f;
-         Panel_Data.mWorld.afElement[4]  = static_cast<float> (dv3AxisY.dX);
-         Panel_Data.mWorld.afElement[5]  = static_cast<float> (dv3AxisY.dY);
-         Panel_Data.mWorld.afElement[6]  = static_cast<float> (dv3AxisY.dZ);
-         Panel_Data.mWorld.afElement[7]  = 0.0f;
-         Panel_Data.mWorld.afElement[8]  = static_cast<float> (dv3AxisZ.dX);
-         Panel_Data.mWorld.afElement[9]  = static_cast<float> (dv3AxisZ.dY);
-         Panel_Data.mWorld.afElement[10] = static_cast<float> (dv3AxisZ.dZ);
-         Panel_Data.mWorld.afElement[11] = 0.0f;
-         Panel_Data.mWorld.afElement[12] = static_cast<float> (dp3Anchor.dX);
-         Panel_Data.mWorld.afElement[13] = static_cast<float> (dp3Anchor.dY);
-         Panel_Data.mWorld.afElement[14] = static_cast<float> (dp3Anchor.dZ);
-         Panel_Data.mWorld.afElement[15] = 1.0f;
+         Panel_Data.mWorld = mPanel.Float ();
 
          Panel_Data.pbPixels = pb.pbPixels;
          Panel_Data.dim.nW = pb.dim.nW;
@@ -5676,12 +5706,9 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
          DPOINT3 dp3C  = { mb.mWorld.adElement[12], mb.mWorld.adElement[13], mb.mWorld.adElement[14] };
          DPOINT3 dp3Cp = Submit_Relative (dp3Submit, dp3C);
 
-         for (int j = 0; j < 12; j++)
-            mesh.mWorld.afElement[j] = static_cast<float> (mb.mWorld.adElement[j]);
-         mesh.mWorld.afElement[12] = static_cast<float> (dp3Cp.dX);
-         mesh.mWorld.afElement[13] = static_cast<float> (dp3Cp.dY);
-         mesh.mWorld.afElement[14] = static_cast<float> (dp3Cp.dZ);
-         mesh.mWorld.afElement[15] = static_cast<float> (mb.mWorld.adElement[15]);
+         DMATRIX44 mSubmit = mb.mWorld;
+         mSubmit.Column (3, { dp3Cp.dX, dp3Cp.dY, dp3Cp.dZ, mSubmit.adElement[15] });
+         mesh.mWorld = mSubmit.Float ();
 
          aMesh_Data.push_back (mesh);
       }
@@ -5720,6 +5747,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       pRenderer->SubmitPanels (aPanel_Data);
       pRenderer->SubmitMeshes (aMesh_Data);
       pRenderer->EndFrame ();
+      DEP::UI_PANEL::Retire ();
 
       // A tile fetch that carried a session and was refused (HTTP 400). Drop the
       // tileset that issued it so the next frame fetches a new session. Tiles
@@ -5909,7 +5937,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
          }
          else if (!rState.m_bUp_Known  ||  bAccept  ||  (pRegion != rState.m_pUp_Region  &&  !rState.m_bUp_Settled))
          {
-            View.Frame (adUp, !bAccept);
+            View.Frame (dm33Up, !bAccept);
             View.m_bHalted        = false;
             rState.m_bUp_Known    = true;
             rState.m_pUp_Region   = pRegion;
@@ -5928,14 +5956,11 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
 
             if (pSource != rState.m_pUp_Source)
             {
-               View.Frame (adUp, false);
+               View.Frame (dm33Up, false);
                rState.m_pUp_Source = pSource;
             }
             else
-            {
-               for (int i = 0; i < 9; i++)
-                  View.m_adFrame[i] = adUp[i];
-            }
+               View.m_dm33Frame = dm33Up;
          }
          else if (!View.m_bHalted  ||  pRegion != rState.m_pUp_Pending)
          {
@@ -5951,7 +5976,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       rState.m_pRide_Node = (Up.bBody  &&  !bPlaced  &&  pRoot_Frame) ? pRoot_Frame->pNode : nullptr;
 
       if (rState.m_pRide_Node)
-         Mat4_Basis (Mat4_OrientOnly (pRoot_Frame->mWorld), rState.m_adRide);
+         rState.m_dm33Ride = Mat4_Basis (Mat4_OrientOnly (pRoot_Frame->mWorld));
 
       if (pContext_Live)
          pContext_Live->Live_Unlock ();

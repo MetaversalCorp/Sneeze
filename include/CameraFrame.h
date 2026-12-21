@@ -15,6 +15,7 @@
 #ifndef SNEEZE_CAMERAFRAME_H
 #define SNEEZE_CAMERAFRAME_H
 
+#include <Eclips3/Geometry.h>
 #include <string>
 
 namespace SNEEZE
@@ -36,10 +37,10 @@ namespace SNEEZE
 
    struct CAMERA_FRAME
    {
-      bool   bPosition = false;
-      bool   bRotation = false;
-      double aPosition[3] = { 0.0, 0.0, 0.0 };
-      double aRotation[4] = { 0.0, 0.0, 0.0, 1.0 };
+      bool             bPosition   = false;
+      bool             bRotation   = false;
+      ECLIPS3::DPOINT3 dp3Position = { 0.0, 0.0, 0.0, };
+      ECLIPS3::DQUAT4  dq4Rotation = { 0.0, 0.0, 0.0, 1.0, };
    };
 
    // sUrl is the URL that opened the primary fabric, query included. Starts

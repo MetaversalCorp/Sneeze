@@ -32,13 +32,6 @@ static uint32_t Read_U32_Le (const uint8_t* pData)
    return (uint32_t) pData[0] | ((uint32_t) pData[1] << 8) | ((uint32_t) pData[2] << 16) | ((uint32_t) pData[3] << 24);
 }
 
-static void Mat4_Point (const DMATRIX44& m, const double adIn[3], double adOut[3])
-{
-   adOut[0] = m.adElement[0] * adIn[0] + m.adElement[4] * adIn[1] + m.adElement[8]  * adIn[2] + m.adElement[12];
-   adOut[1] = m.adElement[1] * adIn[0] + m.adElement[5] * adIn[1] + m.adElement[9]  * adIn[2] + m.adElement[13];
-   adOut[2] = m.adElement[2] * adIn[0] + m.adElement[6] * adIn[1] + m.adElement[10] * adIn[2] + m.adElement[14];
-}
-
 static double Mat4_MaxScale (const DMATRIX44& m)
 {
    double d0 = std::sqrt (m.adElement[0] * m.adElement[0] + m.adElement[1] * m.adElement[1] + m.adElement[2] * m.adElement[2]);
@@ -52,15 +45,6 @@ static double Mat4_MaxScale (const DMATRIX44& m)
       dMax = d2;
 
    return dMax;
-}
-
-static double Vec_Distance (const double adA[3], const double adB[3])
-{
-   double dX = adA[0] - adB[0];
-   double dY = adA[1] - adB[1];
-   double dZ = adA[2] - adB[2];
-
-   return std::sqrt (dX * dX + dY * dY + dZ * dZ);
 }
 
 static bool Json_Doubles (const json& jValue, size_t nCount, double* adOut)
@@ -80,7 +64,7 @@ static bool Json_Doubles (const json& jValue, size_t nCount, double* adOut)
 // A region is WGS84 [west, south, east, north, min height, max height],
 // radians and metres. It becomes an ECEF sphere. East is wrapped when the
 // region crosses the antimeridian.
-static bool Region_Sphere (const double adRegion[6], double adCenter[3], double& dRadius)
+static bool Region_Sphere (const double adRegion[6], DPOINT3& dp3Center, double& dRadius)
 {
    const double dA  = 6378137.0;
    const double dF  = 1.0 / 298.257223563;
@@ -92,8 +76,8 @@ static bool Region_Sphere (const double adRegion[6], double adCenter[3], double&
    if (bOk  &&  dEast < dWest)
       dEast += TWO_PI;
 
-   double adSum[3] = { 0.0, 0.0, 0.0, };
-   int    nSample  = 0;
+   DVECTOR3 dv3Sum  = { 0.0, 0.0, 0.0, };
+   int      nSample = 0;
 
    for (int nH = 0; bOk  &&  nH < 2; nH++)
    {
@@ -108,15 +92,10 @@ static bool Region_Sphere (const double adRegion[6], double adCenter[3], double&
 
          for (int nLon = 0; nLon < 5; nLon++)
          {
-            double dLon = dWest + (dEast - dWest) * (static_cast<double> (nLon) / 4.0);
-            double adEcef[3];
+            double  dLon    = dWest + (dEast - dWest) * (static_cast<double> (nLon) / 4.0);
+            DPOINT3 dp3Ecef = { (dN + dHeight) * dCos * std::cos (dLon), (dN + dHeight) * dCos * std::sin (dLon), (dN * (1.0 - dE2) + dHeight) * dSin };
 
-            adEcef[0] = (dN + dHeight) * dCos * std::cos (dLon);
-            adEcef[1] = (dN + dHeight) * dCos * std::sin (dLon);
-            adEcef[2] = (dN * (1.0 - dE2) + dHeight) * dSin;
-            adSum[0] += adEcef[0];
-            adSum[1] += adEcef[1];
-            adSum[2] += adEcef[2];
+            dv3Sum += dp3Ecef.Vector ();
             nSample++;
          }
       }
@@ -124,10 +103,8 @@ static bool Region_Sphere (const double adRegion[6], double adCenter[3], double&
 
    if (bOk  &&  nSample > 0)
    {
-      adCenter[0] = adSum[0] / static_cast<double> (nSample);
-      adCenter[1] = adSum[1] / static_cast<double> (nSample);
-      adCenter[2] = adSum[2] / static_cast<double> (nSample);
-      dRadius = 0.0;
+      dp3Center = (dv3Sum / static_cast<double> (nSample)).Point ();
+      dRadius   = 0.0;
 
       for (int nH = 0; nH < 2; nH++)
       {
@@ -142,14 +119,10 @@ static bool Region_Sphere (const double adRegion[6], double adCenter[3], double&
 
             for (int nLon = 0; nLon < 5; nLon++)
             {
-               double dLon = dWest + (dEast - dWest) * (static_cast<double> (nLon) / 4.0);
-               double adEcef[3];
-               double dDist;
+               double  dLon    = dWest + (dEast - dWest) * (static_cast<double> (nLon) / 4.0);
+               DPOINT3 dp3Ecef = { (dN + dHeight) * dCos * std::cos (dLon), (dN + dHeight) * dCos * std::sin (dLon), (dN * (1.0 - dE2) + dHeight) * dSin };
+               double  dDist   = dp3Ecef.Distance (dp3Center);
 
-               adEcef[0] = (dN + dHeight) * dCos * std::cos (dLon);
-               adEcef[1] = (dN + dHeight) * dCos * std::sin (dLon);
-               adEcef[2] = (dN * (1.0 - dE2) + dHeight) * dSin;
-               dDist = Vec_Distance (adEcef, adCenter);
                if (dDist > dRadius)
                   dRadius = dDist;
             }
@@ -210,32 +183,26 @@ static int Parse_Tile (const json& jTile, const std::string& sBase, bool bAdditi
 
          if (Json_Doubles (jVolume.contains ("box") ? jVolume["box"] : json (), 12, adBox))
          {
-            Tile.bBox = true;
-            Tile.adCenter[0] = adBox[0];
-            Tile.adCenter[1] = adBox[1];
-            Tile.adCenter[2] = adBox[2];
+            Tile.bBox      = true;
+            Tile.dp3Center = { adBox[0], adBox[1], adBox[2] };
             for (int i = 0; i < 9; i++)
-               Tile.adAxis[i] = adBox[3 + i];
+               Tile.dm33Axis.adElement[i] = adBox[3 + i];
          }
          else if (Json_Doubles (jVolume.contains ("sphere") ? jVolume["sphere"] : json (), 4, adSphere))
          {
-            Tile.adCenter[0] = adSphere[0];
-            Tile.adCenter[1] = adSphere[1];
-            Tile.adCenter[2] = adSphere[2];
-            Tile.dRadius = adSphere[3];
+            Tile.dp3Center = { adSphere[0], adSphere[1], adSphere[2] };
+            Tile.dRadius   = adSphere[3];
          }
          else if (Json_Doubles (jVolume.contains ("region") ? jVolume["region"] : json (), 6, adRegion))
          {
-            double adCenter[3];
-            double dRadius = 0.0;
+            DPOINT3 dp3Center = { 0.0, 0.0, 0.0 };
+            double  dRadius   = 0.0;
 
-            if (Region_Sphere (adRegion, adCenter, dRadius))
+            if (Region_Sphere (adRegion, dp3Center, dRadius))
             {
                Tile.bAbsolute = true;
-               Tile.adCenter[0] = adCenter[0];
-               Tile.adCenter[1] = adCenter[1];
-               Tile.adCenter[2] = adCenter[2];
-               Tile.dRadius = dRadius;
+               Tile.dp3Center = dp3Center;
+               Tile.dRadius   = dRadius;
             }
          }
       }
@@ -271,13 +238,13 @@ static int Parse_Tile (const json& jTile, const std::string& sBase, bool bAdditi
    return nTile;
 }
 
-void SNEEZE::Tileset_Volume (const TILE& Tile, const DMATRIX44& mToWorld, double adCenter[3], double& dRadius)
+void SNEEZE::Tileset_Volume (const TILE& Tile, const DMATRIX44& mToWorld, DPOINT3& dp3Center, double& dRadius)
 {
    if (Tile.bBox)
    {
-      double adSum[3] = { 0.0, 0.0, 0.0, };
-      double adCorner[8][3];
-      int    nCorner = 0;
+      DVECTOR3 dv3Sum = { 0.0, 0.0, 0.0, };
+      DPOINT3  adp3Corner[8];
+      int      nCorner = 0;
 
       for (int nX = 0; nX < 2; nX++)
       {
@@ -285,37 +252,27 @@ void SNEEZE::Tileset_Volume (const TILE& Tile, const DMATRIX44& mToWorld, double
          {
             for (int nZ = 0; nZ < 2; nZ++)
             {
-               double dX = (nX == 0) ? -1.0 : 1.0;
-               double dY = (nY == 0) ? -1.0 : 1.0;
-               double dZ = (nZ == 0) ? -1.0 : 1.0;
-               double adLocal[3];
+               DVECTOR3 dv3Side = { (nX == 0) ? -1.0 : 1.0, (nY == 0) ? -1.0 : 1.0, (nZ == 0) ? -1.0 : 1.0 };
 
-               adLocal[0] = Tile.adCenter[0] + dX * Tile.adAxis[0] + dY * Tile.adAxis[3] + dZ * Tile.adAxis[6];
-               adLocal[1] = Tile.adCenter[1] + dX * Tile.adAxis[1] + dY * Tile.adAxis[4] + dZ * Tile.adAxis[7];
-               adLocal[2] = Tile.adCenter[2] + dX * Tile.adAxis[2] + dY * Tile.adAxis[5] + dZ * Tile.adAxis[8];
-               Mat4_Point (mToWorld, adLocal, adCorner[nCorner]);
-               adSum[0] += adCorner[nCorner][0];
-               adSum[1] += adCorner[nCorner][1];
-               adSum[2] += adCorner[nCorner][2];
+               adp3Corner[nCorner] = mToWorld * (Tile.dp3Center + Tile.dm33Axis * dv3Side);
+               dv3Sum += adp3Corner[nCorner].Vector ();
                nCorner++;
             }
          }
       }
 
-      adCenter[0] = adSum[0] / 8.0;
-      adCenter[1] = adSum[1] / 8.0;
-      adCenter[2] = adSum[2] / 8.0;
-      dRadius = 0.0;
+      dp3Center = (dv3Sum / 8.0).Point ();
+      dRadius   = 0.0;
       for (int i = 0; i < 8; i++)
       {
-         double dDist = Vec_Distance (adCorner[i], adCenter);
+         double dDist = adp3Corner[i].Distance (dp3Center);
          if (dDist > dRadius)
             dRadius = dDist;
       }
    }
    else
    {
-      Mat4_Point (mToWorld, Tile.adCenter, adCenter);
+      dp3Center = mToWorld * Tile.dp3Center;
       dRadius = Tile.dRadius * Mat4_MaxScale (mToWorld);
       if (dRadius < 0.0)
          dRadius = 0.0;
@@ -326,12 +283,12 @@ namespace
 {
    struct SELECT
    {
-      const double*                                                adEye;
+      const DPOINT3*                                               pdp3Eye;
       double                                                       dPixelPerRad;
       const DMATRIX44*                                             pmNode;
       const TILESET_FRUSTUM*                                       pFrustum;
-      double                                                       adBody[3];      // tileset origin, the body's centre
-      double                                                       adFromBody[3];  // from the centre to the eye
+      DPOINT3                                                      dp3Body;        // tileset origin, the body's centre
+      DVECTOR3                                                     dv3FromBody;    // from the centre to the eye
       double                                                       dFromBody;      // its length
       double                                                       dOccluder;      // radius of a sphere wholly inside the body, or 0 when the test is off
       double                                                       dAltitude;      // height above the body surface, or < 0 when unknown
@@ -362,7 +319,7 @@ namespace
 
    static bool Visit (SELECT& Sel, const TILESET& Tileset, int nTile, const DMATRIX44& mParent, int nDepth);
 
-   static bool Sphere_Outside (const TILESET_FRUSTUM* pFrustum, const double adCenter[3], double dRadius)
+   static bool Sphere_Outside (const TILESET_FRUSTUM* pFrustum, const DPOINT3& dp3Center, double dRadius)
    {
       bool bOutside = false;
 
@@ -370,7 +327,7 @@ namespace
       {
          const double* adPlane = pFrustum->adPlane[i];
 
-         if (adPlane[0] * adCenter[0] + adPlane[1] * adCenter[1] + adPlane[2] * adCenter[2] + adPlane[3] < -dRadius)
+         if (adPlane[0] * dp3Center.dX + adPlane[1] * dp3Center.dY + adPlane[2] * dp3Center.dZ + adPlane[3] < -dRadius)
             bOutside = true;
       }
 
@@ -384,29 +341,25 @@ namespace
    // entirely inside the cone of those lines. The plane alone would also hide
    // anything sideways of the occluder that stands above it (a mountain just
    // past the limb). A sphere that crosses either boundary is kept.
-   static bool Past_Horizon (const SELECT& Sel, const double adCenter[3], double dRadius)
+   static bool Past_Horizon (const SELECT& Sel, const DPOINT3& dp3Center, double dRadius)
    {
       bool bPast = false;
 
       if (Sel.dOccluder > 0.0)
       {
-         double dCX   = adCenter[0] - Sel.adBody[0];
-         double dCY   = adCenter[1] - Sel.adBody[1];
-         double dCZ   = adCenter[2] - Sel.adBody[2];
-         double dSide = dCX * Sel.adFromBody[0] + dCY * Sel.adFromBody[1] + dCZ * Sel.adFromBody[2];
+         DVECTOR3 dv3Center = dp3Center - Sel.dp3Body;
+         double   dSide     = dv3Center.Dot (Sel.dv3FromBody);
 
          if (dSide + dRadius * Sel.dFromBody < Sel.dOccluder * Sel.dOccluder)
          {
-            double dUX = dCX - Sel.adFromBody[0];
-            double dUY = dCY - Sel.adFromBody[1];
-            double dUZ = dCZ - Sel.adFromBody[2];
-            double dL  = std::sqrt (dUX * dUX + dUY * dUY + dUZ * dUZ);
+            DVECTOR3 dv3Line = dv3Center - Sel.dv3FromBody;
+            double   dL      = dv3Line.Length ();
 
             if (dL > dRadius)
             {
                // Angle between the line to the tile and the line to the centre,
                // plus the tile's own angular radius, against the cone's half angle.
-               double dCosPhi = -(dUX * Sel.adFromBody[0] + dUY * Sel.adFromBody[1] + dUZ * Sel.adFromBody[2]) / (dL * Sel.dFromBody);
+               double dCosPhi = -dv3Line.Dot (Sel.dv3FromBody) / (dL * Sel.dFromBody);
                double dPhi    = std::acos (std::max (-1.0, std::min (1.0, dCosPhi)));
                double dBeta   = std::asin (std::min (1.0, dRadius / dL));
                double dAlpha  = std::asin (std::min (1.0, Sel.dOccluder / Sel.dFromBody));
@@ -618,25 +571,25 @@ namespace
          const TILE& Tile    = Tileset.aTile[static_cast<size_t> (nTile)];
          DMATRIX44   mLocal  = mParent * Tile.mTransform;
          DMATRIX44   mVolume = Tile.bAbsolute ? *Sel.pmNode : mLocal;
-         double      adCenter[3];
-         double      dRadius = 0.0;
+         DPOINT3     dp3Center = { 0.0, 0.0, 0.0 };
+         double      dRadius   = 0.0;
          double      dError;
-         double      dDist   = 0.0;
-         double      dSse    = 0.0;
+         double      dDist     = 0.0;
+         double      dSse      = 0.0;
 
-         Tileset_Volume (Tile, mVolume, adCenter, dRadius);
-         if (Sel.adEye != nullptr)
-            dDist = std::max (0.0, Vec_Distance (Sel.adEye, adCenter) - dRadius);
+         Tileset_Volume (Tile, mVolume, dp3Center, dRadius);
+         if (Sel.pdp3Eye != nullptr)
+            dDist = std::max (0.0, Sel.pdp3Eye->Distance (dp3Center) - dRadius);
 
          dError = Tile.dGeometricError;
          if (!Tileset.bError_Metres)
             dError *= Mat4_MaxScale (mVolume);
-         if (dError > 0.0  &&  Sel.adEye != nullptr)
+         if (dError > 0.0  &&  Sel.pdp3Eye != nullptr)
             dSse = dError * Sel.dPixelPerRad / Sse_Distance (dDist, Sel.dAltitude);
 
-         if (!Past_Horizon (Sel, adCenter, dRadius))
+         if (!Past_Horizon (Sel, dp3Center, dRadius))
          {
-            if (!Sphere_Outside (Sel.pFrustum, adCenter, dRadius))
+            if (!Sphere_Outside (Sel.pFrustum, dp3Center, dRadius))
                bResult = Refine (Sel, Tileset, nTile, mLocal, dSse, dDist, nMark, nDepth);
             else if (nDepth > 0)
                Keep_Loaded (Sel, Tile, TILESET_SIBLING_PRIORITY + dDist);
@@ -663,29 +616,10 @@ static DMATRIX44 Mat4_YUp (bool bInverse)
    return m;
 }
 
-static DMATRIX44 Mat4_TRS (const double* aT, const double* aR, const double* aS)
+// glTF-style translation, rotation (x, y, z, w) and scale, read as numbers.
+static DMATRIX44 Json_TRS (const double aT[3], const double aR[4], const double aS[3])
 {
-   const double x = aR[0];
-   const double y = aR[1];
-   const double z = aR[2];
-   const double w = aR[3];
-   DMATRIX44    m = {};
-
-   m.adElement[0]  = (1.0 - 2.0 * (y * y + z * z)) * aS[0];
-   m.adElement[1]  = (2.0 * (x * y + w * z)) * aS[0];
-   m.adElement[2]  = (2.0 * (x * z - w * y)) * aS[0];
-   m.adElement[4]  = (2.0 * (x * y - w * z)) * aS[1];
-   m.adElement[5]  = (1.0 - 2.0 * (x * x + z * z)) * aS[1];
-   m.adElement[6]  = (2.0 * (y * z + w * x)) * aS[1];
-   m.adElement[8]  = (2.0 * (x * z + w * y)) * aS[2];
-   m.adElement[9]  = (2.0 * (y * z - w * x)) * aS[2];
-   m.adElement[10] = (1.0 - 2.0 * (x * x + y * y)) * aS[2];
-   m.adElement[12] = aT[0];
-   m.adElement[13] = aT[1];
-   m.adElement[14] = aT[2];
-   m.adElement[15] = 1.0;
-
-   return m;
+   return DMATRIX44::Compose ({ aT[0], aT[1], aT[2] }, { aR[0], aR[1], aR[2], aR[3] }, { aS[0], aS[1], aS[2] });
 }
 
 static bool Json_Number_Array (const json& jValue, int nCount, double* adOut)
@@ -775,12 +709,12 @@ static bool Document_Json (const uint8_t* pData, size_t nLen, json& jDoc)
 }
 
 // A box or a sphere, reduced to one sphere in the node's local space.
-static bool Volume_20 (const json& jShapes, const json& jVolume, double adCenter[3], double& dRadius, std::string& sError)
+static bool Volume_20 (const json& jShapes, const json& jVolume, DPOINT3& dp3Center, double& dRadius, std::string& sError)
 {
    bool bOk = false;
 
-   adCenter[0] = adCenter[1] = adCenter[2] = 0.0;
-   dRadius = 0.0;
+   dp3Center = { 0.0, 0.0, 0.0 };
+   dRadius   = 0.0;
 
    if (!jVolume.is_object ()  ||  !jVolume.contains ("shape")  ||  !jVolume["shape"].is_number ()  ||  !jShapes.is_array ())
       sError = "3D Tiles 2.0 tile has no bounding volume";
@@ -812,13 +746,12 @@ static bool Volume_20 (const json& jShapes, const json& jVolume, double adCenter
          else if (sType == "sphere")
          {
             const json&     jBody  = jShape.contains ("sphere")  &&  jShape["sphere"].is_object () ? jShape["sphere"] : jShape;
-            const DMATRIX44 m       = Mat4_TRS (aT, aR, aS);
-            const double    dScale  = Mat4_MaxScale (m);
-            double          adOrigin[3] = { 0.0, 0.0, 0.0 };
+            const DMATRIX44 m      = Json_TRS (aT, aR, aS);
+            const double    dScale = Mat4_MaxScale (m);
 
-            dRadius = jBody.contains ("radius")  &&  jBody["radius"].is_number () ? jBody["radius"].get<double> () : 0.5;
-            Mat4_Point (m, adOrigin, adCenter);
-            dRadius *= dScale;
+            dRadius   = jBody.contains ("radius")  &&  jBody["radius"].is_number () ? jBody["radius"].get<double> () : 0.5;
+            dp3Center = m * DPOINT3 { 0.0, 0.0, 0.0 };
+            dRadius  *= dScale;
             bOk = dRadius >= 0.0;
             if (!bOk)
                sError = "3D Tiles 2.0 sphere radius is negative";
@@ -827,9 +760,9 @@ static bool Volume_20 (const json& jShapes, const json& jVolume, double adCenter
          {
             const json&     jBody = jShape.contains ("box")  &&  jShape["box"].is_object () ? jShape["box"] : jShape;
             double          aSize[3] = { 1.0, 1.0, 1.0 };
-            double          dMin[3] = { 1.0e300, 1.0e300, 1.0e300 };
-            double          dMax[3] = { -1.0e300, -1.0e300, -1.0e300 };
-            const DMATRIX44 m = Mat4_TRS (aT, aR, aS);
+            DPOINT3         dp3Min   = { 1.0e300, 1.0e300, 1.0e300 };
+            DPOINT3         dp3Max   = { -1.0e300, -1.0e300, -1.0e300 };
+            const DMATRIX44 m        = Json_TRS (aT, aR, aS);
 
             if (jBody.contains ("size")  &&  !Json_Number_Array (jBody["size"], 3, aSize))
                sError = "3D Tiles 2.0 box size is not numeric";
@@ -837,26 +770,15 @@ static bool Volume_20 (const json& jShapes, const json& jVolume, double adCenter
             {
                for (int nCorner = 0; nCorner < 8; nCorner++)
                {
-                  double adIn[3];
-                  double adOut[3];
+                  DPOINT3 dp3Corner = m * DPOINT3 { ((nCorner & 1) ? 0.5 : -0.5) * aSize[0], ((nCorner & 2) ? 0.5 : -0.5) * aSize[1], ((nCorner & 4) ? 0.5 : -0.5) * aSize[2] };
 
-                  adIn[0] = ((nCorner & 1) ? 0.5 : -0.5) * aSize[0];
-                  adIn[1] = ((nCorner & 2) ? 0.5 : -0.5) * aSize[1];
-                  adIn[2] = ((nCorner & 4) ? 0.5 : -0.5) * aSize[2];
-                  Mat4_Point (m, adIn, adOut);
-
-                  for (int nAxis = 0; nAxis < 3; nAxis++)
-                  {
-                     if (adOut[nAxis] < dMin[nAxis]) dMin[nAxis] = adOut[nAxis];
-                     if (adOut[nAxis] > dMax[nAxis]) dMax[nAxis] = adOut[nAxis];
-                  }
+                  dp3Min = { std::min (dp3Min.dX, dp3Corner.dX), std::min (dp3Min.dY, dp3Corner.dY), std::min (dp3Min.dZ, dp3Corner.dZ) };
+                  dp3Max = { std::max (dp3Max.dX, dp3Corner.dX), std::max (dp3Max.dY, dp3Corner.dY), std::max (dp3Max.dZ, dp3Corner.dZ) };
                }
 
-               adCenter[0] = 0.5 * (dMin[0] + dMax[0]);
-               adCenter[1] = 0.5 * (dMin[1] + dMax[1]);
-               adCenter[2] = 0.5 * (dMin[2] + dMax[2]);
-               dRadius = 0.5 * std::sqrt ((dMax[0] - dMin[0]) * (dMax[0] - dMin[0]) + (dMax[1] - dMin[1]) * (dMax[1] - dMin[1]) + (dMax[2] - dMin[2]) * (dMax[2] - dMin[2]));
-               bOk = true;
+               dp3Center = ((dp3Min.Vector () + dp3Max.Vector ()) * 0.5).Point ();
+               dRadius   = 0.5 * (dp3Max - dp3Min).Length ();
+               bOk       = true;
             }
          }
          else
@@ -900,7 +822,7 @@ static bool Node_Matrix (const json& jNode, DMATRIX44& mOut, std::string& sError
          bOk = Json_Number_Array (jNode["scale"], 3, aS);
 
       if (bOk)
-         mOut = Mat4_TRS (aT, aR, aS);
+         mOut = Json_TRS (aT, aR, aS);
       else
          sError = "3D Tiles 2.0 node transform is not numeric";
    }
@@ -1145,15 +1067,13 @@ static eTILESET_PARSE Tileset_Load_20 (const json& jDoc, const std::string& sBas
             if (bOk  &&  !Node_Matrix (aNode[nI], Tile.mTransform, sError))
                bOk = false;
 
-            if (bOk  &&  !Volume_20 (jDoc.contains ("shapes") ? jDoc["shapes"] : jEmpty, aNode[nI].contains ("boundingVolume") ? aNode[nI]["boundingVolume"] : jNull, Tile.adCenter, Tile.dRadius, sError))
+            if (bOk  &&  !Volume_20 (jDoc.contains ("shapes") ? jDoc["shapes"] : jEmpty, aNode[nI].contains ("boundingVolume") ? aNode[nI]["boundingVolume"] : jNull, Tile.dp3Center, Tile.dRadius, sError))
                bOk = false;
 
             // The document is glTF Y-up: conjugate each tile into Sneeze's Z-up.
             if (bOk)
             {
-               double adLocal[3] = { Tile.adCenter[0], Tile.adCenter[1], Tile.adCenter[2] };
-
-               Mat4_Point (Mat4_YUp (false), adLocal, Tile.adCenter);
+               Tile.dp3Center  = Mat4_YUp (false) * Tile.dp3Center;
                Tile.mTransform = (Mat4_YUp (false) * Tile.mTransform) * Mat4_YUp (true);
             }
 
@@ -1261,7 +1181,7 @@ eTILESET_PARSE SNEEZE::Tileset_Load (const uint8_t* pData, size_t nLen, const st
    return eResult;
 }
 
-void SNEEZE::Tileset_Select (const TILESET& Tileset, const DMATRIX44& mNode, const double adEye[3], double dPixelPerRad, double dOccluder, double dAltitude, const TILESET_FRUSTUM* pFrustum, FN_TILESET_CONTENT fnContent, FN_TILESET_HELD fnHeld, void* pUser, std::vector<TILESET_DRAW>& aDraw, double* pdReach, bool bKeepReplaced)
+void SNEEZE::Tileset_Select (const TILESET& Tileset, const DMATRIX44& mNode, const DPOINT3* pdp3Eye, double dPixelPerRad, double dOccluder, double dAltitude, const TILESET_FRUSTUM* pFrustum, FN_TILESET_CONTENT fnContent, FN_TILESET_HELD fnHeld, void* pUser, std::vector<TILESET_DRAW>& aDraw, double* pdReach, bool bKeepReplaced)
 {
    if (pdReach)
       *pdReach = 0.0;
@@ -1271,21 +1191,20 @@ void SNEEZE::Tileset_Select (const TILESET& Tileset, const DMATRIX44& mNode, con
       const TILE& Root = Tileset.aTile[static_cast<size_t> (Tileset.nRoot)];
       DMATRIX44   mRoot = mNode * Root.mTransform;
       DMATRIX44   mVolume = Root.bAbsolute ? mNode : mRoot;
-      double      adCenter[3];
-      double      dRadius = 0.0;
+      DPOINT3     dp3Center = { 0.0, 0.0, 0.0 };
+      double      dRadius   = 0.0;
       SELECT      Sel;
 
-      Tileset_Volume (Root, mVolume, adCenter, dRadius);
+      Tileset_Volume (Root, mVolume, dp3Center, dRadius);
       if (pdReach)
-         *pdReach = std::sqrt (adCenter[0] * adCenter[0] + adCenter[1] * adCenter[1] + adCenter[2] * adCenter[2]) + dRadius;
+         *pdReach = dp3Center.Vector ().Length () + dRadius;
 
-      Sel.adEye        = adEye;
+      Sel.pdp3Eye      = pdp3Eye;
       Sel.dPixelPerRad = dPixelPerRad;
       Sel.pmNode       = &mNode;
       Sel.pFrustum     = pFrustum;
-      Sel.adBody[0]    = mNode.adElement[12];
-      Sel.adBody[1]    = mNode.adElement[13];
-      Sel.adBody[2]    = mNode.adElement[14];
+      Sel.dp3Body      = { mNode.adElement[12], mNode.adElement[13], mNode.adElement[14] };
+      Sel.dv3FromBody  = { 0.0, 0.0, 0.0 };
       Sel.dFromBody    = 0.0;
       Sel.dOccluder    = 0.0;
       Sel.dAltitude    = dAltitude;
@@ -1294,14 +1213,12 @@ void SNEEZE::Tileset_Select (const TILESET& Tileset, const DMATRIX44& mNode, con
       Sel.fnContent    = nullptr;
       Sel.fnHeld       = fnHeld;
       Sel.pUser        = pUser;
-      if (adEye != nullptr)
+      if (pdp3Eye != nullptr)
       {
-         Sel.adFromBody[0] = adEye[0] - Sel.adBody[0];
-         Sel.adFromBody[1] = adEye[1] - Sel.adBody[1];
-         Sel.adFromBody[2] = adEye[2] - Sel.adBody[2];
-         Sel.dFromBody = std::sqrt (Sel.adFromBody[0] * Sel.adFromBody[0] + Sel.adFromBody[1] * Sel.adFromBody[1] + Sel.adFromBody[2] * Sel.adFromBody[2]);
+         Sel.dv3FromBody = *pdp3Eye - Sel.dp3Body;
+         Sel.dFromBody   = Sel.dv3FromBody.Length ();
 
-         double dOffset = std::sqrt ((adCenter[0] - Sel.adBody[0]) * (adCenter[0] - Sel.adBody[0]) + (adCenter[1] - Sel.adBody[1]) * (adCenter[1] - Sel.adBody[1]) + (adCenter[2] - Sel.adBody[2]) * (adCenter[2] - Sel.adBody[2]));
+         double dOffset = dp3Center.Distance (Sel.dp3Body);
 
          // Only a tileset whose root wraps the body is culled against its
          // horizon. With no occluder (the caller knows no body), or with the
@@ -1313,9 +1230,9 @@ void SNEEZE::Tileset_Select (const TILESET& Tileset, const DMATRIX44& mNode, con
       // A 2.0 tileset error is the decision to consider the tree at all.
       bool bHide = false;
 
-      if (Tileset.bError_Metres  &&  Tileset.dGeometricError >= 0.0  &&  adEye != nullptr)
+      if (Tileset.bError_Metres  &&  Tileset.dGeometricError >= 0.0  &&  pdp3Eye != nullptr)
       {
-         const double dDist = std::max (0.0, Vec_Distance (adEye, adCenter) - dRadius);
+         const double dDist = std::max (0.0, pdp3Eye->Distance (dp3Center) - dRadius);
          const double dSse  = Tileset.dGeometricError * dPixelPerRad / Sse_Distance (dDist, dAltitude);
 
          bHide = dSse <= Sel.dSseMax;
@@ -1388,10 +1305,7 @@ bool SNEEZE::Tileset_B3dm (const uint8_t* pData, size_t nLen, const uint8_t*& pG
       }
    }
 
-   mPlacement = TILE ().mTransform;
-   mPlacement.adElement[12] = adRtc[0];
-   mPlacement.adElement[13] = adRtc[1];
-   mPlacement.adElement[14] = adRtc[2];
+   mPlacement = DMATRIX44::Translation ({ adRtc[0], adRtc[1], adRtc[2] });
 
    return bOk;
 }
