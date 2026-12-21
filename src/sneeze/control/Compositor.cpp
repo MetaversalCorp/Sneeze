@@ -4803,43 +4803,31 @@ static void Xr_SeatLevel (const float aHeadF[3], const float aHeadU[3], float aS
    Xr_VecNorm (aSeatUp);
 }
 
-// Yaw-only axes. Forward is the horizontal part of the aim. Up is world +Z.
-// The orbit elevation must not become the neutral head pose: a pitched
-// forward slopes the floor against a level headset.
-static void Xr_LevelAxes (float dFwdX, float dFwdY, float aOrbF[3], float aOrbR[3], float aOrbU[3])
+// Yaw-only rig axes in View's current local up-frame (m_dm33Frame).
+// Forward follows View.m_dTheta without View.m_dPhi so a pitched desktop aim
+// never tilts the physical floor against a level headset.
+static void Xr_OrbitBasis (const VIEWPORT::VIEW& View, float aOrbF[3], float aOrbR[3], float aOrbU[3])
 {
-   aOrbF[0] = dFwdX;
-   aOrbF[1] = dFwdY;
-   aOrbF[2] = 0.0f;
-   float fLen = std::sqrt (aOrbF[0] * aOrbF[0] + aOrbF[1] * aOrbF[1]);
-   if (fLen < 1e-6f)
-   {
-      aOrbF[0] = 1.0f;
-      aOrbF[1] = 0.0f;
-      aOrbF[2] = 0.0f;
-   }
-   else
-   {
-      aOrbF[0] /= fLen;
-      aOrbF[1] /= fLen;
-      aOrbF[2] = 0.0f;
-   }
+   double   dCosT  = std::cos (static_cast<double> (View.m_dTheta));
+   double   dSinT  = std::sin (static_cast<double> (View.m_dTheta));
+   DVECTOR3 dv3Fwd = View.m_dm33Frame * DVECTOR3 { -dCosT, -dSinT, 0.0 };
+   DVECTOR3 dv3Rgt = View.m_dm33Frame * DVECTOR3 { -dSinT,  dCosT, 0.0 };
+   DVECTOR3 dv3Up  = View.m_dm33Frame.Column (2);
 
-   aOrbU[0] = 0.0f;
-   aOrbU[1] = 0.0f;
-   aOrbU[2] = 1.0f;
-   Xr_VecCross (aOrbF, aOrbU, aOrbR);
+   aOrbF[0] = static_cast<float> (dv3Fwd.dX);
+   aOrbF[1] = static_cast<float> (dv3Fwd.dY);
+   aOrbF[2] = static_cast<float> (dv3Fwd.dZ);
+   Xr_VecNorm (aOrbF);
+
+   aOrbR[0] = static_cast<float> (dv3Rgt.dX);
+   aOrbR[1] = static_cast<float> (dv3Rgt.dY);
+   aOrbR[2] = static_cast<float> (dv3Rgt.dZ);
    Xr_VecNorm (aOrbR);
-   Xr_VecCross (aOrbR, aOrbF, aOrbU);
-   Xr_VecNorm (aOrbU);
-}
 
-static void Xr_OrbitBasis (const VIEWPORT::VIEW& View, float aEye[3], float aOrbF[3], float aOrbR[3], float aOrbU[3])
-{
-   aEye[0] = static_cast<float> (View.m_dp3Root.dX + View.m_dv3Position.dX);
-   aEye[1] = static_cast<float> (View.m_dp3Root.dY + View.m_dv3Position.dY);
-   aEye[2] = static_cast<float> (View.m_dp3Root.dZ + View.m_dv3Position.dZ);
-   Xr_LevelAxes (static_cast<float> (-View.m_dv3Position.dX), static_cast<float> (-View.m_dv3Position.dY), aOrbF, aOrbR, aOrbU);
+   aOrbU[0] = static_cast<float> (dv3Up.dX);
+   aOrbU[1] = static_cast<float> (dv3Up.dY);
+   aOrbU[2] = static_cast<float> (dv3Up.dZ);
+   Xr_VecNorm (aOrbU);
 }
 
 static void Xr_Place (const float aEye[3], const float aOrbR[3], const float aOrbU[3], const float aOrbF[3], const float aLocal[3], float aWorld[3])
@@ -4853,17 +4841,18 @@ struct XR_EYE_FRAME
 {
    DEP::XR_VIEW aView[2];
    CAMERA_DATA  aCam[2];
+   CAMERA_DATA  HeadCam;
    int          nEyes;
    bool         bOk;
 };
 
-// Locate both OpenXR views and map them into fabric render space. Called
-// before SubmitMeshes so the compositor can frustum-cull against the union
-// of the two eye frustums (one GPU world, two EndFrames).
+// Locate both OpenXR views and map them into submit-relative render space.
+// dp3EyeSubmit is the rig eye already offset by Submit_Relative (dp3Submit, dp3Eye),
+// keeping float32 camera coordinates near zero even at astronomical distances.
 static XR_EYE_FRAME Xr_PrepareEyes (
    DEP::XR_RUNTIME* pXr,
    const CAMERA_DATA& Camera,
-   const DVECTOR3& vEye,
+   const DPOINT3& dp3EyeSubmit,
    const VIEWPORT::VIEW& View,
    bool& bSeated,
    float aSeatFwd[3],
@@ -4890,7 +4879,7 @@ static XR_EYE_FRAME Xr_PrepareEyes (
       float aOrbF[3];
       float aOrbR[3];
       float aOrbU[3];
-      Xr_LevelAxes (static_cast<float> (View.m_dp3Root.dX - vEye.dX), static_cast<float> (View.m_dp3Root.dY - vEye.dY), aOrbF, aOrbR, aOrbU);
+      Xr_OrbitBasis (View, aOrbF, aOrbR, aOrbU);
 
       float aHeadPos[3] = { 0.0f, 0.0f, 0.0f };
       float aHeadF[3]   = { 0.0f, 0.0f, 0.0f };
@@ -4956,9 +4945,24 @@ static XR_EYE_FRAME Xr_PrepareEyes (
       }
 
       CAMERA_DATA HeadCam = Camera;
-      HeadCam.dp3Position  = { vEye.dX, vEye.dY, vEye.dZ };
+      HeadCam.dp3Position  = dp3EyeSubmit;
       HeadCam.dv3Direction = { aOrbF[0], aOrbF[1], aOrbF[2] };
       HeadCam.dv3Up        = { aOrbU[0], aOrbU[1], aOrbU[2] };
+      HeadCam.fFovY        = fFovY;
+
+      if (bSeated  &&  nPosN > 0)
+      {
+         float aDpH[3] = {
+            aHeadPos[0] - aSeatPos[0],
+            aHeadPos[1] - aSeatPos[1],
+            aHeadPos[2] - aSeatPos[2] };
+         float dHeadR = Xr_VecDot (aSeatRight, aDpH);
+         float dHeadU = Xr_VecDot (aSeatUp,    aDpH);
+         float dHeadF = Xr_VecDot (aSeatFwd,   aDpH);
+         HeadCam.dp3Position.dX = dp3EyeSubmit.dX + (aOrbR[0] * dHeadR + aOrbU[0] * dHeadU + aOrbF[0] * dHeadF);
+         HeadCam.dp3Position.dY = dp3EyeSubmit.dY + (aOrbR[1] * dHeadR + aOrbU[1] * dHeadU + aOrbF[1] * dHeadF);
+         HeadCam.dp3Position.dZ = dp3EyeSubmit.dZ + (aOrbR[2] * dHeadR + aOrbU[2] * dHeadU + aOrbF[2] * dHeadF);
+      }
 
       if (bSeated  &&  nOriN > 0)
       {
@@ -4976,10 +4980,13 @@ static XR_EYE_FRAME Xr_PrepareEyes (
          HeadCam.dv3Up.dZ = aOrbR[2] * dUR + aOrbU[2] * dUU + aOrbF[2] * dUF;
       }
 
+      Out.HeadCam = HeadCam;
+
       for (int nEye = 0; nEye < Out.nEyes; nEye++)
       {
          const DEP::XR_VIEW& XrView = Out.aView[nEye];
          CAMERA_DATA EyeCam = HeadCam;
+         EyeCam.dp3Position = dp3EyeSubmit;
 
          if (bSeated  &&  XrView.bPositionValid)
          {
@@ -4990,9 +4997,9 @@ static XR_EYE_FRAME Xr_PrepareEyes (
             float dLocalR = Xr_VecDot (aSeatRight, aDp);
             float dLocalU = Xr_VecDot (aSeatUp,    aDp);
             float dLocalF = Xr_VecDot (aSeatFwd,   aDp);
-            EyeCam.dp3Position.dX = vEye.dX + (aOrbR[0] * dLocalR + aOrbU[0] * dLocalU + aOrbF[0] * dLocalF);
-            EyeCam.dp3Position.dY = vEye.dY + (aOrbR[1] * dLocalR + aOrbU[1] * dLocalU + aOrbF[1] * dLocalF);
-            EyeCam.dp3Position.dZ = vEye.dZ + (aOrbR[2] * dLocalR + aOrbU[2] * dLocalU + aOrbF[2] * dLocalF);
+            EyeCam.dp3Position.dX = dp3EyeSubmit.dX + (aOrbR[0] * dLocalR + aOrbU[0] * dLocalU + aOrbF[0] * dLocalF);
+            EyeCam.dp3Position.dY = dp3EyeSubmit.dY + (aOrbR[1] * dLocalR + aOrbU[1] * dLocalU + aOrbF[1] * dLocalF);
+            EyeCam.dp3Position.dZ = dp3EyeSubmit.dZ + (aOrbR[2] * dLocalR + aOrbU[2] * dLocalU + aOrbF[2] * dLocalF);
          }
 
          EyeCam.fFovY   = XrView.fFovY;
@@ -5425,8 +5432,9 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
          float dYaw = 0.0f;
          pXr->Locomotion (dStrafe, dForward, dUp, aTrackFwd, bTrackFwd, aHeadPos, bHeadPos, dYaw);
 
-         float aEye[3], aOrbF[3], aOrbR[3], aOrbU[3];
-         Xr_OrbitBasis (View, aEye, aOrbF, aOrbR, aOrbU);
+         float aZero[3] = { 0.0f, 0.0f, 0.0f };
+         float aOrbF[3], aOrbR[3], aOrbU[3];
+         Xr_OrbitBasis (View, aOrbF, aOrbR, aOrbU);
 
          if (dYaw != 0.0f)
          {
@@ -5442,15 +5450,15 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
                aLocal[2] = Xr_VecDot (s_aXrFwd, aDp);
             }
             float aHead0[3];
-            Xr_Place (aEye, aOrbR, aOrbU, aOrbF, aLocal, aHead0);
+            Xr_Place (aZero, aOrbR, aOrbU, aOrbF, aLocal, aHead0);
             View.Yaw (dYaw);
-            Xr_OrbitBasis (View, aEye, aOrbF, aOrbR, aOrbU);
+            Xr_OrbitBasis (View, aOrbF, aOrbR, aOrbU);
             float aHead1[3];
-            Xr_Place (aEye, aOrbR, aOrbU, aOrbF, aLocal, aHead1);
-            View.m_dp3Root.dX += static_cast<double> (aHead0[0] - aHead1[0]);
-            View.m_dp3Root.dY += static_cast<double> (aHead0[1] - aHead1[1]);
-            View.m_dp3Root.dZ += static_cast<double> (aHead0[2] - aHead1[2]);
-            Xr_OrbitBasis (View, aEye, aOrbF, aOrbR, aOrbU);
+            Xr_Place (aZero, aOrbR, aOrbU, aOrbF, aLocal, aHead1);
+            View.m_dv3Position.dX += static_cast<double> (aHead0[0] - aHead1[0]);
+            View.m_dv3Position.dY += static_cast<double> (aHead0[1] - aHead1[1]);
+            View.m_dv3Position.dZ += static_cast<double> (aHead0[2] - aHead1[2]);
+            Xr_OrbitBasis (View, aOrbF, aOrbR, aOrbU);
          }
 
          float dLookX = 0.0f;
@@ -5467,8 +5475,9 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
                aWorld[1] = aOrbR[1] * dR + aOrbU[1] * dU + aOrbF[1] * dF;
                aWorld[2] = aOrbR[2] * dR + aOrbU[2] * dU + aOrbF[2] * dF;
             }
-            dLookX = aWorld[0];
-            dLookY = aWorld[1];
+            DVECTOR3 dv3LocalAim = View.m_dm33Frame.Transpose () * DVECTOR3 { aWorld[0], aWorld[1], aWorld[2] };
+            dLookX = static_cast<float> (dv3LocalAim.dX);
+            dLookY = static_cast<float> (dv3LocalAim.dY);
          }
 
          if (dStrafe != 0.0f  ||  dForward != 0.0f  ||  dUp != 0.0f)
@@ -5490,39 +5499,19 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       VIEWPORT::CAMERA CameraPose;
       bool bCamera_Active = pViewport->Camera_Active (CameraPose);
 
-      // XR frames from the HMD, not the orbit. Phone AR and an active host pose
-      // also skip the orbit: touch and WASD must not move the eye while the
-      // device orientation owns the view.
-      if (!bXrSession  &&  !bCamera_Active  &&  !pViewport->Passthrough ())
-      {
-         bool bLook = Input.bMouseLeft  &&  !pViewport->Ray_Captured ();
-
-         View.Update (Input.nMouseDX, Input.nMouseDY, Input.dScrollY, Input.dPointerX, Input.dPointerY, bLook, Input.bMouseRight,
-                      Input.bKeyA, Input.bKeyS, Input.bKeyD, Input.bKeyW,
-                      Input.bKeySpace, Input.bKeyCtrl, Input.bKeyShift, Input.dMoveScale, dDeltaSeconds);
-      }
-
-      // Camera position in world metres for the proximity gate. vEye is in render
-      // units; convert with the previous frame's render scale (this frame's is
-      // not known until after traversal). A one-frame lag is harmless for a
-      // proximity trigger. The scale is 0 before the first completed frame.
-      double dScalePrev = (pJob_Compositor->m_dRenderScale > 0.0f) ? static_cast<double> (pJob_Compositor->m_dRenderScale) : 1.0;
-
       DVECTOR3 vEye;
       DVECTOR3 vEyeMetre;
       DVECTOR3 vDir;
       DVECTOR3 vUp;
 
-      if (bCamera_Active  &&  !bXrSession  &&  !pViewport->Passthrough ())
+      if (bCamera_Active  &&  pViewport->Passthrough ())
       {
          DQUAT4 qPose = { CameraPose.dq4Rotation.dX, CameraPose.dq4Rotation.dY, CameraPose.dq4Rotation.dZ, CameraPose.dq4Rotation.dW };
 
          vEyeMetre.dX = CameraPose.dp3Position.dX;
          vEyeMetre.dY = CameraPose.dp3Position.dY;
          vEyeMetre.dZ = CameraPose.dp3Position.dZ;
-         vEye.dX = vEyeMetre.dX * dScalePrev;
-         vEye.dY = vEyeMetre.dY * dScalePrev;
-         vEye.dZ = vEyeMetre.dZ * dScalePrev;
+         vEye    = vEyeMetre;
          vDir    = RotateVec (qPose, 1.0, 0.0, 0.0);
          vUp     = RotateVec (qPose, 0.0, 0.0, 1.0);
          NormalizeVec (vDir);
@@ -5542,8 +5531,8 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
          vEye.dX = View.m_dp3Root.dX + View.m_dv3Position.dX;
          vEye.dY = View.m_dp3Root.dY + View.m_dv3Position.dY;
          vEye.dZ = View.m_dp3Root.dZ + View.m_dv3Position.dZ;
-         vDir    = { -View.m_dv3Position.dX, -View.m_dv3Position.dY, -View.m_dv3Position.dZ };
-         vUp     = { 0.0, 0.0, 1.0 };
+         vDir    = View.Forward ();
+         vUp     = View.m_dm33Frame.Column (2);
          vEyeMetre = { vEye.dX, vEye.dY, vEye.dZ };
       }
 
@@ -5573,7 +5562,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
             pJob_Compositor->m_dOrientation_Yaw = Alignment.dYaw;
             pJob_Compositor->m_bOrientation_Ref = true;
             vEyeMetre = { Alignment.dp3Position.dX, Alignment.dp3Position.dY, Alignment.dp3Position.dZ };
-            vEye      = { vEyeMetre.dX * dScalePrev, vEyeMetre.dY * dScalePrev, vEyeMetre.dZ * dScalePrev };
+            vEye      = vEyeMetre;
          }
          else if (!pJob_Compositor->m_bOrientation_Ref)
          {
@@ -5609,9 +5598,12 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       // gesture drags the control instead of turning the head.
       bool bLook = Input.bMouseLeft  &&  !pViewport->Ray_Captured ();
 
-      View.Update (Input.nMouseDX, Input.nMouseDY, Input.dScrollY, Input.dPointerX, Input.dPointerY, bLook, Input.bMouseRight,
-                   Input.bKeyA, Input.bKeyS, Input.bKeyD, Input.bKeyW,
-                   Input.bKeySpace, Input.bKeyCtrl, Input.bKeyShift, Input.dMoveScale, dDeltaSeconds);
+      if (bXrSession  ||  pViewport->Passthrough ())
+         View.Update (0, 0, 0.0f, 0.0f, 0.0f, false, false, false, false, false, false, false, false, false, Input.dMoveScale, dDeltaSeconds);
+      else
+         View.Update (Input.nMouseDX, Input.nMouseDY, Input.dScrollY, Input.dPointerX, Input.dPointerY, bLook, Input.bMouseRight,
+                      Input.bKeyA, Input.bKeyS, Input.bKeyD, Input.bKeyW,
+                      Input.bKeySpace, Input.bKeyCtrl, Input.bKeyShift, Input.dMoveScale, dDeltaSeconds);
 
       // Read the engine config once per frame (GetConfig locks). bMovement gates the
       // TEMPORARY movement diagnostic just below. Read here (not per node) so the
@@ -5674,6 +5666,11 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
 
          // The camera's root body belonged to the freed tree.
          View.m_qwRoot = 0;
+
+         s_bXrSeated                    = false;
+         pJob_Compositor->m_dRenderScale = 0.0f;
+         pJob_Compositor->m_bCameraHeld  = false;
+         pJob_Compositor->m_bXrFramed    = false;
 
          // The regions the up came from are gone with the tree.
          rState.m_bUp_Known   = false;
@@ -5837,54 +5834,10 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
          View.m_dv3Position = { -dv3Fwd.dX * dDist, -dv3Fwd.dY * dDist, -dv3Fwd.dZ * dDist };
       }
 
-      if (pViewport->Scene_Invalidate_Consume ())
-      {
-         pJob_Compositor->m_dRenderScale = 0.0f;
-         pJob_Compositor->m_bCameraHeld = false;
-         pRenderer->InvalidateScene ();
-         s_bXrSeated = false;
-         pJob_Compositor->m_bXrFramed = false;
-      }
-
       CAMERA_FRAME CamFrame;
 
       if (pScene)
          CamFrame = pScene->CameraFrame ();
-
-      bool bFrame = false;
-      if (bXrSession  &&  !pJob_Compositor->m_bXrFramed  &&  CamFrame.bBounds)
-         bFrame = true;
-      if (bXrSession  &&  !CamFrame.bBounds)
-         pJob_Compositor->m_bXrFramed = true;
-      if (bFrame  &&  CamFrame.bBounds)
-      {
-         float dTanHalfFovy = std::tan (Camera.fFovY * 0.5f);
-         double dDist = 1.0;
-         if (dTanHalfFovy > 1e-4f)
-         {
-            double dFit = TARGET_EXTENT / dTanHalfFovy;
-            if (bXrSession)
-            {
-               double dOutside = TARGET_EXTENT * 1.08;
-               dDist = (dFit > dOutside) ? dFit : dOutside;
-            }
-            else
-               dDist = dFit * 1.15;
-         }
-
-         View.m_dTheta = 0.3f;
-         View.m_dPhi   = bXrSession ? 0.0f : 0.4f;
-
-         View.m_dm33Frame = DMATRIX33::Identity ();
-
-         DVECTOR3 dv3Fwd = View.Forward ();
-         View.m_qwRoot      = 0;
-         View.m_dp3Root     = { 0.0, 0.0, 0.0 };
-         View.m_dv3Position = { -dv3Fwd.dX * dDist, -dv3Fwd.dY * dDist, -dv3Fwd.dZ * dDist };
-
-         if (bXrSession)
-            pJob_Compositor->m_bXrFramed = true;
-      }
 
       double dMaxReach = 0.0;
 
@@ -5968,6 +5921,8 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       }
 
       DPOINT3 dp3Eye = View.m_dp3Root + View.m_dv3Position;
+      if (bAligned)
+         dp3Eye = Alignment.dp3Position;
 
       // Which way is up here, and that up in world axes (applied at the end of
       // the frame; see "Which way is up" there).
@@ -6082,16 +6037,6 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
          }
       }
 
-      // Camera basis in world metres, for the host to turn a screen pixel into
-      // a ray that matches this frame.
-      {
-         DVECTOR3 dv3Forward = Vec3_Unit (Camera.dv3Direction, { 1.0, 0.0, 0.0 });
-         DVECTOR3 dv3Up      = Camera_ScreenUp (Camera.dv3Direction, Camera.dv3Up);
-         DVECTOR3 dv3Right   = Vec3_Unit (dv3Forward.Cross (dv3Up), { 0.0, 1.0, 0.0 });
-
-         pViewport->Pointer_Basis (dp3Eye, dv3Forward, dv3Right, dv3Up, std::tan (static_cast<double> (Camera.fFovY) * 0.5), static_cast<double> (Camera.fAspect), nW, nH);
-      }
-
       // Clip planes. Render depth is infinite-far reverse-Z in Filament no matter
       // what far is, so far only bounds culling + the shadow cascades -- set it to
       // the camera's reach across the drawn scene (eye distance from the walk's
@@ -6104,79 +6049,35 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       Camera.fNear = static_cast<float> (dNearWorld);
       Camera.fFar  = static_cast<float> (dFarWorld);
 
-      // Apply an active world pose this frame (fabric spawn, AR device
-      // tracking). OpenXR does not take this pose: it is often hundreds of
-      // metres out and turns the headset into a snow globe. Position is metres
-      // scaled into render units; the quaternion supplies look (+X) and up (+Z).
-      // Re-seed the orbit VIEW so leaving tracking resumes from the last look.
-      bool bPoseReadyScale = CamFrame.bScaleSet  ||  !CamFrame.bScale  ||  dMaxReach > MIN_REACH;
-      bool bApplyPose = !bXrSession  &&  bCamera_Active  &&  bPoseReadyScale  &&  !pViewport->Passthrough ();
-
       if (CamFrame.bBounds)
          pJob_Compositor->m_bCameraHeld = false;
-      else if (bApplyPose)
-      {
-         if (pJob_Compositor->m_bCameraHeld)
-            bApplyPose = false;
-         else
-            pJob_Compositor->m_bCameraHeld = true;
-      }
 
-      if (bApplyPose)
-      {
-         vEye.dX = CameraPose.dp3Position.dX * dRenderScale;
-         vEye.dY = CameraPose.dp3Position.dY * dRenderScale;
-         vEye.dZ = CameraPose.dp3Position.dZ * dRenderScale;
-         Camera.dp3Position  = { vEye.dX, vEye.dY, vEye.dZ };
-         Camera.dv3Direction = { vDir.dX, vDir.dY, vDir.dZ };
-         Camera.dv3Up        = { vUp.dX,  vUp.dY,  vUp.dZ  };
-
-         double dDistance = vEye.Length ();
-         if (dDistance < 1e-6)
-            dDistance = 10.0;
-
-         View.m_dp3Root   = { 0.0, 0.0, 0.0 };
-         View.m_dv3Position = { vEye.dX, vEye.dY, vEye.dZ };
-         
-         View.m_dPhi      = static_cast<float> (std::asin (std::max (-1.0, std::min (1.0, -vDir.dZ))));
-         View.m_dTheta    = static_cast<float> (std::atan2 (-vDir.dY, -vDir.dX));
-      }
-
-      if (bAligned  &&  dMaxReach > MIN_REACH)
-      {
-         vEye.dX = Alignment.dp3Position.dX * dRenderScale;
-         vEye.dY = Alignment.dp3Position.dY * dRenderScale;
-         vEye.dZ = Alignment.dp3Position.dZ * dRenderScale;
-         Camera.dp3Position = { vEye.dX, vEye.dY, vEye.dZ };
-      }
-
-      // The OpenXR rig is the orbit View, so a fabric that states its own
-      // Camera Position/Rotation with Bounds off has to seed that View. The
-      // spawn pose alone is still ignored (the snow-globe case above): only an
-      // explicit Data.Camera frame reaches the rig, and only once.
+      // A fabric that states its own Data.Camera Position/Rotation with Bounds
+      // off seeds the OpenXR rig View once in 1:1 world metres.
       if (bXrSession  &&  !CamFrame.bBounds  &&  (CamFrame.bPosition  ||  CamFrame.bRotation))
-         CameraFrame_Pose (CamFrame, pViewport, dRenderScale, dMaxReach, MIN_REACH, pJob_Compositor->m_bCameraHeld);
-
-      // XR stereo cameras need this frame's View (desktop keeps the one-frame
-      // lag of the Camera snapshot taken before Camera_Active).
-      if (bXrSession)
       {
-         DPOINT3 dp3XrEye = View.m_dp3Root + View.m_dv3Position;
-         vEye.dX = dp3XrEye.dX;
-         vEye.dY = dp3XrEye.dY;
-         vEye.dZ = dp3XrEye.dZ;
-         double dDx = -View.m_dv3Position.dX;
-         double dDy = -View.m_dv3Position.dY;
-         double dLen = std::hypot (dDx, dDy);
-         if (dLen < 1e-9)
-         {
-            dDx = 1.0;
-            dDy = 0.0;
-            dLen = 1.0;
-         }
-         Camera.dp3Position  = { vEye.dX, vEye.dY, vEye.dZ };
-         Camera.dv3Direction = { dDx / dLen, dDy / dLen, 0.0 };
-         Camera.dv3Up        = { 0.0, 0.0, 1.0 };
+         CameraFrame_Pose (CamFrame, pViewport, 1.0, dMaxReach, MIN_REACH, pJob_Compositor->m_bCameraHeld);
+         dp3Eye             = View.m_dp3Root + View.m_dv3Position;
+         dp3Submit          = Submit_Origin (rState, dp3Eye, View.m_dAltitude, nullptr);
+         Camera.dp3Position = Submit_Relative (dp3Submit, dp3Eye);
+      }
+
+      XR_EYE_FRAME XrEyes = {};
+      if (bXrSession  &&  bDoGpu  &&  pXr)
+      {
+         XrEyes = Xr_PrepareEyes (pXr, Camera, Camera.dp3Position, View, s_bXrSeated, s_aXrFwd, s_aXrUp, s_aXrRight, s_aXrPos, s_fXrFovY);
+         if (XrEyes.bOk)
+            Camera = XrEyes.HeadCam;
+      }
+
+      // Camera basis in world metres, for the host to turn a screen pixel into
+      // a ray that matches this frame.
+      {
+         DVECTOR3 dv3Forward = Vec3_Unit (Camera.dv3Direction, { 1.0, 0.0, 0.0 });
+         DVECTOR3 dv3Up      = Camera_ScreenUp (Camera.dv3Direction, Camera.dv3Up);
+         DVECTOR3 dv3Right   = Vec3_Unit (dv3Forward.Cross (dv3Up), { 0.0, 1.0, 0.0 });
+
+         pViewport->Pointer_Basis (dp3Eye, dv3Forward, dv3Right, dv3Up, std::tan (static_cast<double> (Camera.fFovY) * 0.5), static_cast<double> (Camera.fAspect), nW, nH);
       }
 
       pRenderer->SetCamera (Camera);
@@ -6211,6 +6112,9 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
             // current fovy, with a small margin. The eye sits back along -forward.
             float  dTanHalfFovy = std::tan (Camera.fFovY * 0.5f);
             double dDist        = (dTanHalfFovy > 1e-4f) ? (dReach / dTanHalfFovy * 1.15) : dReach;
+
+            if (bXrSession)
+               View.m_dPhi = 0.0f;
 
             DVECTOR3 dv3Fwd = View.Forward ();
             View.m_qwRoot      = 0;
@@ -6894,10 +6798,6 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
 
          aMesh_Data.push_back (mesh);
       }
-
-      XR_EYE_FRAME XrEyes = {};
-      if (bXrSession  &&  bDoGpu  &&  pXr)
-         XrEyes = Xr_PrepareEyes (pXr, Camera, vEye, View, s_bXrSeated, s_aXrFwd, s_aXrUp, s_aXrRight, s_aXrPos, s_fXrFovY);
 
       CAMERA_DATA aCullCam[2];
       int nCullCam = 1;

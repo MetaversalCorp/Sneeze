@@ -1272,43 +1272,76 @@ void VIEWPORT::VIEW::Update (int nDX, int nDY, float dScrollY, double dPointerX,
 void VIEWPORT::VIEW::Move (float dStrafe, float dForward, float dUp, float dLookX, float dLookY,
                            float dMoveScale, float dDeltaSeconds)
 {
-   float dFwdX = dLookX;
-   float dFwdY = dLookY;
-   float dLook = std::sqrt (dFwdX * dFwdX + dFwdY * dFwdY);
-   if (dLook > 1e-4f)
+   if (!m_bHalted)
    {
-      dFwdX /= dLook;
-      dFwdY /= dLook;
-   }
-   else
-   {
-      dFwdX = -std::cos (m_dTheta);
-      dFwdY = -std::sin (m_dTheta);
-   }
+      double dFwdX = static_cast<double> (dLookX);
+      double dFwdY = static_cast<double> (dLookY);
+      double dLook = std::hypot (dFwdX, dFwdY);
+      if (dLook > 1e-4)
+      {
+         dFwdX /= dLook;
+         dFwdY /= dLook;
+      }
+      else
+      {
+         dFwdX = -std::cos (static_cast<double> (m_dTheta));
+         dFwdY = -std::sin (static_cast<double> (m_dTheta));
+      }
 
-   float dRightX =  dFwdY;
-   float dRightY = -dFwdX;
-   float dMoveX = dFwdX * dForward + dRightX * dStrafe;
-   float dMoveY = dFwdY * dForward + dRightY * dStrafe;
-   float dMoveZ = dUp;
-   float dMag = std::sqrt (dMoveX * dMoveX + dMoveY * dMoveY + dMoveZ * dMoveZ);
-   if (dMag > 1.0f)
-   {
-      dMoveX /= dMag;
-      dMoveY /= dMag;
-      dMoveZ /= dMag;
-      dMag = 1.0f;
-   }
+      DVECTOR3 dv3Fwd   = m_dm33Frame * DVECTOR3 { dFwdX,  dFwdY, 0.0 };
+      DVECTOR3 dv3Right = m_dm33Frame * DVECTOR3 { dFwdY, -dFwdX, 0.0 };
+      DVECTOR3 dv3Up    = m_dm33Frame.Column (2);
+      DVECTOR3 dv3Move  = dv3Fwd * static_cast<double> (dForward)
+                        + dv3Right * static_cast<double> (dStrafe)
+                        + dv3Up * static_cast<double> (dUp);
+      double   dMag     = dv3Move.Length ();
+      if (dMag > 1.0)
+      {
+         dv3Move = dv3Move * (1.0 / dMag);
+         dMag    = 1.0;
+      }
 
-   if (dMag > 1e-4f)
-   {
-      double dDist = m_dv3Position.Length ();
-      if (dDist < 1e-9)
-         dDist = 1.0;
-      float dStep = static_cast<float> (dDist) * KEY_PAN_FRACTION * dMoveScale * dDeltaSeconds * KEY_PAN_REFERENCE_HZ;
-      m_dp3Root.dX += static_cast<double> (dMoveX * dStep);
-      m_dp3Root.dY += static_cast<double> (dMoveY * dStep);
-      m_dp3Root.dZ += static_cast<double> (dMoveZ * dStep);
+      if (dMag > 1e-4)
+      {
+         double   dRootDist = (m_dRootDistance      > 0.0) ? m_dRootDistance      : 1.0;
+         double   dSurface  = (m_dRootSurfaceRadius > 0.0) ? m_dRootSurfaceRadius : 0.0;
+         double   dAltitude = (m_dAltitude >= 0.0) ? m_dAltitude : std::max (0.0, dRootDist - dSurface);
+         double   dSpeedMps = NAV_SURFACE_CRAWL_MPS + NAV_SPEED_SLOPE * static_cast<double> (dMoveScale) * dAltitude;
+         DVECTOR3 dv3Start  = m_dv3Position;
+
+         m_dv3Position += dv3Move * (dSpeedMps * static_cast<double> (dDeltaSeconds));
+
+         DVECTOR3 dv3FloorEye   = m_dv3Position - m_dv3RootBody;
+         double   dSurfaceEllip = Surface_Radius (*this, dv3FloorEye);
+         if (dSurfaceEllip <= 0.0)
+            dSurfaceEllip = dSurface;
+
+         if (dSurfaceEllip > 0.0)
+         {
+            double dEyeDist = dv3FloorEye.Length ();
+            if (dEyeDist > 0.0  &&  dEyeDist < dSurfaceEllip)
+            {
+               DVECTOR3 dv3Normal   = (dv3Start - m_dv3RootBody).Unit ();
+               DVECTOR3 dv3Step     = m_dv3Position - dv3Start;
+               double   dStepLength = dv3Step.Length ();
+               DVECTOR3 dv3Tangent  = dv3Step - dv3Normal * dv3Step.Dot (dv3Normal);
+               double   dTangentLen = dv3Tangent.Length ();
+
+               if (dTangentLen > 1e-9)
+                  m_dv3Position = dv3Start + dv3Tangent * (dStepLength / dTangentLen);
+               else
+                  m_dv3Position = dv3Start;
+
+               DVECTOR3 dv3Rel     = m_dv3Position - m_dv3RootBody;
+               double   dLengthNow = dv3Rel.Length ();
+               double   dPinRadius = Surface_Radius (*this, dv3Rel);
+               if (dPinRadius <= 0.0)
+                  dPinRadius = dSurfaceEllip;
+               if (dLengthNow > 0.0)
+                  m_dv3Position = m_dv3RootBody + dv3Rel * (dPinRadius / dLengthNow);
+            }
+         }
+      }
    }
 }
 
