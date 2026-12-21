@@ -191,18 +191,13 @@ namespace
 
       if (bOk  &&  bPosition)
       {
-         Frame.bPosition    = true;
-         Frame.aPosition[0] = aValue[0];
-         Frame.aPosition[1] = aValue[1];
-         Frame.aPosition[2] = aValue[2];
+         Frame.bPosition   = true;
+         Frame.dp3Position = { aValue[0], aValue[1], aValue[2] };
       }
       else if (bOk)
       {
-         Frame.bRotation    = true;
-         Frame.aRotation[0] = aValue[0];
-         Frame.aRotation[1] = aValue[1];
-         Frame.aRotation[2] = aValue[2];
-         Frame.aRotation[3] = aValue[3];
+         Frame.bRotation   = true;
+         Frame.dq4Rotation = { aValue[0], aValue[1], aValue[2], aValue[3] };
       }
    }
 
@@ -280,10 +275,10 @@ namespace
    {
       VIEWPORT::VIEW& View = pViewport->View ();
 
-      double dQX = CameraPose.aRotation[0];
-      double dQY = CameraPose.aRotation[1];
-      double dQZ = CameraPose.aRotation[2];
-      double dQW = CameraPose.aRotation[3];
+      double dQX = CameraPose.dq4Rotation.dX;
+      double dQY = CameraPose.dq4Rotation.dY;
+      double dQZ = CameraPose.dq4Rotation.dZ;
+      double dQW = CameraPose.dq4Rotation.dW;
       double dTX = 2.0 * (dQY * 0.0 - dQZ * 0.0);
       double dTY = 2.0 * (dQZ * 1.0 - dQX * 0.0);
       double dTZ = 2.0 * (dQX * 0.0 - dQY * 1.0);
@@ -303,7 +298,7 @@ namespace
       // distance. A seeded pose has no root yet, so the offset is the eye.
       View.m_qwRoot        = 0;
       View.m_dp3Root       = { 0.0, 0.0, 0.0 };
-      View.m_dv3Position   = { CameraPose.aPosition[0] * dRenderScale, CameraPose.aPosition[1] * dRenderScale, CameraPose.aPosition[2] * dRenderScale };
+      View.m_dv3Position   = { CameraPose.dp3Position.dX * dRenderScale, CameraPose.dp3Position.dY * dRenderScale, CameraPose.dp3Position.dZ * dRenderScale };
       View.m_dPhi          = static_cast<float> (std::asin (std::max (-1.0, std::min (1.0, -dDirZ))));
       View.m_dTheta        = static_cast<float> (std::atan2 (-dDirY, -dDirX));
    }
@@ -349,19 +344,10 @@ void SNEEZE::CameraFrame_Bind (const CAMERA_FRAME& Frame, VIEWPORT* pViewport)
       VIEWPORT::CAMERA Camera = pViewport->Camera ();
 
       if (Frame.bPosition)
-      {
-         Camera.aPosition[0] = Frame.aPosition[0];
-         Camera.aPosition[1] = Frame.aPosition[1];
-         Camera.aPosition[2] = Frame.aPosition[2];
-      }
+         Camera.dp3Position = Frame.dp3Position;
 
       if (Frame.bRotation)
-      {
-         Camera.aRotation[0] = Frame.aRotation[0];
-         Camera.aRotation[1] = Frame.aRotation[1];
-         Camera.aRotation[2] = Frame.aRotation[2];
-         Camera.aRotation[3] = Frame.aRotation[3];
-      }
+         Camera.dq4Rotation = Frame.dq4Rotation;
 
       pViewport->Camera (Camera);
    }

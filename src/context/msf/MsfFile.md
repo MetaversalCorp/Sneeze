@@ -126,6 +126,8 @@ up to the current format and returns true if anything changed:
 
 - every node tree in the older format (an object with a `Head.Self`) is
   rewritten in the current node format;
+- a current-format node's `Orbit`/`Spin` `dtxPeriod`/`dtxOrigin` become
+  `dttxPeriod`/`dttxOrigin`;
 - `Services` as an array becomes an object (`{}`);
 - `Primary.Camera` `Position`/`Rotation` become `dp3Position`/`dq4Rotation`;
 - `Primary.Ambient` `fColor` becomes `rgbColor`, and `Primary.Directional`

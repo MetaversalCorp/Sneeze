@@ -41,13 +41,13 @@
 #define NODE_KEY_ORBIT                        "Orbit"
 #define NODE_KEY_ORBIT_A                      "dA"
 #define NODE_KEY_ORBIT_B                      "dB"
-#define NODE_KEY_ORBIT_PERIOD                 "dtxPeriod"
-#define NODE_KEY_ORBIT_ORIGIN                 "dtxOrigin"
+#define NODE_KEY_ORBIT_PERIOD                 "dttxPeriod"
+#define NODE_KEY_ORBIT_ORIGIN                 "dttxOrigin"
 #define NODE_KEY_ORBIT_PRECESSION             "d3Precession"
 #define NODE_KEY_ORBIT_AXIS                   "dv3Axis"
 #define NODE_KEY_SPIN                         "Spin"
-#define NODE_KEY_SPIN_PERIOD                  "dtxPeriod"
-#define NODE_KEY_SPIN_ORIGIN                  "dtxOrigin"
+#define NODE_KEY_SPIN_PERIOD                  "dttxPeriod"
+#define NODE_KEY_SPIN_ORIGIN                  "dttxOrigin"
 #define NODE_KEY_PRECESSION                   "dv3Precession"
 #define NODE_KEY_RING                         "Ring"
 #define NODE_KEY_CUT                          "Cut"
@@ -580,15 +580,15 @@ namespace SNEEZE
       // Orbit, Spin and Ring share Map's Orbit fields, read by type.
       if (bOrbit)
       {
-         Integer_Read (*pOrbit, NODE_KEY_ORBIT_PERIOD, Map_Object_Pod.Orbit.Celestial.dtxPeriod);
-         Integer_Read (*pOrbit, NODE_KEY_ORBIT_ORIGIN, Map_Object_Pod.Orbit.Celestial.dtxOrigin);
+         Integer_Read (*pOrbit, NODE_KEY_ORBIT_PERIOD, Map_Object_Pod.Orbit.Celestial.dttxPeriod);
+         Integer_Read (*pOrbit, NODE_KEY_ORBIT_ORIGIN, Map_Object_Pod.Orbit.Celestial.dttxOrigin);
          Double_Read  (*pOrbit, NODE_KEY_ORBIT_A,      Map_Object_Pod.Orbit.Celestial.dA);
          Double_Read  (*pOrbit, NODE_KEY_ORBIT_B,      Map_Object_Pod.Orbit.Celestial.dB);
       }
       else if (bSpin)
       {
-         Integer_Read (*pSpin, NODE_KEY_SPIN_PERIOD, Map_Object_Pod.Orbit.Celestial.dtxPeriod);
-         Integer_Read (*pSpin, NODE_KEY_SPIN_ORIGIN, Map_Object_Pod.Orbit.Celestial.dtxOrigin);
+         Integer_Read (*pSpin, NODE_KEY_SPIN_PERIOD, Map_Object_Pod.Orbit.Celestial.dttxPeriod);
+         Integer_Read (*pSpin, NODE_KEY_SPIN_ORIGIN, Map_Object_Pod.Orbit.Celestial.dttxOrigin);
       }
 
       if (pRing)

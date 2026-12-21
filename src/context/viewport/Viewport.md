@@ -493,7 +493,7 @@ The camera is a free-fly model. Its state is an eye position plus a facing:
 - `m_qwRoot` / `m_dp3Root` -- the root node's identity key (0 = none) and its
   origin in world metres as of the last frame. The compositor keeps both
   current (see Control.md "Camera root").
-- `m_adFrame` -- the up frame in WORLD axes: unit columns X, Y, Z (Z is up),
+- `m_dm33Frame` -- the up frame in WORLD axes: unit columns X, Y, Z (Z is up),
   set by the compositor from the node that says which way is up (see
   Control.md "Which way is up"). Identity until then.
 - `m_dTheta` / `m_dPhi` -- yaw (azimuth about the up frame's +Z) and pitch
@@ -506,7 +506,7 @@ The camera is a free-fly model. Its state is an eye position plus a facing:
   axes), `m_dRootDistance` (the eye's distance from it), `m_dRootRadius`
   (atmosphere = bounding sphere), `m_dRootSurfaceRadius` (surface sphere) --
   fed by the compositor each frame. The hard floor stops on the surface
-  ellipsoid `m_adRootSurfaceSemi` (local semi-axes) in `m_adRootSurfaceOrient`
+  ellipsoid `m_de6RootSurface` (in the surface's local frame) in `m_dm33RootSurface`
   (those axes in world), along the ray from the body centre through the eye.
   Root's body is Root when Root is a body, else the nearest body above it;
   `m_qwRootBody` is its view key.
@@ -541,7 +541,7 @@ step's full length as travel along the surface. Forward and right come from
 yaw and pitch in the up frame; Space and Ctrl move along its +Z.
 `MOUSE_SENSITIVITY` is `0.002`.
 
-`Frame (adFrame, bKeepLook)` sets the up frame. With `bKeepLook` the look keeps
+`Frame (dm33Frame, bKeepLook)` sets the up frame. With `bKeepLook` the look keeps
 pointing where it was in the world (used at placement and while the scene
 streams in); without it the look turns by the shortest arc that carries the
 old up onto the new, as someone standing on the ground tilts with it (used

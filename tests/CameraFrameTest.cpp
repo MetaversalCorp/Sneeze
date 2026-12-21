@@ -60,14 +60,14 @@ int RunCameraFrameTests (int nArgc, char** aArgv)
    {
       SNEEZE::CAMERA_FRAME Frame = Read ("https://h.com/atc.msf?Position=4,5,6&Rotation=0,0,0,1");
 
-      Check (Frame.bPosition && Frame.aPosition[0] == 4.0 && Frame.aPosition[1] == 5.0 && Frame.aPosition[2] == 6.0, "query position");
-      Check (Frame.bRotation && Frame.aRotation[3] == 1.0, "query rotation");
+      Check (Frame.bPosition && Frame.dp3Position.dX == 4.0 && Frame.dp3Position.dY == 5.0 && Frame.dp3Position.dZ == 6.0, "query position");
+      Check (Frame.bRotation && Frame.dq4Rotation.dW == 1.0, "query rotation");
    }
 
    {
       SNEEZE::CAMERA_FRAME Frame = Read ("https://h.com/atc.msf?position=1,2,3");
 
-      Check (Frame.bPosition && Frame.aPosition[2] == 3.0, "lower-case name");
+      Check (Frame.bPosition && Frame.dp3Position.dZ == 3.0, "lower-case name");
       Check (!Frame.bRotation, "rotation stays unset");
    }
 

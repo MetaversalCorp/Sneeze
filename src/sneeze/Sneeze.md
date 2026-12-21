@@ -146,8 +146,8 @@ constexpr double DEG_TO_RAD = ECLIPS3::PI / 180.0;
 constexpr double AU_M       = 149597870700.0;
 ```
 
-plus `GM_SUN_M3S2`, `JULIAN_YEAR`, `G_M3_KG_S2`, `TICKS_PER_S` (64),
-`TICKS_PER_CY` and `OBLIQUITY_J2000`.
+plus `GM_SUN_M3S2`, `JULIAN_YEAR`, `G_M3_KG_S2`, `TICKS_PER_CY` (a Julian
+century in Eclips3's `TICKS_PER_SECOND`) and `OBLIQUITY_J2000`.
 
 ## Files
 

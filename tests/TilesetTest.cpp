@@ -42,13 +42,6 @@ static bool Near (double dA, double dB, double dTol)
    return std::fabs (dA - dB) <= dTol;
 }
 
-static DMATRIX44 Ident ()
-{
-   DMATRIX44 m = {};
-   m.adElement[0] = m.adElement[5] = m.adElement[10] = m.adElement[15] = 1.0;
-   return m;
-}
-
 static SNEEZE::eTILESET_PARSE Load (const char* szJson, const char* szBase, SNEEZE::TILESET& Tileset, std::string& sError)
 {
    return SNEEZE::Tileset_Load (reinterpret_cast<const uint8_t*> (szJson), std::strlen (szJson), szBase, Tileset, sError);
@@ -129,14 +122,14 @@ static bool Has_Text (const std::vector<std::string>& aText, const std::string& 
    return bHas;
 }
 
-static void Select (const SNEEZE::TILESET& Tileset, const double adEye[3], READY& Ready, std::vector<SNEEZE::TILESET_DRAW>& aDraw, double dOccluder = 0.0, double dAltitude = -1.0)
+static void Select (const SNEEZE::TILESET& Tileset, const DPOINT3& dp3Eye, READY& Ready, std::vector<SNEEZE::TILESET_DRAW>& aDraw, double dOccluder = 0.0, double dAltitude = -1.0)
 {
-   DMATRIX44 mNode = Ident ();
+   DMATRIX44 mNode = DMATRIX44::Identity ();
 
    aDraw.clear ();
    Ready.aAsked.clear ();
    Ready.aPriority.clear ();
-   SNEEZE::Tileset_Select (Tileset, mNode, adEye, TILESET_SSE_MAX, dOccluder, dAltitude, Ready.pFrustum, Query_Ready, Query_Held, &Ready, aDraw, nullptr, true);
+   SNEEZE::Tileset_Select (Tileset, mNode, &dp3Eye, TILESET_SSE_MAX, dOccluder, dAltitude, Ready.pFrustum, Query_Ready, Query_Held, &Ready, aDraw, nullptr, true);
 }
 
 static void Test_Parse ()
@@ -181,7 +174,7 @@ static void Test_Parse ()
       Check (!Root.aContent.empty ()  &&  Root.aContent[0] == "https://cdn.example/tiles/set/b.glb", "relative content URI");
       Check (Root.aContent.size () > 1  &&  Root.aContent[1] == "https://other.example/c.glb", "absolute content URI");
       Check (Child.bBox, "child box volume");
-      Check (Near (Child.adCenter[0], 1.0, 1.0e-9)  &&  Near (Child.adAxis[0], 4.0, 1.0e-9)  &&  Near (Child.adAxis[4], 5.0, 1.0e-9)  &&  Near (Child.adAxis[8], 6.0, 1.0e-9), "box centre and half-axes");
+      Check (Near (Child.dp3Center.dX, 1.0, 1.0e-9)  &&  Near (Child.dm33Axis.adElement[0], 4.0, 1.0e-9)  &&  Near (Child.dm33Axis.adElement[4], 5.0, 1.0e-9)  &&  Near (Child.dm33Axis.adElement[8], 6.0, 1.0e-9), "box centre and half-axes");
       Check (Child.aContent.size () == 1  &&  Child.aContent[0] == "https://cdn.example/tiles/set/d.glb", "child content URI");
    }
 
@@ -192,21 +185,21 @@ static void Test_Parse ()
 static void Test_Volume ()
 {
    SNEEZE::TILE Tile;
-   DMATRIX44    mWorld = Ident ();
-   double       adCenter[3];
-   double       dRadius = 0.0;
+   DMATRIX44    mWorld = DMATRIX44::Identity ();
+   DPOINT3      dp3Center = { 0.0, 0.0, 0.0 };
+   double       dRadius   = 0.0;
 
    std::printf ("\n--- Volume ---\n");
    Tile.bBox = true;
-   Tile.adAxis[0] = 2.0;
-   Tile.adAxis[4] = 3.0;
-   Tile.adAxis[8] = 4.0;
-   SNEEZE::Tileset_Volume (Tile, mWorld, adCenter, dRadius);
-   Check (Near (adCenter[0], 0.0, 1.0e-9)  &&  Near (dRadius, std::sqrt (4.0 + 9.0 + 16.0), 1.0e-6), "box bounding sphere");
+   Tile.dm33Axis.adElement[0] = 2.0;
+   Tile.dm33Axis.adElement[4] = 3.0;
+   Tile.dm33Axis.adElement[8] = 4.0;
+   SNEEZE::Tileset_Volume (Tile, mWorld, dp3Center, dRadius);
+   Check (Near (dp3Center.dX, 0.0, 1.0e-9)  &&  Near (dRadius, std::sqrt (4.0 + 9.0 + 16.0), 1.0e-6), "box bounding sphere");
 
-   mWorld.adElement[12] = 10.0;
-   SNEEZE::Tileset_Volume (Tile, mWorld, adCenter, dRadius);
-   Check (Near (adCenter[0], 10.0, 1.0e-6)  &&  Near (dRadius, std::sqrt (29.0), 1.0e-6), "box follows the tile transform");
+   mWorld = DMATRIX44::Translation ({ 10.0, 0.0, 0.0 });
+   SNEEZE::Tileset_Volume (Tile, mWorld, dp3Center, dRadius);
+   Check (Near (dp3Center.dX, 10.0, 1.0e-6)  &&  Near (dRadius, std::sqrt (29.0), 1.0e-6), "box follows the tile transform");
 
    SNEEZE::TILESET Tileset;
    std::string     sError;
@@ -216,10 +209,10 @@ static void Test_Volume ()
    Check (Load (szJson, "https://cdn.example/t.json", Tileset, sError) == SNEEZE::kTILESET_PARSE_OK, "region tileset parses");
    if (Tileset.nRoot >= 0)
    {
-      DMATRIX44 mNode = Ident ();
-      SNEEZE::Tileset_Volume (Tileset.aTile[0], mNode, adCenter, dRadius);
+      DMATRIX44 mNode = DMATRIX44::Identity ();
+      SNEEZE::Tileset_Volume (Tileset.aTile[0], mNode, dp3Center, dRadius);
       Check (Tileset.aTile[0].bAbsolute, "region is absolute ECEF");
-      Check (Near (adCenter[0], 6378137.0, 1.0)  &&  Near (adCenter[1], 0.0, 1.0)  &&  Near (adCenter[2], 0.0, 1.0), "region at lon 0 lat 0 sits on the equator");
+      Check (Near (dp3Center.dX, 6378137.0, 1.0)  &&  Near (dp3Center.dY, 0.0, 1.0)  &&  Near (dp3Center.dZ, 0.0, 1.0), "region at lon 0 lat 0 sits on the equator");
    }
 }
 
@@ -246,8 +239,8 @@ static void Test_Select ()
       "}]"
       "}"
       "}";
-   double adNear[3] = { 0.0, 0.0, 15.0, };
-   double adFar[3]  = { 0.0, 0.0, 30.0, };
+   DPOINT3 dp3Near = { 0.0, 0.0, 15.0, };
+   DPOINT3 dp3Far  = { 0.0, 0.0, 30.0, };
    const std::string sRoot  = "https://cdn.example/tiles/root.glb";
    const std::string sChild = "https://cdn.example/tiles/child.glb";
 
@@ -258,29 +251,29 @@ static void Test_Select ()
 
    // Scale 2 makes the error 20. With pixels-per-radian equal to the SSE
    // maximum, the tile refines while the eye is closer than 20 m.
-   Select (Tileset, adNear, Ready, aDraw);
+   Select (Tileset, dp3Near, Ready, aDraw);
    Check (Has_Draw (aDraw, sChild)  &&  !Has_Draw (aDraw, sRoot), "near eye draws the child");
    Check (Has_Text (Ready.aAsked, sRoot), "a replaced parent stays loaded underneath its children");
 
-   Select (Tileset, adFar, Ready, aDraw);
+   Select (Tileset, dp3Far, Ready, aDraw);
    Check (Has_Draw (aDraw, sRoot)  &&  !Has_Draw (aDraw, sChild), "far eye keeps the parent");
    Check (!Has_Text (Ready.aAsked, sChild), "child is not asked for while the parent is the selection");
 
    // Between the exit and the enter, a child that is already loaded stays.
    // Past the exit the parent is the selection. If it is not loaded yet the
    // child is still not drawn: backing away must drop the fine set at once.
-   double adMid[3] = { 0.0, 0.0, 30.0, };
-   double adOut[3] = { 0.0, 0.0, 50.0, };
+   DPOINT3 dp3Mid = { 0.0, 0.0, 30.0, };
+   DPOINT3 dp3Out = { 0.0, 0.0, 50.0, };
    Ready.aHeld.push_back (sChild);
-   Select (Tileset, adMid, Ready, aDraw);
+   Select (Tileset, dp3Mid, Ready, aDraw);
    Check (Has_Draw (aDraw, sChild)  &&  !Has_Draw (aDraw, sRoot), "loaded child stays across the threshold");
 
-   Select (Tileset, adOut, Ready, aDraw);
+   Select (Tileset, dp3Out, Ready, aDraw);
    Check (Has_Draw (aDraw, sRoot)  &&  !Has_Draw (aDraw, sChild), "past the exit the parent returns");
 
    Ready.aModel.clear ();
    Ready.aModel.push_back (sChild);
-   Select (Tileset, adOut, Ready, aDraw);
+   Select (Tileset, dp3Out, Ready, aDraw);
    Check (aDraw.empty (), "past the exit a missing parent does not keep the fine tiles");
    Check (Has_Text (Ready.aAsked, sRoot), "the coarser tile is still requested");
    Check (!Has_Text (Ready.aAsked, sChild), "the fine tile is not fetched once the error is under the exit");
@@ -289,7 +282,7 @@ static void Test_Select ()
 
    Ready.aModel.clear ();
    Ready.aModel.push_back (sRoot);
-   Select (Tileset, adNear, Ready, aDraw);
+   Select (Tileset, dp3Near, Ready, aDraw);
    Check (Has_Draw (aDraw, sRoot)  &&  !Has_Draw (aDraw, sChild), "pending child keeps the parent");
 }
 
@@ -314,7 +307,7 @@ static void Test_Replace_Partial ()
       "},"
       "\"geometricError\":100"
       "}";
-   double adNear[3] = { 0.0, 0.0, 5.0, };
+   DPOINT3 dp3Near = { 0.0, 0.0, 5.0, };
    const std::string sRoot = "https://cdn.example/tiles/root.glb";
    const std::string sA    = "https://cdn.example/tiles/a.glb";
    const std::string sB    = "https://cdn.example/tiles/b.glb";
@@ -324,17 +317,17 @@ static void Test_Replace_Partial ()
 
    Ready.aModel.push_back (sRoot);
    Ready.aModel.push_back (sA);
-   Select (Tileset, adNear, Ready, aDraw);
+   Select (Tileset, dp3Near, Ready, aDraw);
    Check (Has_Draw (aDraw, sRoot)  &&  !Has_Draw (aDraw, sA)  &&  !Has_Draw (aDraw, sB), "a parent with one child still loading is drawn alone");
    Check (Has_Text (Ready.aAsked, sA)  &&  Has_Text (Ready.aAsked, sB), "the children are still fetched while the parent is shown");
 
    Ready.aModel.push_back (sB);
-   Select (Tileset, adNear, Ready, aDraw);
+   Select (Tileset, dp3Near, Ready, aDraw);
    Check (!Has_Draw (aDraw, sRoot)  &&  Has_Draw (aDraw, sA)  &&  Has_Draw (aDraw, sB), "once every child is ready they replace the parent");
 
    Ready.aModel.clear ();
    Ready.aModel.push_back (sA);
-   Select (Tileset, adNear, Ready, aDraw);
+   Select (Tileset, dp3Near, Ready, aDraw);
    Check (aDraw.empty (), "with the parent not loaded either, no part of the tile is drawn");
 }
 
@@ -359,7 +352,7 @@ static void Test_Cull_And_Priority ()
       "]"
       "}"
       "}";
-   double adEye[3] = { 12.0, 0.0, 0.0, };
+   DPOINT3 dp3Eye = { 12.0, 0.0, 0.0, };
    const std::string sRoot  = "https://cdn.example/tiles/root.glb";
    const std::string sLeft  = "https://cdn.example/tiles/left.glb";
    const std::string sRight = "https://cdn.example/tiles/right.glb";
@@ -367,7 +360,7 @@ static void Test_Cull_And_Priority ()
    std::printf ("\n--- Cull and priority ---\n");
    Check (Load (szJson, "https://cdn.example/tiles/tileset.json", Tileset, sError) == SNEEZE::kTILESET_PARSE_OK, "two-sided tileset parses");
 
-   Select (Tileset, adEye, Ready, aDraw);
+   Select (Tileset, dp3Eye, Ready, aDraw);
    double dLeft  = -1.0;
    double dRight = -1.0;
    for (size_t i = 0; i < Ready.aAsked.size (); i++)
@@ -388,7 +381,7 @@ static void Test_Cull_And_Priority ()
    Ready.pFrustum = &Frustum;
    Ready.aModel.push_back (sRoot);
    Ready.aModel.push_back (sRight);
-   Select (Tileset, adEye, Ready, aDraw);
+   Select (Tileset, dp3Eye, Ready, aDraw);
    Check (Has_Draw (aDraw, sRight)  &&  !Has_Draw (aDraw, sRoot)  &&  !Has_Draw (aDraw, sLeft), "a child out of view does not hold back the refinement");
    double dSibling = -1.0;
    for (size_t i = 0; i < Ready.aAsked.size (); i++)
@@ -400,7 +393,7 @@ static void Test_Cull_And_Priority ()
 
    Frustum.adPlane[0][0] = -1.0;
    Frustum.adPlane[0][3] = -30.0;
-   Select (Tileset, adEye, Ready, aDraw);
+   Select (Tileset, dp3Eye, Ready, aDraw);
    Check (aDraw.empty ()  &&  Ready.aAsked.empty (), "a tileset out of view asks for nothing");
 }
 
@@ -424,7 +417,7 @@ static void Test_Horizon ()
       "]"
       "}"
       "}";
-   double adEye[3] = { 0.0, 0.0, 7000000.0, };
+   DPOINT3 dp3Eye = { 0.0, 0.0, 7000000.0, };
    const std::string sNear = "https://cdn.example/tiles/near.glb";
    const std::string sFar  = "https://cdn.example/tiles/far.glb";
    const std::string sGlobe = "https://cdn.example/tiles/globe.glb";
@@ -434,11 +427,11 @@ static void Test_Horizon ()
 
    Ready.aModel.push_back (sNear);
    Ready.aModel.push_back (sGlobe);
-   Select (Tileset, adEye, Ready, aDraw, 6371000.0);
+   Select (Tileset, dp3Eye, Ready, aDraw, 6371000.0);
    Check (Has_Draw (aDraw, sNear)  &&  !Has_Draw (aDraw, sFar)  &&  !Has_Draw (aDraw, sGlobe), "a far-side tile is not drawn and does not keep the coarse shell up");
    Check (!Has_Text (Ready.aAsked, sFar), "a far-side tile is not fetched");
 
-   Select (Tileset, adEye, Ready, aDraw, 0.0);
+   Select (Tileset, dp3Eye, Ready, aDraw, 0.0);
    Check (Has_Text (Ready.aAsked, sFar), "with no occluder nothing is culled by the horizon");
 
    // A body of another size: the occluder is the caller's, not Earth's.
@@ -458,10 +451,10 @@ static void Test_Horizon ()
          "]"
          "}"
          "}";
-      double adEyeMoon[3] = { 0.0, 0.0, 1900000.0, };
+      DPOINT3 dp3EyeMoon = { 0.0, 0.0, 1900000.0, };
 
       Check (Load (szMoon, "https://cdn.example/tiles/tileset.json", Moon, sError) == SNEEZE::kTILESET_PARSE_OK, "moon tileset parses");
-      Select (Moon, adEyeMoon, Ready, aDraw, 1737000.0);
+      Select (Moon, dp3EyeMoon, Ready, aDraw, 1737000.0);
       Check (Has_Draw (aDraw, sNear)  &&  !Has_Draw (aDraw, sFar), "a smaller body culls against its own radius");
    }
 
@@ -483,10 +476,10 @@ static void Test_Horizon ()
          "]"
          "}"
          "}";
-      double adEyeValley[3] = { 0.0, 0.0, 6371100.0, };
+      DPOINT3 dp3EyeValley = { 0.0, 0.0, 6371100.0, };
 
       Check (Load (szHill, "https://cdn.example/tiles/tileset.json", Hill, sError) == SNEEZE::kTILESET_PARSE_OK, "hill tileset parses");
-      Select (Hill, adEyeValley, Ready, aDraw, 6300000.0);
+      Select (Hill, dp3EyeValley, Ready, aDraw, 6300000.0);
       Check (Has_Draw (aDraw, sNear)  &&  !Has_Draw (aDraw, sFar), "a tile above the eye is not culled by the horizon");
    }
 }
@@ -522,14 +515,14 @@ static void Test_Add_And_Nested ()
       "{\"asset\":{\"version\":\"1.1\"},\"root\":{\"boundingVolume\":{\"sphere\":[0,0,0,1]},\"geometricError\":0,\"content\":{\"uri\":\"child/tileset.json\"}}}";
    const char* szInner =
       "{\"asset\":{\"version\":\"1.1\"},\"root\":{\"boundingVolume\":{\"sphere\":[0,0,0,1]},\"geometricError\":0,\"content\":{\"uri\":\"leaf.glb\"}}}";
-   double adEye[3] = { 0.0, 0.0, 1.0, };
+   DPOINT3 dp3Eye = { 0.0, 0.0, 1.0, };
 
    std::printf ("\n--- Add and nested ---\n");
    Check (Load (szAdd, "https://cdn.example/t.json", Tileset, sError) == SNEEZE::kTILESET_PARSE_OK, "additive tileset parses");
    Ready.aModel.push_back ("https://cdn.example/root.glb");
    Ready.aModel.push_back ("https://cdn.example/a.glb");
    Ready.aModel.push_back ("https://cdn.example/b.glb");
-   Select (Tileset, adEye, Ready, aDraw);
+   Select (Tileset, dp3Eye, Ready, aDraw);
    Check (Has_Draw (aDraw, "https://cdn.example/root.glb")  &&  Has_Draw (aDraw, "https://cdn.example/a.glb")  &&  Has_Draw (aDraw, "https://cdn.example/b.glb"), "ADD draws every level, and refine is inherited");
 
    Check (Load (szInner, "https://cdn.example/tiles/child/tileset.json", Nested, sError) == SNEEZE::kTILESET_PARSE_OK, "nested tileset parses");
@@ -538,7 +531,7 @@ static void Test_Add_And_Nested ()
    Ready.aModel.push_back ("https://cdn.example/tiles/child/leaf.glb");
    Ready.pNested = &Nested;
    Ready.sNested = "https://cdn.example/tiles/child/tileset.json";
-   Select (Tileset, adEye, Ready, aDraw);
+   Select (Tileset, dp3Eye, Ready, aDraw);
    Check (Has_Draw (aDraw, "https://cdn.example/tiles/child/leaf.glb"), "external tileset is walked to its GLB");
 }
 
@@ -582,7 +575,7 @@ static void Test_B3dm ()
    // RTC_CENTER is already Z-up tile space: it is the placement unchanged,
    // never rotated as if it were glTF Y-up.
    bool bRotation = true;
-   const DMATRIX44 mIdent = Ident ();
+   const DMATRIX44 mIdent = DMATRIX44::Identity ();
    for (int i = 0; i < 12; i++)
       bRotation = bRotation  &&  Near (mPlacement.adElement[i], mIdent.adElement[i], 1.0e-12);
    Check (Near (mPlacement.adElement[12], 1.0, 1.0e-6)  &&  Near (mPlacement.adElement[13], 2.0, 1.0e-6)  &&  Near (mPlacement.adElement[14], 3.0, 1.0e-6), "RTC_CENTER JSON array is a Z-up translation");
@@ -744,17 +737,17 @@ static void Test_20 ()
    Check (Load (szJson, szBase, Tileset, sError) == SNEEZE::kTILESET_PARSE_OK, "2.0 tileset reloads");
    READY Ready;
    std::vector<SNEEZE::TILESET_DRAW> aDraw;
-   double adFar[3]  = { 0.0, 0.0, 100.0 };
-   double adNear[3] = { 0.0, 0.0, 2.0 };
+   DPOINT3 dp3Far  = { 0.0, 0.0, 100.0 };
+   DPOINT3 dp3Near = { 0.0, 0.0, 2.0 };
    const std::string sContent = "https://cdn.example/city/a.glb";
 
    Ready.aModel.push_back (sContent);
    Tileset.dGeometricError = 1.0;
-   Select (Tileset, adFar, Ready, aDraw);
+   Select (Tileset, dp3Far, Ready, aDraw);
    Check (aDraw.empty ()  &&  Ready.aAsked.empty (), "a small tileset error hides the tree");
 
    Tileset.dGeometricError = 100000.0;
-   Select (Tileset, adNear, Ready, aDraw);
+   Select (Tileset, dp3Near, Ready, aDraw);
    Check (Has_Draw (aDraw, sContent), "a large tileset error draws the root content");
 }
 
@@ -779,8 +772,8 @@ static void Test_Altitude ()
       "}]"
       "}"
       "}";
-   double adInside[3] = { 0.0, 0.0, 0.0, };
-   double adGap[3]    = { 0.0, 0.0, 150.0, };
+   DPOINT3 dp3Inside = { 0.0, 0.0, 0.0, };
+   DPOINT3 dp3Gap    = { 0.0, 0.0, 150.0, };
    const std::string sRoot  = "https://cdn.example/tiles/root.glb";
    const std::string sChild = "https://cdn.example/tiles/child.glb";
 
@@ -793,19 +786,19 @@ static void Test_Altitude ()
    // The same eye 1 km up keeps the parent. On the ground (altitude 0) the
    // child is drawn again. Pixels per radian is TILESET_SSE_MAX, so an error
    // of 100 refines while the distance is under 100 m.
-   Select (Tileset, adInside, Ready, aDraw);
+   Select (Tileset, dp3Inside, Ready, aDraw);
    Check (Has_Draw (aDraw, sChild)  &&  !Has_Draw (aDraw, sRoot), "inside the volume with no altitude draws the child");
 
-   Select (Tileset, adInside, Ready, aDraw, 0.0, 1000.0);
+   Select (Tileset, dp3Inside, Ready, aDraw, 0.0, 1000.0);
    Check (Has_Draw (aDraw, sRoot)  &&  !Has_Draw (aDraw, sChild), "altitude holds the parent while the eye is inside the volume");
    Check (!Has_Text (Ready.aAsked, sChild), "the child is not fetched while altitude holds the parent");
 
-   Select (Tileset, adInside, Ready, aDraw, 0.0, 0.0);
+   Select (Tileset, dp3Inside, Ready, aDraw, 0.0, 0.0);
    Check (Has_Draw (aDraw, sChild)  &&  !Has_Draw (aDraw, sRoot), "on the ground the child is drawn");
 
    // Gap to the volume is 50 m and the altitude is 10 m, so the gap decides
    // and the error of 100 refines.
-   Select (Tileset, adGap, Ready, aDraw, 0.0, 10.0);
+   Select (Tileset, dp3Gap, Ready, aDraw, 0.0, 10.0);
    Check (Has_Draw (aDraw, sChild)  &&  !Has_Draw (aDraw, sRoot), "a smaller altitude does not coarsen a tile the volume distance refines");
 }
 

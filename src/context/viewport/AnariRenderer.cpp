@@ -163,12 +163,13 @@ struct RENDERER::ANARI::SCENE_STATE
       // Last centre+radius pushed to ANARI. SPHERE_DATA is rebuilt from scratch
       // every frame, so it has no stable address -- unlike the glTF mesh path,
       // which keys off its persistent vertex-buffer pointer. Compare by value.
-      float          dCommX = 0.0f, dCommY = 0.0f, dCommZ = 0.0f, dCommR = 0.0f;
+      ECLIPS3::FPOINT3   fp3Comm        = { 0.0f, 0.0f, 0.0f, };
+      float              fCommR         = 0.0f;
 
       // Last orientation (3x3 basis columns) pushed to ANARI. A textured sphere
       // rides its body's spin, so the update guard must react to orientation,
       // not just centre+radius. Identity start.
-      float          afCommOrient[9] = { 1.0f, 0.0f, 0.0f,  0.0f, 1.0f, 0.0f,  0.0f, 0.0f, 1.0f };
+      ECLIPS3::FMATRIX33 fm33CommOrient = { { 1.0f, 0.0f, 0.0f,  0.0f, 1.0f, 0.0f,  0.0f, 0.0f, 1.0f, } };
 
    };
 
@@ -184,13 +185,13 @@ struct RENDERER::ANARI::SCENE_STATE
 
    struct BOX_ENTRY
    {
-      ANARIGeometry pGeometry = nullptr;
-      ANARIMaterial pMaterial = nullptr;
-      ANARISurface  pSurface  = nullptr;
-      ANARIGroup    pGroup    = nullptr;
-      ANARIInstance pInstance = nullptr;
-      float         m16Comm[16] = {};   // last-committed world transform
-      RGB           rgbComm     = {};   // last-committed colour (debug boxes change type as the camera moves)
+      ANARIGeometry      pGeometry = nullptr;
+      ANARIMaterial      pMaterial = nullptr;
+      ANARISurface       pSurface  = nullptr;
+      ANARIGroup         pGroup    = nullptr;
+      ANARIInstance      pInstance = nullptr;
+      ECLIPS3::FMATRIX44 mComm     = {};   // last-committed world transform
+      RGB                rgbComm   = {};   // last-committed colour (debug boxes change type as the camera moves)
    };
 
    // One in-scene UI panel: an unlit, alpha-blended textured quad. Geometry is
@@ -203,21 +204,21 @@ struct RENDERER::ANARI::SCENE_STATE
    // address is handed straight back out to the next panel of the same size.
    struct PANEL_ENTRY
    {
-      uint64_t       qwObjectIx  = 0;
-      const uint8_t* pPixelKey   = nullptr;
-      uint32_t       nSerial     = 0;
-      int            nWidth      = 0;
-      int            nHeight     = 0;
-      uint8_t        bFilter     = PANEL_PROPERTIES::kMIPMAP;
-      ANARIArray2D   pImageArray = nullptr;
-      ANARIArray2D   pImage_Ping = nullptr;
-      ANARISampler   pSampler    = nullptr;
-      ANARIGeometry  pGeometry   = nullptr;
-      ANARIMaterial  pMaterial   = nullptr;
-      ANARISurface   pSurface    = nullptr;
-      ANARIGroup     pGroup      = nullptr;
-      ANARIInstance  pInstance   = nullptr;
-      float          m16Comm[16] = {};   // last-committed world transform
+      uint64_t           qwObjectIx  = 0;
+      const uint8_t*     pPixelKey   = nullptr;
+      uint32_t           nSerial     = 0;
+      int                nWidth      = 0;
+      int                nHeight     = 0;
+      uint8_t            bFilter     = PANEL_PROPERTIES::kMIPMAP;
+      ANARIArray2D       pImageArray = nullptr;
+      ANARIArray2D       pImage_Ping = nullptr;
+      ANARISampler       pSampler    = nullptr;
+      ANARIGeometry      pGeometry   = nullptr;
+      ANARIMaterial      pMaterial   = nullptr;
+      ANARISurface       pSurface    = nullptr;
+      ANARIGroup         pGroup      = nullptr;
+      ANARIInstance      pInstance   = nullptr;
+      ECLIPS3::FMATRIX44 mComm       = {};   // last-committed world transform
 
    };
 
@@ -510,7 +511,7 @@ struct RENDERER::ANARI::SCENE_STATE
       ANARIArray1D                pBoneArray     = nullptr;
       uint32_t                    uCount_Bone    = 0;
       int                         nSkin          = -1;
-      float                       m16Comm[16]    = {};
+      ECLIPS3::FMATRIX44          mComm          = {};
       std::vector<float>          aBoneComm;
       bool                        bBound         = false;   // in the world instance list this frame
    };
@@ -2018,7 +2019,7 @@ namespace
                Mesh_Entry.uCount_Bone = 0;
             }
             else
-               std::memcpy (Mesh_Entry.m16Comm, Mesh_Data.mWorld.afElement, sizeof (Mesh_Entry.m16Comm));
+               Mesh_Entry.mComm = Mesh_Data.mWorld;
          }
       }
    }
@@ -2075,7 +2076,7 @@ namespace
                }
             }
             anariCommitParameters (pDevice, Mesh_Entry.pInstance);
-            std::memcpy (Mesh_Entry.m16Comm, Mesh_Data.mWorld.afElement, sizeof (Mesh_Entry.m16Comm));
+            Mesh_Entry.mComm = Mesh_Data.mWorld;
          }
          else
          {
@@ -2164,7 +2165,7 @@ namespace
       anariSetParameter (pDevice, Box_Entry.pInstance, "group", ANARI_GROUP, &Box_Entry.pGroup);
       anariSetParameter (pDevice, Box_Entry.pInstance, "transform", ANARI_FLOAT32_MAT4, Box_Data.mWorld.afElement);
       anariCommitParameters (pDevice, Box_Entry.pInstance);
-      std::memcpy (Box_Entry.m16Comm, Box_Data.mWorld.afElement, sizeof (Box_Entry.m16Comm));
+      Box_Entry.mComm = Box_Data.mWorld;
       Box_Entry.rgbComm = Box_Data.rgbColor;
    }
 
@@ -2305,7 +2306,7 @@ namespace
       anariSetParameter (pDevice, Panel_Entry.pInstance, "group", ANARI_GROUP, &Panel_Entry.pGroup);
       anariSetParameter (pDevice, Panel_Entry.pInstance, "transform", ANARI_FLOAT32_MAT4, Panel_Data.mWorld.afElement);
       anariCommitParameters (pDevice, Panel_Entry.pInstance);
-      std::memcpy (Panel_Entry.m16Comm, Panel_Data.mWorld.afElement, sizeof (Panel_Entry.m16Comm));
+      Panel_Entry.mComm = Panel_Data.mWorld;
    }
 
    void BoxShared_Ensure (ANARIDevice pDevice, RENDERER::ANARI::SCENE_STATE& S, const UV_SPHERE& UnitBox)
@@ -3160,18 +3161,16 @@ namespace
    // Scale (radius) then rotate (body frame): each basis column of the
    // orientation is scaled by the radius, so the textured unit sphere is
    // oriented to the body instead of to render-space axes.
-   void Sphere_Transform (const SPHERE_DATA& Sphere_Data, float afTransform[16])
+   ECLIPS3::FMATRIX44 Sphere_Transform (const SPHERE_DATA& Sphere_Data)
    {
-      const float  fR       = Sphere_Data.fRadius;
-      const float* pfOrient = Sphere_Data.mOrient.afElement;
+      const float              fR         = Sphere_Data.fRadius;
+      const ECLIPS3::FMATRIX33 fm33Orient = Sphere_Data.mOrient.Cartesian ();
+      const ECLIPS3::FPOINT3   fp3Center  = Sphere_Data.dp3Position.Float ();
+      ECLIPS3::FMATRIX44       mTransform = ECLIPS3::FMATRIX33::Basis (fm33Orient.Column (0) * fR, fm33Orient.Column (1) * fR, fm33Orient.Column (2) * fR).Homogeneous ();
 
-      afTransform[0]  = fR * pfOrient[0];  afTransform[1]  = fR * pfOrient[1];  afTransform[2]  = fR * pfOrient[2];   afTransform[3]  = 0.0f;
-      afTransform[4]  = fR * pfOrient[4];  afTransform[5]  = fR * pfOrient[5];  afTransform[6]  = fR * pfOrient[6];   afTransform[7]  = 0.0f;
-      afTransform[8]  = fR * pfOrient[8];  afTransform[9]  = fR * pfOrient[9];  afTransform[10] = fR * pfOrient[10];  afTransform[11] = 0.0f;
-      afTransform[12] = static_cast<float> (Sphere_Data.dp3Position.dX);
-      afTransform[13] = static_cast<float> (Sphere_Data.dp3Position.dY);
-      afTransform[14] = static_cast<float> (Sphere_Data.dp3Position.dZ);
-      afTransform[15] = 1.0f;
+      mTransform.Column (3, { fp3Center.fX, fp3Center.fY, fp3Center.fZ, 1.0f });
+
+      return mTransform;
    }
 
    // Both the textured sphere's transform and the non-textured sphere's baked
@@ -3182,28 +3181,21 @@ namespace
    // non-textured sphere keeps identity here, so that test is a no-op.
    bool SphereEntry_IsCurrent (const SCENE_STATE::SPHERE_ENTRY& Sphere_Entry, const SPHERE_DATA& Sphere_Data)
    {
-      const float* pfOrient = Sphere_Data.mOrient.afElement;
+      const ECLIPS3::FPOINT3   fp3Center  = Sphere_Data.dp3Position.Float ();
+      const ECLIPS3::FMATRIX33 fm33Orient = Sphere_Data.mOrient.Cartesian ();
+      bool                     bCurrent   = fp3Center.fX == Sphere_Entry.fp3Comm.fX  &&  fp3Center.fY == Sphere_Entry.fp3Comm.fY  &&  fp3Center.fZ == Sphere_Entry.fp3Comm.fZ  &&  Sphere_Data.fRadius == Sphere_Entry.fCommR;
 
-      return static_cast<float> (Sphere_Data.dp3Position.dX) == Sphere_Entry.dCommX
-         &&  static_cast<float> (Sphere_Data.dp3Position.dY) == Sphere_Entry.dCommY
-         &&  static_cast<float> (Sphere_Data.dp3Position.dZ) == Sphere_Entry.dCommZ
-         &&  Sphere_Data.fRadius == Sphere_Entry.dCommR
-         &&  pfOrient[0] == Sphere_Entry.afCommOrient[0]  &&  pfOrient[1] == Sphere_Entry.afCommOrient[1]  &&  pfOrient[2]  == Sphere_Entry.afCommOrient[2]
-         &&  pfOrient[4] == Sphere_Entry.afCommOrient[3]  &&  pfOrient[5] == Sphere_Entry.afCommOrient[4]  &&  pfOrient[6]  == Sphere_Entry.afCommOrient[5]
-         &&  pfOrient[8] == Sphere_Entry.afCommOrient[6]  &&  pfOrient[9] == Sphere_Entry.afCommOrient[7]  &&  pfOrient[10] == Sphere_Entry.afCommOrient[8];
+      for (int i = 0; i < 9; i++)
+         bCurrent = bCurrent  &&  fm33Orient.afElement[i] == Sphere_Entry.fm33CommOrient.afElement[i];
+
+      return bCurrent;
    }
 
    void SphereEntry_Commit (SCENE_STATE::SPHERE_ENTRY& Sphere_Entry, const SPHERE_DATA& Sphere_Data)
    {
-      const float* pfOrient = Sphere_Data.mOrient.afElement;
-
-      Sphere_Entry.dCommX = static_cast<float> (Sphere_Data.dp3Position.dX);
-      Sphere_Entry.dCommY = static_cast<float> (Sphere_Data.dp3Position.dY);
-      Sphere_Entry.dCommZ = static_cast<float> (Sphere_Data.dp3Position.dZ);
-      Sphere_Entry.dCommR = Sphere_Data.fRadius;
-      Sphere_Entry.afCommOrient[0] = pfOrient[0];  Sphere_Entry.afCommOrient[1] = pfOrient[1];  Sphere_Entry.afCommOrient[2] = pfOrient[2];
-      Sphere_Entry.afCommOrient[3] = pfOrient[4];  Sphere_Entry.afCommOrient[4] = pfOrient[5];  Sphere_Entry.afCommOrient[5] = pfOrient[6];
-      Sphere_Entry.afCommOrient[6] = pfOrient[8];  Sphere_Entry.afCommOrient[7] = pfOrient[9];  Sphere_Entry.afCommOrient[8] = pfOrient[10];
+      Sphere_Entry.fp3Comm        = Sphere_Data.dp3Position.Float ();
+      Sphere_Entry.fCommR         = Sphere_Data.fRadius;
+      Sphere_Entry.fm33CommOrient = Sphere_Data.mOrient.Cartesian ();
    }
 
    void SphereEntry_Retire (SCENE_STATE& S, SCENE_STATE::SPHERE_ENTRY& Sphere_Entry)
@@ -3305,12 +3297,11 @@ namespace
          anariCommitParameters (pDevice, Sphere_Entry.pGroup);
          anariRelease (pDevice, pSurfaceArray);
 
-         float afTransform[16];
-         Sphere_Transform (Sphere_Data, afTransform);
+         const ECLIPS3::FMATRIX44 mTransform = Sphere_Transform (Sphere_Data);
 
          Sphere_Entry.pInstance = anariNewInstance (pDevice, "transform");
          anariSetParameter (pDevice, Sphere_Entry.pInstance, "group", ANARI_GROUP, &Sphere_Entry.pGroup);
-         anariSetParameter (pDevice, Sphere_Entry.pInstance, "transform", ANARI_FLOAT32_MAT4, afTransform);
+         anariSetParameter (pDevice, Sphere_Entry.pInstance, "transform", ANARI_FLOAT32_MAT4, mTransform.afElement);
          anariCommitParameters (pDevice, Sphere_Entry.pInstance);
       }
       else
@@ -3353,9 +3344,8 @@ namespace
 
          if (Sphere_Entry.bTextured)
          {
-            float afTransform[16];
-            Sphere_Transform (Sphere_Data, afTransform);
-            anariSetParameter (pDevice, Sphere_Entry.pInstance, "transform", ANARI_FLOAT32_MAT4, afTransform);
+            const ECLIPS3::FMATRIX44 mTransform = Sphere_Transform (Sphere_Data);
+            anariSetParameter (pDevice, Sphere_Entry.pInstance, "transform", ANARI_FLOAT32_MAT4, mTransform.afElement);
             anariCommitParameters (pDevice, Sphere_Entry.pInstance);
          }
          else
@@ -4315,9 +4305,9 @@ void RENDERER::ANARI::UpdateScene (const std::vector<BOX_DATA>& aBox_Data, const
       }
 
       const float* pfWorld = aBox_Data[i].mWorld.afElement;
-      if (std::memcmp (Box_Entry.m16Comm, pfWorld, sizeof (Box_Entry.m16Comm)) != 0)
+      if (std::memcmp (&Box_Entry.mComm, &aBox_Data[i].mWorld, sizeof (Box_Entry.mComm)) != 0)
       {
-         std::memcpy (Box_Entry.m16Comm, pfWorld, sizeof (Box_Entry.m16Comm));
+         Box_Entry.mComm = aBox_Data[i].mWorld;
          anariSetParameter (m_pDevice, Box_Entry.pInstance, "transform", ANARI_FLOAT32_MAT4, pfWorld);
          anariCommitParameters (m_pDevice, Box_Entry.pInstance);
       }
@@ -4331,9 +4321,9 @@ void RENDERER::ANARI::UpdateScene (const std::vector<BOX_DATA>& aBox_Data, const
       if (Panel_Entry.nSerial != Panel_Data.nSerial  ||  Panel_Entry.pPixelKey != Panel_Data.pbPixels)
          PanelEntry_RefreshImage (m_pDevice, S, Panel_Entry, Panel_Data);
 
-      if (std::memcmp (Panel_Entry.m16Comm, Panel_Data.mWorld.afElement, sizeof (Panel_Entry.m16Comm)) != 0)
+      if (std::memcmp (&Panel_Entry.mComm, &Panel_Data.mWorld, sizeof (Panel_Entry.mComm)) != 0)
       {
-         std::memcpy (Panel_Entry.m16Comm, Panel_Data.mWorld.afElement, sizeof (Panel_Entry.m16Comm));
+         Panel_Entry.mComm = Panel_Data.mWorld;
          anariSetParameter (m_pDevice, Panel_Entry.pInstance, "transform", ANARI_FLOAT32_MAT4, Panel_Data.mWorld.afElement);
          anariCommitParameters (m_pDevice, Panel_Entry.pInstance);
       }
@@ -4356,9 +4346,9 @@ void RENDERER::ANARI::UpdateScene (const std::vector<BOX_DATA>& aBox_Data, const
 
       const MESH_DATA* pMesh_Data = itDraw->second;
 
-      if (std::memcmp (Mesh_Entry.m16Comm, pMesh_Data->mWorld.afElement, sizeof (Mesh_Entry.m16Comm)) != 0)
+      if (std::memcmp (&Mesh_Entry.mComm, &pMesh_Data->mWorld, sizeof (Mesh_Entry.mComm)) != 0)
       {
-         std::memcpy (Mesh_Entry.m16Comm, pMesh_Data->mWorld.afElement, sizeof (Mesh_Entry.m16Comm));
+         Mesh_Entry.mComm = pMesh_Data->mWorld;
          anariSetParameter (m_pDevice, Mesh_Entry.pInstance, "transform", ANARI_FLOAT32_MAT4, pMesh_Data->mWorld.afElement);
          anariCommitParameters (m_pDevice, Mesh_Entry.pInstance);
          bTransformDirty = true;

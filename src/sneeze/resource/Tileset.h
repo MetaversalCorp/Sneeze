@@ -114,8 +114,8 @@ namespace SNEEZE
    struct TILE
    {
       ECLIPS3::DMATRIX44       mTransform       = { { 1.0, 0.0, 0.0, 0.0,  0.0, 1.0, 0.0, 0.0,  0.0, 0.0, 1.0, 0.0,  0.0, 0.0, 0.0, 1.0, } };
-      double                   adCenter[3]      = { 0.0, 0.0, 0.0, };
-      double                   adAxis[9]        = { 0.0, 0.0, 0.0,  0.0, 0.0, 0.0,  0.0, 0.0, 0.0, }; // box half-axes, local
+      ECLIPS3::DPOINT3         dp3Center        = { 0.0, 0.0, 0.0, };
+      ECLIPS3::DMATRIX33       dm33Axis         = { { 0.0, 0.0, 0.0,  0.0, 0.0, 0.0,  0.0, 0.0, 0.0, } }; // box half-axes as columns, local
       double                   dRadius          = 0.0;     // sphere radius, local; 0 when bBox
       double                   dGeometricError  = 0.0;     // metres, local
       bool                     bBox             = false;
@@ -160,7 +160,7 @@ namespace SNEEZE
    // World-space bounding sphere of a tile volume after mToWorld. For a region
    // tile the caller passes the node matrix only; for a box or sphere, the
    // accumulated tile transform.
-   void Tileset_Volume (const TILE& Tile, const ECLIPS3::DMATRIX44& mToWorld, double adCenter[3], double& dRadius);
+   void Tileset_Volume (const TILE& Tile, const ECLIPS3::DMATRIX44& mToWorld, ECLIPS3::DPOINT3& dp3Center, double& dRadius);
 
    // One model to draw. mWorld is the accumulated tile transform in the same
    // space as the mNode passed to Tileset_Select. bContentZUp cancels the
@@ -183,7 +183,7 @@ namespace SNEEZE
    // fnContent is asked for every content URL the traversal wants, and may
    // start a load. dPriority is the eye's distance in metres to the tile's
    // bounding volume (0 inside); a lower value is wanted sooner. ppTileset
-   // receives the nested tileset when the result is TILESET. adEye is the
+   // receives the nested tileset when the result is TILESET. pdp3Eye is the
    // eye in the same space as mNode. Appends to aDraw. When pdReach is not
    // null, writes the root volume's distance from the origin (centre length
    // plus radius), for the far plane.
@@ -202,7 +202,7 @@ namespace SNEEZE
    // bKeepReplaced asks for a replaced parent while its children are drawn, so
    // a child that has not arrived can fall back to it. Pass false once those
    // children have been admitted.
-   void Tileset_Select (const TILESET& Tileset, const ECLIPS3::DMATRIX44& mNode, const double adEye[3], double dPixelPerRad, double dOccluder, double dAltitude, const TILESET_FRUSTUM* pFrustum, FN_TILESET_CONTENT fnContent, FN_TILESET_HELD fnHeld, void* pUser, std::vector<TILESET_DRAW>& aDraw, double* pdReach, bool bKeepReplaced);
+   void Tileset_Select (const TILESET& Tileset, const ECLIPS3::DMATRIX44& mNode, const ECLIPS3::DPOINT3* pdp3Eye, double dPixelPerRad, double dOccluder, double dAltitude, const TILESET_FRUSTUM* pFrustum, FN_TILESET_CONTENT fnContent, FN_TILESET_HELD fnHeld, void* pUser, std::vector<TILESET_DRAW>& aDraw, double* pdReach, bool bKeepReplaced);
 
    // Splits a b3dm payload (3D Tiles batched model: header, feature table,
    // batch table, then a GLB). pGlb points into pData. mPlacement is the

@@ -27,7 +27,7 @@ using namespace ECLIPS3;
 static constexpr float MOUSE_SENSITIVITY = 0.002f;
 static constexpr float  SCROLL_FRACTION = 0.10f;   // fraction of the travel altitude per wheel notch
 static constexpr double SCROLL_MIN_M    = 10.0;    // least altitude a notch is a fraction of, so the wheel can lift off a surface
-static constexpr float PI_F = 3.14159265358979f;
+static constexpr float PI_F = static_cast<float> (ECLIPS3::PI);
 // Navigation speed vs altitude (height above the body's surface). A fixed crawl at
 // the surface plus a term proportional to altitude: speed covers a constant
 // fraction of the remaining distance each second, so the approach takes about the
@@ -40,28 +40,6 @@ static constexpr double NAV_SPEED_SLOPE       = 0.407;  // m/s per metre of alti
 static constexpr double NAV_TURBO_NOTCHES     = 10.0;   // Shift: keys travel as fast as this many wheel notches a second (ignores move-scale)
 static constexpr float  KEY_PAN_FRACTION      = 0.02f;  // fraction of the rig distance per held frame at 60 Hz
 static constexpr float  KEY_PAN_REFERENCE_HZ  = 60.0f;
-
-// Radius of the surface ellipsoid along the ray from the body centre through
-// (dX, dY, dZ). adOrient is column-major: each column is a unit local axis in
-// world. 0 when the offset or a semi-axis is missing.
-static double Ellipsoid_Radius (double dX, double dY, double dZ, const double adSemi[3], const double adOrient[9])
-{
-   double dResult = 0.0;
-   double dLen    = std::sqrt (dX * dX + dY * dY + dZ * dZ);
-
-   if (dLen > 0.0  &&  adSemi[0] > 0.0  &&  adSemi[1] > 0.0  &&  adSemi[2] > 0.0)
-   {
-      double dLX = (dX * adOrient[0] + dY * adOrient[1] + dZ * adOrient[2]) / dLen;
-      double dLY = (dX * adOrient[3] + dY * adOrient[4] + dZ * adOrient[5]) / dLen;
-      double dLZ = (dX * adOrient[6] + dY * adOrient[7] + dZ * adOrient[8]) / dLen;
-      double dQ  = (dLX * dLX) / (adSemi[0] * adSemi[0]) + (dLY * dLY) / (adSemi[1] * adSemi[1]) + (dLZ * dLZ) / (adSemi[2] * adSemi[2]);
-
-      if (dQ > 0.0)
-         dResult = 1.0 / std::sqrt (dQ);
-   }
-
-   return dResult;
-}
 
 // ===========================================================================
 // Impl
@@ -314,17 +292,13 @@ public:
       m_Input.dMoveScale = dScale;
    }
 
-   void Input_Ray (double dOx, double dOy, double dOz, double dDx, double dDy, double dDz, int ePhase)
+   void Input_Ray (const DPOINT3& dp3Origin, const DVECTOR3& dv3Direction, int ePhase)
    {
       std::lock_guard<std::mutex> guard (m_mxInput);
 
-      m_Input.aRayOrigin[0] = dOx;
-      m_Input.aRayOrigin[1] = dOy;
-      m_Input.aRayOrigin[2] = dOz;
-      m_Input.aRayDirection[0] = dDx;
-      m_Input.aRayDirection[1] = dDy;
-      m_Input.aRayDirection[2] = dDz;
-      m_Input.bRay = true;
+      m_Input.dp3RayOrigin    = dp3Origin;
+      m_Input.dv3RayDirection = dv3Direction;
+      m_Input.bRay            = true;
 
       if (ePhase == VIEWPORT::kRAY_DOWN)
          m_Input.bRayDown = true;
@@ -332,7 +306,7 @@ public:
          m_Input.bRayUp = true;
    }
 
-   bool Ray_From_Pointer (int nX, int nY, double& dOx, double& dOy, double& dOz, double& dDx, double& dDy, double& dDz)
+   bool Ray_From_Pointer (int nX, int nY, DPOINT3& dp3Origin, DVECTOR3& dv3Direction)
    {
       std::lock_guard<std::mutex> guard (m_mxInput);
 
@@ -344,52 +318,32 @@ public:
          double dSy;
          Pointer_Offset (nX, nY, dSx, dSy);
 
-         dDx = m_Basis.aForward[0] + m_Basis.aRight[0] * dSx + m_Basis.aUp[0] * dSy;
-         dDy = m_Basis.aForward[1] + m_Basis.aRight[1] * dSx + m_Basis.aUp[1] * dSy;
-         dDz = m_Basis.aForward[2] + m_Basis.aRight[2] * dSx + m_Basis.aUp[2] * dSy;
+         DVECTOR3 dv3Ray = m_Basis.dv3Forward + m_Basis.dv3Right * dSx + m_Basis.dv3Up * dSy;
 
-         double dLen = std::sqrt (dDx * dDx + dDy * dDy + dDz * dDz);
-
-         if (dLen > 1.0e-12)
+         if (dv3Ray.Length () > 1.0e-12)
          {
-            dDx /= dLen;
-            dDy /= dLen;
-            dDz /= dLen;
-            dOx = m_Basis.aEye[0];
-            dOy = m_Basis.aEye[1];
-            dOz = m_Basis.aEye[2];
-            bResult = true;
+            dv3Direction = dv3Ray.Unit ();
+            dp3Origin    = m_Basis.dp3Eye;
+            bResult      = true;
          }
       }
 
       return bResult;
    }
 
-   void Pointer_Basis (double dEyeX, double dEyeY, double dEyeZ,
-                       double dFwdX, double dFwdY, double dFwdZ,
-                       double dRightX, double dRightY, double dRightZ,
-                       double dUpX, double dUpY, double dUpZ,
-                       double dTanHalf, double dAspect, int nWidth, int nHeight)
+   void Pointer_Basis (const DPOINT3& dp3Eye, const DVECTOR3& dv3Forward, const DVECTOR3& dv3Right, const DVECTOR3& dv3Up, double dTanHalf, double dAspect, int nWidth, int nHeight)
    {
       std::lock_guard<std::mutex> guard (m_mxInput);
 
-      m_Basis.bValid = (nWidth > 0  &&  nHeight > 0  &&  dTanHalf > 0.0);
-      m_Basis.nWidth = nWidth;
-      m_Basis.nHeight = nHeight;
-      m_Basis.aEye[0] = dEyeX;
-      m_Basis.aEye[1] = dEyeY;
-      m_Basis.aEye[2] = dEyeZ;
-      m_Basis.aForward[0] = dFwdX;
-      m_Basis.aForward[1] = dFwdY;
-      m_Basis.aForward[2] = dFwdZ;
-      m_Basis.aRight[0] = dRightX;
-      m_Basis.aRight[1] = dRightY;
-      m_Basis.aRight[2] = dRightZ;
-      m_Basis.aUp[0] = dUpX;
-      m_Basis.aUp[1] = dUpY;
-      m_Basis.aUp[2] = dUpZ;
-      m_Basis.dTanHalf = dTanHalf;
-      m_Basis.dAspect = (dAspect > 1.0e-6) ? dAspect : 1.0;
+      m_Basis.bValid     = (nWidth > 0  &&  nHeight > 0  &&  dTanHalf > 0.0);
+      m_Basis.nWidth     = nWidth;
+      m_Basis.nHeight    = nHeight;
+      m_Basis.dp3Eye     = dp3Eye;
+      m_Basis.dv3Forward = dv3Forward;
+      m_Basis.dv3Right   = dv3Right;
+      m_Basis.dv3Up      = dv3Up;
+      m_Basis.dTanHalf   = dTanHalf;
+      m_Basis.dAspect    = (dAspect > 1.0e-6) ? dAspect : 1.0;
    }
 
    INPUT Input_Consume ()
@@ -480,15 +434,15 @@ public:
    // m_mxInput along with m_Input.
    struct RAY_BASIS
    {
-      bool   bValid    = false;
-      int    nWidth    = 0;
-      int    nHeight   = 0;
-      double aEye[3]   = {};
-      double aForward[3] = {};
-      double aRight[3] = {};
-      double aUp[3]    = {};
-      double dTanHalf  = 0.0;
-      double dAspect   = 1.0;
+      bool     bValid     = false;
+      int      nWidth     = 0;
+      int      nHeight    = 0;
+      DPOINT3  dp3Eye     = { 0.0, 0.0, 0.0, };
+      DVECTOR3 dv3Forward = { 0.0, 0.0, 0.0, };
+      DVECTOR3 dv3Right   = { 0.0, 0.0, 0.0, };
+      DVECTOR3 dv3Up      = { 0.0, 0.0, 0.0, };
+      double   dTanHalf   = 0.0;
+      double   dAspect    = 1.0;
    };
 
    RAY_BASIS               m_Basis;
@@ -521,7 +475,7 @@ public:
    {
       double dElapsed = std::chrono::duration<double> (std::chrono::steady_clock::now () - m_tpBase).count ();
 
-      return m_ttBase + std::llround (dElapsed * m_fTimeScale * 64.0);
+      return m_ttBase + std::llround (dElapsed * m_fTimeScale * ECLIPS3::TICKS_PER_SECOND);
    }
 
    // Set once the primary fabric's presentation block has been applied (with or
@@ -793,95 +747,9 @@ float VIEWPORT::TrailLength () const
    return m_pImpl->m_fTrailLength;
 }
 
-// tt is 1/64 s of TT since J2000.0 (2000-01-01 12:00:00 TT), the timeline the
-// celestial data is stated on. Unix time is ms since 1970 UTC with leap seconds
-// left out. J2000.0 fell at 2000-01-01 11:58:55.816 UTC (TT - UTC was 64.184 s
-// then), and every leap second since is a real second Unix time skips, so each
-// one passed is added back. Add an entry when IERS announces one.
-static const int64_t s_anLeap_Unix[] =
-{
-   1136073600LL,   // 2006-01-01
-   1230768000LL,   // 2009-01-01
-   1341100800LL,   // 2012-07-01
-   1435708800LL,   // 2015-07-01
-   1483228800LL,   // 2017-01-01
-};
-
-static const int64_t MS_UNIX_J2000 = 946727935816LL;
-static const int64_t MS_PER_DAY    = 86400000LL;
-
-static int64_t Floor_Div (int64_t nNumerator, int64_t nDenominator)
-{
-   int64_t nQuotient = nNumerator / nDenominator;
-
-   if ((nNumerator % nDenominator != 0)  &&  ((nNumerator < 0) != (nDenominator < 0)))
-      nQuotient--;
-
-   return nQuotient;
-}
-
-static int64_t Tick_J2000 (int64_t nMsUnix)
-{
-   int64_t nLeap = 0;
-   for (int64_t nLeap_Unix : s_anLeap_Unix)
-   {
-      if (nMsUnix >= nLeap_Unix * 1000LL)
-         nLeap++;
-   }
-
-   return Floor_Div ((nMsUnix - MS_UNIX_J2000 + nLeap * 1000LL) * 64LL + 500LL, 1000LL);
-}
-
-// Tick_J2000's inverse, to the millisecond. During a leap second it repeats
-// the second before.
-static int64_t Ms_Unix (int64_t ttTime)
-{
-   int64_t nMs   = Floor_Div (ttTime * 1000LL, 64LL) + MS_UNIX_J2000;
-   int64_t nLeap = 0;
-
-   for (int64_t nLeap_Unix : s_anLeap_Unix)
-   {
-      if (nMs - (nLeap + 1) * 1000LL >= nLeap_Unix * 1000LL)
-         nLeap++;
-   }
-
-   return nMs - nLeap * 1000LL;
-}
-
-// Days since 1970-01-01 for a proleptic Gregorian date, and back (Howard
-// Hinnant's civil-date algorithms; months 1-12).
-static int64_t Days_From_Civil (int64_t nYear, int nMonth, int nDay)
-{
-   nYear -= (nMonth <= 2) ? 1 : 0;
-
-   int64_t nEra = Floor_Div (nYear, 400);
-   int64_t nYoe = nYear - nEra * 400;
-   int64_t nDoy = (153 * (nMonth + (nMonth > 2 ? -3 : 9)) + 2) / 5 + nDay - 1;
-   int64_t nDoe = nYoe * 365 + nYoe / 4 - nYoe / 100 + nDoy;
-
-   return nEra * 146097 + nDoe - 719468;
-}
-
-static void Civil_From_Days (int64_t nDays, int64_t& nYear, int& nMonth, int& nDay)
-{
-   nDays += 719468;
-
-   int64_t nEra = Floor_Div (nDays, 146097);
-   int64_t nDoe = nDays - nEra * 146097;
-   int64_t nYoe = (nDoe - nDoe / 1460 + nDoe / 36524 - nDoe / 146096) / 365;
-   int64_t nDoy = nDoe - (365 * nYoe + nYoe / 4 - nYoe / 100);
-   int64_t nMp  = (5 * nDoy + 2) / 153;
-
-   nDay   = static_cast<int> (nDoy - (153 * nMp + 2) / 5 + 1);
-   nMonth = static_cast<int> (nMp < 10 ? nMp + 3 : nMp - 9);
-   nYear  = nYoe + nEra * 400 + (nMonth <= 2 ? 1 : 0);
-}
-
 void VIEWPORT::Time_Reset ()
 {
-   int64_t nMsUnix = std::chrono::duration_cast<std::chrono::milliseconds> (std::chrono::system_clock::now ().time_since_epoch ()).count ();
-
-   Time (Tick_J2000 (nMsUnix));
+   Time (ECLIPS3::Tt_From_Ut (ECLIPS3::Ut_Now ()));
 }
 
 void VIEWPORT::Time (int64_t ttNow)
@@ -901,64 +769,18 @@ int64_t VIEWPORT::Time () const
 
 bool VIEWPORT::Time_Parse (const std::string& sTime, int64_t& ttTime)
 {
-   bool bResult = false;
-   int  nYear   = 0;
-   int  nMonth  = 0;
-   int  nDay    = 0;
-   int  nHour   = 0;
-   int  nMinute = 0;
-   int  nSecond = 0;
-   int  nLength = 0;
+   int64_t utTime  = 0;
+   bool    bResult = ECLIPS3::Ut_From_Iso (sTime, utTime);
 
-   if (std::sscanf (sTime.c_str (), "%4d-%2d-%2dT%2d:%2d:%2d%n", &nYear, &nMonth, &nDay, &nHour, &nMinute, &nSecond, &nLength) == 6  &&  nLength == 19)
-   {
-      const char* pszRest = sTime.c_str () + nLength;
-      int64_t     nMilli  = 0;
-      int64_t     nScale  = 100;
-
-      if (*pszRest == '.')
-      {
-         pszRest++;
-         while (*pszRest >= '0'  &&  *pszRest <= '9')
-         {
-            nMilli += (*pszRest - '0') * nScale;
-            nScale /= 10;
-            pszRest++;
-         }
-      }
-
-      int64_t nDays       = Days_From_Civil (nYear, nMonth, nDay);
-      int64_t nYear_Back  = 0;
-      int     nMonth_Back = 0;
-      int     nDay_Back   = 0;
-
-      Civil_From_Days (nDays, nYear_Back, nMonth_Back, nDay_Back);
-
-      if (pszRest[0] == 'Z'  &&  pszRest[1] == '\0'  &&  nMonth >= 1  &&  nMonth <= 12  &&  nMonth_Back == nMonth  &&  nDay_Back == nDay  &&  nHour <= 23  &&  nMinute <= 59  &&  nSecond <= 59)
-      {
-         ttTime  = Tick_J2000 (nDays * MS_PER_DAY + ((nHour * 60LL + nMinute) * 60LL + nSecond) * 1000LL + nMilli);
-         bResult = true;
-      }
-   }
+   if (bResult)
+      ttTime = ECLIPS3::Tt_From_Ut (utTime);
 
    return bResult;
 }
 
 std::string VIEWPORT::Time_Format (int64_t ttTime)
 {
-   int64_t nMs     = Ms_Unix (ttTime);
-   int64_t nDays   = Floor_Div (nMs, MS_PER_DAY);
-   int64_t nSecond = (nMs - nDays * MS_PER_DAY) / 1000LL;
-   int64_t nYear   = 0;
-   int     nMonth  = 0;
-   int     nDay    = 0;
-   char    acTime[48];
-
-   Civil_From_Days (nDays, nYear, nMonth, nDay);
-
-   std::snprintf (acTime, sizeof (acTime), "%04lld-%02d-%02dT%02d:%02d:%02dZ", static_cast<long long> (nYear), nMonth, nDay, static_cast<int> (nSecond / 3600), static_cast<int> (nSecond / 60 % 60), static_cast<int> (nSecond % 60));
-
-   return std::string (acTime);
+   return ECLIPS3::Iso_From_Ut (ECLIPS3::Ut_From_Tt (ttTime));
 }
 
 void VIEWPORT::Primary_Resolved ()
@@ -981,45 +803,7 @@ bool VIEWPORT::Reorient_Consume ()
    return m_pImpl->m_bReorient.exchange (false);
 }
 
-static void Quat_From_Forward (double dX, double dY, double dZ, double aRotation[4])
-{
-   double dLen = std::sqrt (dX * dX + dY * dY + dZ * dZ);
-
-   if (dLen > 1.0e-9)
-   {
-      dX /= dLen;
-      dY /= dLen;
-      dZ /= dLen;
-   }
-   else
-   {
-      dX = 1.0;
-      dY = 0.0;
-      dZ = 0.0;
-   }
-
-   double dW    = 1.0 + dX;
-   double dQy   = -dZ;
-   double dQz   = dY;
-   double dNorm = std::sqrt (dQy * dQy + dQz * dQz + dW * dW);
-
-   if (dNorm < 1.0e-8)
-   {
-      aRotation[0] = 0.0;
-      aRotation[1] = 0.0;
-      aRotation[2] = 1.0;
-      aRotation[3] = 0.0;
-   }
-   else
-   {
-      aRotation[0] = 0.0;
-      aRotation[1] = dQy / dNorm;
-      aRotation[2] = dQz / dNorm;
-      aRotation[3] = dW  / dNorm;
-   }
-}
-
-void VIEWPORT::Camera_Live (double aPosition[3], double aRotation[4]) const
+void VIEWPORT::Camera_Live (DPOINT3& dp3Position, DQUAT4& dq4Rotation) const
 {
    bool bLive = false;
 
@@ -1028,11 +812,9 @@ void VIEWPORT::Camera_Live (double aPosition[3], double aRotation[4]) const
 
       if (m_pImpl->m_Basis.bValid)
       {
-         aPosition[0] = m_pImpl->m_Basis.aEye[0];
-         aPosition[1] = m_pImpl->m_Basis.aEye[1];
-         aPosition[2] = m_pImpl->m_Basis.aEye[2];
-         Quat_From_Forward (m_pImpl->m_Basis.aForward[0], m_pImpl->m_Basis.aForward[1], m_pImpl->m_Basis.aForward[2], aRotation);
-         bLive = true;
+         dp3Position = m_pImpl->m_Basis.dp3Eye;
+         dq4Rotation = DQUAT4::Arc ({ 1.0, 0.0, 0.0 }, m_pImpl->m_Basis.dv3Forward);
+         bLive       = true;
       }
    }
 
@@ -1040,13 +822,8 @@ void VIEWPORT::Camera_Live (double aPosition[3], double aRotation[4]) const
    {
       CAMERA Camera = this->Camera ();
 
-      aPosition[0] = Camera.aPosition[0];
-      aPosition[1] = Camera.aPosition[1];
-      aPosition[2] = Camera.aPosition[2];
-      aRotation[0] = Camera.aRotation[0];
-      aRotation[1] = Camera.aRotation[1];
-      aRotation[2] = Camera.aRotation[2];
-      aRotation[3] = Camera.aRotation[3];
+      dp3Position = Camera.dp3Position;
+      dq4Rotation = Camera.dq4Rotation;
    }
 }
 
@@ -1136,23 +913,19 @@ void VIEWPORT::Input_MoveScale (float dScale)
    m_pImpl->Input_MoveScale (dScale);
 }
 
-void VIEWPORT::Input_Ray (double dOx, double dOy, double dOz, double dDx, double dDy, double dDz, int ePhase)
+void VIEWPORT::Input_Ray (const DPOINT3& dp3Origin, const DVECTOR3& dv3Direction, int ePhase)
 {
-   m_pImpl->Input_Ray (dOx, dOy, dOz, dDx, dDy, dDz, ePhase);
+   m_pImpl->Input_Ray (dp3Origin, dv3Direction, ePhase);
 }
 
-bool VIEWPORT::Ray_From_Pointer (int nX, int nY, double& dOx, double& dOy, double& dOz, double& dDx, double& dDy, double& dDz)
+bool VIEWPORT::Ray_From_Pointer (int nX, int nY, DPOINT3& dp3Origin, DVECTOR3& dv3Direction)
 {
-   return m_pImpl->Ray_From_Pointer (nX, nY, dOx, dOy, dOz, dDx, dDy, dDz);
+   return m_pImpl->Ray_From_Pointer (nX, nY, dp3Origin, dv3Direction);
 }
 
-void VIEWPORT::Pointer_Basis (double dEyeX, double dEyeY, double dEyeZ,
-                              double dFwdX, double dFwdY, double dFwdZ,
-                              double dRightX, double dRightY, double dRightZ,
-                              double dUpX, double dUpY, double dUpZ,
-                              double dTanHalf, double dAspect, int nWidth, int nHeight)
+void VIEWPORT::Pointer_Basis (const DPOINT3& dp3Eye, const DVECTOR3& dv3Forward, const DVECTOR3& dv3Right, const DVECTOR3& dv3Up, double dTanHalf, double dAspect, int nWidth, int nHeight)
 {
-   m_pImpl->Pointer_Basis (dEyeX, dEyeY, dEyeZ, dFwdX, dFwdY, dFwdZ, dRightX, dRightY, dRightZ, dUpX, dUpY, dUpZ, dTanHalf, dAspect, nWidth, nHeight);
+   m_pImpl->Pointer_Basis (dp3Eye, dv3Forward, dv3Right, dv3Up, dTanHalf, dAspect, nWidth, nHeight);
 }
 
 bool VIEWPORT::Ray_Captured () const
@@ -1289,25 +1062,11 @@ void VIEWPORT::Diagnostics (bool bPresented)
 // VIEW (free-fly camera)
 // ---------------------------------------------------------------------------
 
-// A direction given in the up frame's axes, in WORLD axes.
-static DVECTOR3 Frame_ToWorld (const double adFrame[9], double dX, double dY, double dZ)
+// The root surface's radius along a WORLD offset from the body centre; 0 when
+// the offset or a radius is missing.
+static double Surface_Radius (const VIEWPORT::VIEW& View, const DVECTOR3& dv3World)
 {
-   DVECTOR3 dv3World;
-   dv3World.dX = adFrame[0] * dX + adFrame[3] * dY + adFrame[6] * dZ;
-   dv3World.dY = adFrame[1] * dX + adFrame[4] * dY + adFrame[7] * dZ;
-   dv3World.dZ = adFrame[2] * dX + adFrame[5] * dY + adFrame[8] * dZ;
-   return dv3World;
-}
-
-// A WORLD direction in the up frame's axes. The frame is orthonormal, so its
-// transpose undoes it.
-static DVECTOR3 Frame_FromWorld (const double adFrame[9], const DVECTOR3& dv3World)
-{
-   DVECTOR3 dv3Frame;
-   dv3Frame.dX = adFrame[0] * dv3World.dX + adFrame[1] * dv3World.dY + adFrame[2] * dv3World.dZ;
-   dv3Frame.dY = adFrame[3] * dv3World.dX + adFrame[4] * dv3World.dY + adFrame[5] * dv3World.dZ;
-   dv3Frame.dZ = adFrame[6] * dv3World.dX + adFrame[7] * dv3World.dY + adFrame[8] * dv3World.dZ;
-   return dv3Frame;
+   return View.m_de6RootSurface.Radius (View.m_dm33RootSurface.Transpose () * dv3World);
 }
 
 DVECTOR3 VIEWPORT::VIEW::Forward () const
@@ -1317,43 +1076,29 @@ DVECTOR3 VIEWPORT::VIEW::Forward () const
    double dCosP = std::cos (static_cast<double> (m_dPhi));
    double dSinP = std::sin (static_cast<double> (m_dPhi));
 
-   return Frame_ToWorld (m_adFrame, -dCosP * dCosT, -dCosP * dSinT, -dSinP);
+   return m_dm33Frame * DVECTOR3 { -dCosP * dCosT, -dCosP * dSinT, -dSinP };
 }
 
-void VIEWPORT::VIEW::Frame (const double adFrame[9], bool bKeepLook)
+void VIEWPORT::VIEW::Frame (const DMATRIX33& dm33Frame, bool bKeepLook)
 {
    DVECTOR3 dv3Look = Forward ();
 
-   // The shortest arc from the old up to the new (Rodrigues). Opposite ups
-   // have no single shortest arc, so then the look stays as it is.
+   // The shortest arc from the old up to the new. Opposite ups have no single
+   // shortest arc, so then the look stays as it is.
    if (!bKeepLook)
    {
-      double dAxisX = m_adFrame[7] * adFrame[8] - m_adFrame[8] * adFrame[7];
-      double dAxisY = m_adFrame[8] * adFrame[6] - m_adFrame[6] * adFrame[8];
-      double dAxisZ = m_adFrame[6] * adFrame[7] - m_adFrame[7] * adFrame[6];
-      double dSin   = std::sqrt (dAxisX * dAxisX + dAxisY * dAxisY + dAxisZ * dAxisZ);
-      double dCos   = m_adFrame[6] * adFrame[6] + m_adFrame[7] * adFrame[7] + m_adFrame[8] * adFrame[8];
+      DVECTOR3 dv3UpOld = m_dm33Frame.Column (2);
+      DVECTOR3 dv3UpNew = dm33Frame.Column (2);
+      DVECTOR3 dv3Axis  = dv3UpOld.Cross (dv3UpNew);
 
-      if (dSin > 1.0e-12)
-      {
-         double dKx     = dAxisX / dSin;
-         double dKy     = dAxisY / dSin;
-         double dKz     = dAxisZ / dSin;
-         double dKdotV  = dKx * dv3Look.dX + dKy * dv3Look.dY + dKz * dv3Look.dZ;
-         double dCrossX = dKy * dv3Look.dZ - dKz * dv3Look.dY;
-         double dCrossY = dKz * dv3Look.dX - dKx * dv3Look.dZ;
-         double dCrossZ = dKx * dv3Look.dY - dKy * dv3Look.dX;
-
-         dv3Look = { dv3Look.dX * dCos + dCrossX * dSin + dKx * dKdotV * (1.0 - dCos),
-                   dv3Look.dY * dCos + dCrossY * dSin + dKy * dKdotV * (1.0 - dCos),
-                   dv3Look.dZ * dCos + dCrossZ * dSin + dKz * dKdotV * (1.0 - dCos), };
-      }
+      if (dv3Axis.Length () > 1.0e-12)
+         dv3Look = DQUAT4::Axis_Angle (dv3Axis, dv3UpOld.Angle (dv3UpNew)).Rotate (dv3Look);
    }
 
-   for (int i = 0; i < 9; i++)
-      m_adFrame[i] = adFrame[i];
+   m_dm33Frame = dm33Frame;
 
-   DVECTOR3 dv3Local = Frame_FromWorld (m_adFrame, dv3Look);
+   // The frame is orthonormal, so its transpose carries a WORLD direction into it.
+   DVECTOR3 dv3Local = m_dm33Frame.Transpose () * dv3Look;
    float    dPitch   = static_cast<float> (std::asin (std::max (-1.0, std::min (1.0, -dv3Local.dZ))));
 
    m_dPhi = std::max (-PI_F * 0.49f, std::min (PI_F * 0.49f, dPitch));
@@ -1402,8 +1147,8 @@ void VIEWPORT::VIEW::Update (int nDX, int nDY, float dScrollY, double dPointerX,
    double dSinT = std::sin (static_cast<double> (m_dTheta));
 
    DVECTOR3 dv3Fwd   = Forward ();
-   DVECTOR3 dv3Right = Frame_ToWorld (m_adFrame, -dSinT, dCosT, 0.0);
-   DVECTOR3 dv3Up    = Frame_ToWorld (m_adFrame, 0.0, 0.0, 1.0);
+   DVECTOR3 dv3Right = m_dm33Frame * DVECTOR3 { -dSinT, dCosT, 0.0 };
+   DVECTOR3 dv3Up    = m_dm33Frame.Column (2);
 
    // Navigation speed is a pure function of the eye's height above the nearest
    // body's surface (m_dAltitude, fed by the compositor): fast out in the gulfs,
@@ -1424,9 +1169,7 @@ void VIEWPORT::VIEW::Update (int nDX, int nDY, float dScrollY, double dPointerX,
       dSpeedMps = std::max (dSpeedMps, NAV_TURBO_NOTCHES * SCROLL_FRACTION * std::max (dAltitude, SCROLL_MIN_M));
 
    // The pre-move eye: the surface floor below needs it for the skim normal.
-   double dStartX = m_dv3Position.dX;
-   double dStartY = m_dv3Position.dY;
-   double dStartZ = m_dv3Position.dZ;
+   DVECTOR3 dv3Start = m_dv3Position;
 
    // Wheel glides the eye along the ray through the pointer (the view centre
    // while the drag turns the head): moving straight toward a point keeps it
@@ -1440,43 +1183,28 @@ void VIEWPORT::VIEW::Update (int nDX, int nDY, float dScrollY, double dPointerX,
       double dPointY = bMouseLeft ? 0.0 : dPointerY;
 
       // The camera's screen up: right x forward.
-      double dCamUpX = dv3Right.dY * dv3Fwd.dZ - dv3Right.dZ * dv3Fwd.dY;
-      double dCamUpY = dv3Right.dZ * dv3Fwd.dX - dv3Right.dX * dv3Fwd.dZ;
-      double dCamUpZ = dv3Right.dX * dv3Fwd.dY - dv3Right.dY * dv3Fwd.dX;
+      DVECTOR3 dv3CamUp = dv3Right.Cross (dv3Fwd);
+      DVECTOR3 dv3Ray   = dv3Fwd + dv3Right * dPointX + dv3CamUp * dPointY;
 
-      double dRayX   = dv3Fwd.dX + dv3Right.dX * dPointX + dCamUpX * dPointY;
-      double dRayY   = dv3Fwd.dY + dv3Right.dY * dPointX + dCamUpY * dPointY;
-      double dRayZ   = dv3Fwd.dZ + dv3Right.dZ * dPointX + dCamUpZ * dPointY;
-      double dRayLen = std::sqrt (dRayX * dRayX + dRayY * dRayY + dRayZ * dRayZ);
-
-      m_dv3Position.dX += dRayX / dRayLen * dGlide;
-      m_dv3Position.dY += dRayY / dRayLen * dGlide;
-      m_dv3Position.dZ += dRayZ / dRayLen * dGlide;
+      m_dv3Position += dv3Ray.Unit () * dGlide;
    }
 
    // WASD slides relative to facing; Space / Ctrl lift along the frame's up. A
    // diagonal combination is normalised so it is not faster.
    if (bKeyA  ||  bKeyS  ||  bKeyD  ||  bKeyW  ||  bKeySpace  ||  bKeyCtrl)
    {
-      double dStep  = dSpeedMps * static_cast<double> (dDeltaSeconds);
-      double dMoveX = 0.0;
-      double dMoveY = 0.0;
-      double dMoveZ = 0.0;
+      double   dStep   = dSpeedMps * static_cast<double> (dDeltaSeconds);
+      DVECTOR3 dv3Move = { 0.0, 0.0, 0.0 };
 
-      if (bKeyW)     { dMoveX += dv3Fwd.dX;   dMoveY += dv3Fwd.dY;   dMoveZ += dv3Fwd.dZ; }
-      if (bKeyS)     { dMoveX -= dv3Fwd.dX;   dMoveY -= dv3Fwd.dY;   dMoveZ -= dv3Fwd.dZ; }
-      if (bKeyD)     { dMoveX += dv3Right.dX; dMoveY += dv3Right.dY; dMoveZ += dv3Right.dZ; }
-      if (bKeyA)     { dMoveX -= dv3Right.dX; dMoveY -= dv3Right.dY; dMoveZ -= dv3Right.dZ; }
-      if (bKeySpace) { dMoveX += dv3Up.dX;    dMoveY += dv3Up.dY;    dMoveZ += dv3Up.dZ; }
-      if (bKeyCtrl)  { dMoveX -= dv3Up.dX;    dMoveY -= dv3Up.dY;    dMoveZ -= dv3Up.dZ; }
+      if (bKeyW)     dv3Move += dv3Fwd;
+      if (bKeyS)     dv3Move -= dv3Fwd;
+      if (bKeyD)     dv3Move += dv3Right;
+      if (bKeyA)     dv3Move -= dv3Right;
+      if (bKeySpace) dv3Move += dv3Up;
+      if (bKeyCtrl)  dv3Move -= dv3Up;
 
-      double dLen = std::sqrt (dMoveX * dMoveX + dMoveY * dMoveY + dMoveZ * dMoveZ);
-      if (dLen > 1e-6)
-      {
-         m_dv3Position.dX += dMoveX / dLen * dStep;
-         m_dv3Position.dY += dMoveY / dLen * dStep;
-         m_dv3Position.dZ += dMoveZ / dLen * dStep;
-      }
+      if (dv3Move.Length () > 1e-6)
+         m_dv3Position += dv3Move.Unit () * dStep;
    }
 
    // Hard floor on the surface ellipsoid. The stop distance is the ellipsoid
@@ -1485,68 +1213,34 @@ void VIEWPORT::VIEW::Update (int nDX, int nDY, float dScrollY, double dPointerX,
    // its full magnitude as tangential travel, so the eye glides ALONG the
    // surface at the navigation speed instead of stalling against it. The skim
    // normal is the pre-move eye direction from the body's centre.
-   double dFloorEyeX = m_dv3Position.dX - m_dv3RootBody.dX;
-   double dFloorEyeY = m_dv3Position.dY - m_dv3RootBody.dY;
-   double dFloorEyeZ = m_dv3Position.dZ - m_dv3RootBody.dZ;
-   double dSurfaceEllip = Ellipsoid_Radius (dFloorEyeX, dFloorEyeY, dFloorEyeZ, m_adRootSurfaceSemi, m_adRootSurfaceOrient);
+   DVECTOR3 dv3FloorEye   = m_dv3Position - m_dv3RootBody;
+   double   dSurfaceEllip = Surface_Radius (*this, dv3FloorEye);
    if (dSurfaceEllip <= 0.0)
       dSurfaceEllip = dSurface;
 
    if (dSurfaceEllip > 0.0)
    {
-      double dEyeX    = dFloorEyeX;
-      double dEyeY    = dFloorEyeY;
-      double dEyeZ    = dFloorEyeZ;
-      double dEyeDist = std::sqrt (dEyeX * dEyeX + dEyeY * dEyeY + dEyeZ * dEyeZ);
+      double dEyeDist = dv3FloorEye.Length ();
       if (dEyeDist > 0.0  &&  dEyeDist < dSurfaceEllip)
       {
-         double dStartRelX   = dStartX - m_dv3RootBody.dX;
-         double dStartRelY   = dStartY - m_dv3RootBody.dY;
-         double dStartRelZ   = dStartZ - m_dv3RootBody.dZ;
-         double dStartLength = std::sqrt (dStartRelX * dStartRelX + dStartRelY * dStartRelY + dStartRelZ * dStartRelZ);
-         double dNormalX     = (dStartLength > 0.0) ? dStartRelX / dStartLength : 0.0;
-         double dNormalY     = (dStartLength > 0.0) ? dStartRelY / dStartLength : 0.0;
-         double dNormalZ     = (dStartLength > 0.0) ? dStartRelZ / dStartLength : 0.0;
-
-         double dStepX      = m_dv3Position.dX - dStartX;
-         double dStepY      = m_dv3Position.dY - dStartY;
-         double dStepZ      = m_dv3Position.dZ - dStartZ;
-         double dStepLength = std::sqrt (dStepX * dStepX + dStepY * dStepY + dStepZ * dStepZ);
-
-         double dRadialDot  = dStepX * dNormalX + dStepY * dNormalY + dStepZ * dNormalZ;
-         double dTangentX   = dStepX - dRadialDot * dNormalX;
-         double dTangentY   = dStepY - dRadialDot * dNormalY;
-         double dTangentZ   = dStepZ - dRadialDot * dNormalZ;
-         double dTangentLen = std::sqrt (dTangentX * dTangentX + dTangentY * dTangentY + dTangentZ * dTangentZ);
+         DVECTOR3 dv3Normal   = (dv3Start - m_dv3RootBody).Unit ();
+         DVECTOR3 dv3Step     = m_dv3Position - dv3Start;
+         double   dStepLength = dv3Step.Length ();
+         DVECTOR3 dv3Tangent  = dv3Step - dv3Normal * dv3Step.Dot (dv3Normal);
+         double   dTangentLen = dv3Tangent.Length ();
 
          if (dTangentLen > 1e-9)
-         {
-            double dBoost  = dStepLength / dTangentLen;
-            m_dv3Position.dX = dStartX + dTangentX * dBoost;
-            m_dv3Position.dY = dStartY + dTangentY * dBoost;
-            m_dv3Position.dZ = dStartZ + dTangentZ * dBoost;
-         }
+            m_dv3Position = dv3Start + dv3Tangent * (dStepLength / dTangentLen);
          else
-         {
-            m_dv3Position.dX = dStartX;
-            m_dv3Position.dY = dStartY;
-            m_dv3Position.dZ = dStartZ;
-         }
+            m_dv3Position = dv3Start;
 
-         double dRelX      = m_dv3Position.dX - m_dv3RootBody.dX;
-         double dRelY      = m_dv3Position.dY - m_dv3RootBody.dY;
-         double dRelZ      = m_dv3Position.dZ - m_dv3RootBody.dZ;
-         double dLengthNow = std::sqrt (dRelX * dRelX + dRelY * dRelY + dRelZ * dRelZ);
-         double dPinRadius = Ellipsoid_Radius (dRelX, dRelY, dRelZ, m_adRootSurfaceSemi, m_adRootSurfaceOrient);
+         DVECTOR3 dv3Rel     = m_dv3Position - m_dv3RootBody;
+         double   dLengthNow = dv3Rel.Length ();
+         double   dPinRadius = Surface_Radius (*this, dv3Rel);
          if (dPinRadius <= 0.0)
             dPinRadius = dSurfaceEllip;
          if (dLengthNow > 0.0)
-         {
-            double dPin    = dPinRadius / dLengthNow;
-            m_dv3Position.dX = m_dv3RootBody.dX + dRelX * dPin;
-            m_dv3Position.dY = m_dv3RootBody.dY + dRelY * dPin;
-            m_dv3Position.dZ = m_dv3RootBody.dZ + dRelZ * dPin;
-         }
+            m_dv3Position = m_dv3RootBody + dv3Rel * (dPinRadius / dLengthNow);
       }
    }
 
@@ -1558,19 +1252,14 @@ void VIEWPORT::VIEW::Update (int nDX, int nDY, float dScrollY, double dPointerX,
    // TEMPORARY -- report the ACTUAL motion: real eye displacement this frame over
    // frame time (captures move-scale, diagonal normalisation, scroll and the surface
    // clamp), paired with the CURRENT post-move altitude. Remove when settled.
-   double dNowX       = m_dv3Position.dX - m_dv3RootBody.dX;
-   double dNowY       = m_dv3Position.dY - m_dv3RootBody.dY;
-   double dNowZ       = m_dv3Position.dZ - m_dv3RootBody.dZ;
-   double dEyeDistNow = std::sqrt (dNowX * dNowX + dNowY * dNowY + dNowZ * dNowZ);
-   double dMovedX     = m_dv3Position.dX - dStartX;
-   double dMovedY     = m_dv3Position.dY - dStartY;
-   double dMovedZ     = m_dv3Position.dZ - dStartZ;
-   double dMovedDist  = std::sqrt (dMovedX * dMovedX + dMovedY * dMovedY + dMovedZ * dMovedZ);
+   DVECTOR3 dv3Now       = m_dv3Position - m_dv3RootBody;
+   double   dEyeDistNow  = dv3Now.Length ();
+   double   dMovedDist   = (m_dv3Position - dv3Start).Length ();
 
    // alt-planet = above the ATMOSPHERE sphere (planet object's radius); alt-surface
    // = above the surface ellipsoid along this ray. Both are measured from the
    // body's centre (m_dv3RootBody).
-   double dSurfaceNow = Ellipsoid_Radius (dNowX, dNowY, dNowZ, m_adRootSurfaceSemi, m_adRootSurfaceOrient);
+   double dSurfaceNow = Surface_Radius (*this, dv3Now);
    if (dSurfaceNow <= 0.0)
       dSurfaceNow = m_dRootSurfaceRadius;
    m_dDiag_SpeedMps   = (dDeltaSeconds > 0.0f) ? dMovedDist / static_cast<double> (dDeltaSeconds) : 0.0;

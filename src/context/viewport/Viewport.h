@@ -301,7 +301,7 @@ namespace SNEEZE
       // A glTF 2.1 external asset instantiated under one node. sUrl is resolved
       // by the compositor. mInstance places the child's already-converted
       // meshes (it undoes one Y-up conversion, so the child's own conversion
-      // is the only one). aCenter/dRadius are the node's bounding sphere in
+      // is the only one). dp3Center/dRadius are the node's bounding sphere in
       // this model's space, after the Y-up conversion. Packaged (bufferView)
       // assets are built into aPackaged and their draws are already in aMesh.
       struct GLTF_EXTERNAL_DRAW
@@ -309,7 +309,7 @@ namespace SNEEZE
          std::string        sUrl;
          ECLIPS3::DMATRIX44 mInstance = {};
          bool               bVolume   = false;
-         double             aCenter[3] = { 0.0, 0.0, 0.0 };
+         ECLIPS3::DPOINT3   dp3Center = { 0.0, 0.0, 0.0 };
          double             dRadius   = 0.0;
       };
 
@@ -485,7 +485,7 @@ namespace SNEEZE
          std::vector<CURVE_POINT>          aPoints;                          // metres; fRadius in metres
          ECLIPS3::DPOINT3                  dp3Origin             = { 0.0, 0.0, 0.0 };   // parent frame origin, metres
          ECLIPS3::DVECTOR3                 dv3Head               = { 0.0, 0.0, 0.0 };   // body position relative to dp3Origin, metres
-         double                            adBasis[9]            = {};       // parent frame rotation (upper 3x3 over its scale)
+         ECLIPS3::DMATRIX33                dm33Basis             = {};       // parent frame rotation (upper 3x3 over its scale)
          double                            dReach                = 0.0;      // farthest trail point from dp3Origin, metres
          ECLIPS3::DPOINT3                  dp3Eye                = { 0.0, 0.0, 0.0 };   // camera position the build saw, metres
          double                            dEyeNear              = 0.0;      // nearest trail point to dp3Eye, metres
@@ -502,7 +502,7 @@ namespace SNEEZE
          bool                              bGuide                = false;    // guides drawn (pixel-gate latch)
          std::vector<CURVE_DATA>           aGuide;                           // metres
          ECLIPS3::DPOINT3                  dp3Center             = { 0.0, 0.0, 0.0 };   // metres
-         double                            adAxis[12]            = {};       // X, Y, Z and barycenter directions
+         ECLIPS3::DVECTOR3                 adv3Axis[4]           = {};       // X, Y, Z and barycenter directions
          double                            dReach                = 0.0;      // how far the guides reach from the centre, metres
          ECLIPS3::DPOINT3                  dp3Eye                = { 0.0, 0.0, 0.0 };   // camera at build, metres
          double                            dNear                 = 0.0;      // guides' nearest distance to the camera at build, metres
@@ -569,7 +569,7 @@ namespace SNEEZE
       // the eye (and an up that the root gives) by how far it has turned since.
       // m_pRide_Node is compared, never dereferenced; null = not riding.
       const NODE*                          m_pRide_Node          = nullptr;
-      double                               m_adRide[9]           = {};
+      ECLIPS3::DMATRIX33                   m_dm33Ride            = {};
 
       uint64_t                             m_nFrame              = 0;
 

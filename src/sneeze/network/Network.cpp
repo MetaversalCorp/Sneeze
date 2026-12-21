@@ -14,8 +14,7 @@
 
 #include "Network.h"
 
-#include <ctime>
-#include <iomanip>
+#include <Eclips3/Chrono.h>
 
 #define RESERVE_BLOCK  1000
 
@@ -28,16 +27,14 @@
 using namespace SNEEZE;
 
 // Validates a stored timestamp is a well-formed ISO-8601 instant in the exact
-// format NowIso8601 emits. Anything else (empty, garbage, partial) is rejected.
+// format NowIso8601 emits. Anything else (empty, garbage, partial, a fraction
+// of a second) is rejected: the stored timestamps are compared as text.
 
 static bool IsIso8601 (const std::string& sTime)
 {
-   std::tm tm = {};
-   std::istringstream ss (sTime);
+   int64_t utTime = 0;
 
-   ss >> std::get_time (&tm, "%Y-%m-%dT%H:%M:%SZ");
-
-   return !ss.fail ()  &&  ss.peek () == std::char_traits<char>::eof ();
+   return ECLIPS3::Ut_From_Iso (sTime, utTime)  &&  ECLIPS3::Iso_From_Ut (utTime) == sTime;
 }
 
 /***********************************************************************************************************************************

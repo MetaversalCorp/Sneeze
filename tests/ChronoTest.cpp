@@ -76,19 +76,19 @@ static void TestChronoClocks ()
 {
    std::printf ("\n[Test 1] Wall clock scalars\n");
 
-   int64_t tm = Chrono_Time ();
-   int64_t dt = Chrono_Date ();
+   int64_t wt = Chrono_Time ();
+   int64_t ut = Chrono_Date ();
 
-   Check (tm > 0, "Chrono_Time positive");
-   Check (dt > 0, "Chrono_Date positive");
+   Check (wt > 0, "Chrono_Time positive");
+   Check (ut > 0, "Chrono_Date positive");
 
-   // dt is Unix ms; any run of this suite is well past 2020 (1.5e12 ms) and
+   // ut is Unix ms; any run of this suite is well past 2020 (1.5e12 ms) and
    // comfortably before 2100 (4.1e12 ms). A sane clock lands in that window.
-   Check (dt > 1500000000000LL  &&  dt < 4100000000000LL, "Chrono_Date in a plausible year");
+   Check (ut > 1500000000000LL  &&  ut < 4100000000000LL, "Chrono_Date in a plausible year");
 
    // Reading twice never goes backward (real-time clock, second read is later).
-   int64_t dt2 = Chrono_Date ();
-   Check (dt2 >= dt, "Chrono_Date non-decreasing");
+   int64_t ut2 = Chrono_Date ();
+   Check (ut2 >= ut, "Chrono_Date non-decreasing");
 }
 
 // ---------------------------------------------------------------------------

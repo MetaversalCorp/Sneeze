@@ -763,16 +763,16 @@ namespace
             jOrbit_Out = ORDERED_JSON::object ();
             Copy         (pA,      jOrbit_Out, "dA");
             Copy         (pB,      jOrbit_Out, "dB");
-            Copy         (pPeriod, jOrbit_Out, "dtxPeriod");
-            Copy_Nonzero (pOrigin, jOrbit_Out, "dtxOrigin");
+            Copy         (pPeriod, jOrbit_Out, "dttxPeriod");
+            Copy_Nonzero (pOrigin, jOrbit_Out, "dttxOrigin");
             Put          (jOrbit_Out, "d3Precession", jPrecession_Orbit);
             Put          (jOrbit_Out, "dv3Axis",      jAxis);
          }
          else if (bSpin)
          {
             jSpin_Out = ORDERED_JSON::object ();
-            Copy         (pPeriod, jSpin_Out, "dtxPeriod");
-            Copy_Nonzero (pOrigin, jSpin_Out, "dtxOrigin");
+            Copy         (pPeriod, jSpin_Out, "dttxPeriod");
+            Copy_Nonzero (pOrigin, jSpin_Out, "dttxOrigin");
          }
          else if (bRing)
          {
@@ -935,6 +935,29 @@ namespace
          jGroup = std::move (jOut);
       }
    }
+
+   // Renames the older Orbit and Spin keys of every current-format node in j.
+   void Node_Rename (ORDERED_JSON& j, MSF_CONVERT_REPORT& Report)
+   {
+      if (j.is_object ()  &&  j.contains ("sType"))
+      {
+         std::string sName   = Text (j, "wsName");
+         std::string sLabel  = sName.empty () ? "(unnamed)" : sName;
+         auto        itOrbit = j.find ("Orbit");
+         auto        itSpin  = j.find ("Spin");
+
+         if (itOrbit != j.end ())
+            Group_Rename (*itOrbit, { { "dtxPeriod", "dttxPeriod", false }, { "dtxOrigin", "dttxOrigin", false } }, sLabel + ".Orbit", Report);
+         if (itSpin != j.end ())
+            Group_Rename (*itSpin, { { "dtxPeriod", "dttxPeriod", false }, { "dtxOrigin", "dttxOrigin", false } }, sLabel + ".Spin", Report);
+      }
+
+      if (j.is_structured ())
+      {
+         for (ORDERED_JSON& jItem : j)
+            Node_Rename (jItem, Report);
+      }
+   }
 }
 
    bool Msf_Convert (const nlohmann::ordered_json& jPayload, nlohmann::ordered_json& jOut, MSF_CONVERT_REPORT& Report)
@@ -944,6 +967,7 @@ namespace
       size_t nNote = Report.aNote.size ();
 
       Tree_Walk (jPayload, jOut, Report);
+      Node_Rename (jOut, Report);
 
       if (jOut.is_object ())
       {

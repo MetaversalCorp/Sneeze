@@ -479,12 +479,20 @@ public:
             VIEWPORT::CAMERA Camera;
 
             if (jCamera.contains (PRIMARY_KEY_CAMERA_POSITION)  &&  jCamera[PRIMARY_KEY_CAMERA_POSITION].is_array ())
+            {
+               double* apdPosition[3] = { &Camera.dp3Position.dX, &Camera.dp3Position.dY, &Camera.dp3Position.dZ };
+
                for (int i = 0; i < 3  &&  i < static_cast<int> (jCamera[PRIMARY_KEY_CAMERA_POSITION].size ()); ++i)
-                  Camera.aPosition[i] = jCamera[PRIMARY_KEY_CAMERA_POSITION][i].get<double> ();
+                  *apdPosition[i] = jCamera[PRIMARY_KEY_CAMERA_POSITION][i].get<double> ();
+            }
 
             if (jCamera.contains (PRIMARY_KEY_CAMERA_ROTATION)  &&  jCamera[PRIMARY_KEY_CAMERA_ROTATION].is_array ())
+            {
+               double* apdRotation[4] = { &Camera.dq4Rotation.dX, &Camera.dq4Rotation.dY, &Camera.dq4Rotation.dZ, &Camera.dq4Rotation.dW };
+
                for (int i = 0; i < 4  &&  i < static_cast<int> (jCamera[PRIMARY_KEY_CAMERA_ROTATION].size ()); ++i)
-                  Camera.aRotation[i] = jCamera[PRIMARY_KEY_CAMERA_ROTATION][i].get<double> ();
+                  *apdRotation[i] = jCamera[PRIMARY_KEY_CAMERA_ROTATION][i].get<double> ();
+            }
 
             m_pContext->Viewport ()->Camera (Camera);
          }

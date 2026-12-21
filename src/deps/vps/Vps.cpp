@@ -375,9 +375,7 @@ public:
       if (bOrient)
       {
          VIEWPORT::ALIGNMENT Target;
-         Target.aPosition[0] = Pose.aPosition[0];
-         Target.aPosition[1] = Pose.aPosition[1];
-         Target.aPosition[2] = Pose.aPosition[2];
+         Target.dp3Position  = { Pose.aPosition[0], Pose.aPosition[1], Pose.aPosition[2], };
          Target.dYaw         = Yaw_Align (Pose.aRotation, aOrient.data ());
 
          // An earlier fix sent before the device was tracked holds an
@@ -401,13 +399,8 @@ public:
       else
       {
          VIEWPORT::CAMERA Camera;
-         Camera.aPosition[0] = Pose.aPosition[0];
-         Camera.aPosition[1] = Pose.aPosition[1];
-         Camera.aPosition[2] = Pose.aPosition[2];
-         Camera.aRotation[0] = Pose.aRotation[0];
-         Camera.aRotation[1] = Pose.aRotation[1];
-         Camera.aRotation[2] = Pose.aRotation[2];
-         Camera.aRotation[3] = Pose.aRotation[3];
+         Camera.dp3Position  = { Pose.aPosition[0], Pose.aPosition[1], Pose.aPosition[2], };
+         Camera.dq4Rotation  = { Pose.aRotation[0], Pose.aRotation[1], Pose.aRotation[2], Pose.aRotation[3], };
          Camera.dFovY        = Pose.dFovY;
          pViewport->Camera (Camera);
 
@@ -432,8 +425,7 @@ public:
          m_dSlew = std::min (1.0, m_dSlew + dSeconds / SLEW_SECONDS);
 
          double dT = m_dSlew * m_dSlew * (3.0 - 2.0 * m_dSlew);
-         for (int i = 0; i < 3; i++)
-            m_Align_Current.aPosition[i] = m_Align_Start.aPosition[i] + (m_Align_Target.aPosition[i] - m_Align_Start.aPosition[i]) * dT;
+         m_Align_Current.dp3Position = m_Align_Start.dp3Position.Interpolate (m_Align_Target.dp3Position, dT);
          m_Align_Current.dYaw = Angle_Wrap (m_Align_Start.dYaw + Angle_Wrap (m_Align_Target.dYaw - m_Align_Start.dYaw) * dT);
       }
 
