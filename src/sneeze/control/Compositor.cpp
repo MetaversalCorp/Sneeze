@@ -4674,31 +4674,29 @@ static double View_Altitude (const std::vector<SPHERE_BUILD>& aSphereBuild, cons
 
 // TEMPORARY -- the eye's latitude and longitude (radians) on Root's body, for
 // the host's position diagnostic. The surface frame is the body's: +Z the pole,
-// +X longitude 0, +Y longitude 90 east (see Guide_Arcs). Latitude is geodetic
-// on the surface ellipsoid (Bowring), so on Earth it reads like GPS; a sphere
-// gives the geocentric latitude. False when Root has no body surface. dp3Eye is
+// +X longitude 0, +Y longitude 90 east (see Guide_Arcs, and DGEOGRAPHIC3 in
+// Eclips3). Latitude is geodetic on the surface ellipsoid (Bowring), so on
+// Earth it reads like GPS; a sphere gives the geocentric latitude, as
+// DPOINT3::Geographic does. False when Root has no body surface. dp3Eye is
 // metres in the frame m_dp3Root is in. Remove with the rest of the diag.
 static bool View_LatLon (const VIEWPORT::VIEW& View, const DPOINT3& dp3Eye, double& dLatitude, double& dLongitude)
 {
-   bool          bResult  = false;
-   const double* adSemi   = View.m_adRootSurfaceSemi;
-   const double* adOrient = View.m_adRootSurfaceOrient;
+   bool              bResult    = false;
+   const DDIAGONAL3& dd3Radius  = View.m_de6RootSurface.dd3Radius;
 
-   if (View.m_qwRootBody != 0  &&  adSemi[0] > 0.0  &&  adSemi[2] > 0.0)
+   if (View.m_qwRootBody != 0  &&  dd3Radius.dX > 0.0  &&  dd3Radius.dZ > 0.0)
    {
-      double dEyeX = dp3Eye.dX - (View.m_dp3Root.dX + View.m_dv3RootBody.dX);
-      double dEyeY = dp3Eye.dY - (View.m_dp3Root.dY + View.m_dv3RootBody.dY);
-      double dEyeZ = dp3Eye.dZ - (View.m_dp3Root.dZ + View.m_dv3RootBody.dZ);
+      DVECTOR3 dv3Local = View.m_dm33RootSurface.Transpose () * (dp3Eye - (View.m_dp3Root + View.m_dv3RootBody));
 
-      double dX = dEyeX * adOrient[0] + dEyeY * adOrient[1] + dEyeZ * adOrient[2];
-      double dY = dEyeX * adOrient[3] + dEyeY * adOrient[4] + dEyeZ * adOrient[5];
-      double dZ = dEyeX * adOrient[6] + dEyeY * adOrient[7] + dEyeZ * adOrient[8];
+      double dX = dv3Local.dX;
+      double dY = dv3Local.dY;
+      double dZ = dv3Local.dZ;
       double dP = std::sqrt (dX * dX + dY * dY);
 
       if (dP > 0.0  ||  dZ != 0.0)
       {
-         double dA     = adSemi[0];
-         double dB     = adSemi[2];
+         double dA     = dd3Radius.dX;
+         double dB     = dd3Radius.dZ;
          double dE2    = 1.0 - (dB * dB) / (dA * dA);
          double dEp2   = (dA * dA) / (dB * dB) - 1.0;
          double dTheta = std::atan2 (dZ * dA, dP * dB);
