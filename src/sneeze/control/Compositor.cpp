@@ -4709,11 +4709,11 @@ static void View_Pose_Apply (VIEWPORT::VIEW& View, const std::vector<FRAME_BUILD
    View.m_dTheta = static_cast<float> (std::atan2 (-dv3Dir.dY, -dv3Dir.dX));
 }
 
-// Rotate a vector by CAMERA.aRotation (x, y, z, w). Identity forward is +X
+// Rotate a vector by CAMERA.dq4Rotation (x, y, z, w). Identity forward is +X
 // and identity up is +Z (Sneeze Z-up contract).
-static RMAP::MAP::MAP_OBJECT::VEC3 RotateVec (const RMAP::MAP::MAP_OBJECT::QUAT& q, double dX, double dY, double dZ)
+static DVECTOR3 RotateVec (const DQUAT4& q, double dX, double dY, double dZ)
 {
-   RMAP::MAP::MAP_OBJECT::VEC3 vOut;
+   DVECTOR3 vOut;
 
    vOut.dX = (1.0 - 2.0 * (q.dY * q.dY + q.dZ * q.dZ)) * dX
            + (2.0 * (q.dX * q.dY - q.dW * q.dZ))       * dY
@@ -4728,7 +4728,7 @@ static RMAP::MAP::MAP_OBJECT::VEC3 RotateVec (const RMAP::MAP::MAP_OBJECT::QUAT&
    return vOut;
 }
 
-static void NormalizeVec (RMAP::MAP::MAP_OBJECT::VEC3& v)
+static void NormalizeVec (DVECTOR3& v)
 {
    double dLen = v.Length ();
 
@@ -4863,7 +4863,7 @@ struct XR_EYE_FRAME
 static XR_EYE_FRAME Xr_PrepareEyes (
    DEP::XR_RUNTIME* pXr,
    const CAMERA_DATA& Camera,
-   const RMAP::MAP::MAP_OBJECT::VEC3& vEye,
+   const DVECTOR3& vEye,
    const VIEWPORT::VIEW& View,
    bool& bSeated,
    float aSeatFwd[3],
@@ -5508,14 +5508,14 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       // proximity trigger. The scale is 0 before the first completed frame.
       double dScalePrev = (pJob_Compositor->m_dRenderScale > 0.0f) ? static_cast<double> (pJob_Compositor->m_dRenderScale) : 1.0;
 
-      RMAP::MAP::MAP_OBJECT::VEC3 vEye;
-      RMAP::MAP::MAP_OBJECT::VEC3 vEyeMetre;
-      RMAP::MAP::MAP_OBJECT::VEC3 vDir;
-      RMAP::MAP::MAP_OBJECT::VEC3 vUp;
+      DVECTOR3 vEye;
+      DVECTOR3 vEyeMetre;
+      DVECTOR3 vDir;
+      DVECTOR3 vUp;
 
       if (bCamera_Active  &&  !bXrSession  &&  !pViewport->Passthrough ())
       {
-         RMAP::MAP::MAP_OBJECT::QUAT qPose = { CameraPose.dq4Rotation.dX, CameraPose.dq4Rotation.dY, CameraPose.dq4Rotation.dZ, CameraPose.dq4Rotation.dW };
+         DQUAT4 qPose = { CameraPose.dq4Rotation.dX, CameraPose.dq4Rotation.dY, CameraPose.dq4Rotation.dZ, CameraPose.dq4Rotation.dW };
 
          vEyeMetre.dX = CameraPose.dp3Position.dX;
          vEyeMetre.dY = CameraPose.dp3Position.dY;
@@ -5563,9 +5563,9 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       // the overlays have to turn with that same device look.
       if (!bXrSession  &&  pViewport->Orientation (aOrientation))
       {
-         RMAP::MAP::MAP_OBJECT::QUAT qPose = { aOrientation[0], aOrientation[1], aOrientation[2], aOrientation[3] };
-         RMAP::MAP::MAP_OBJECT::VEC3 vDevDir = RotateVec (qPose, 1.0, 0.0, 0.0);
-         RMAP::MAP::MAP_OBJECT::VEC3 vDevUp  = RotateVec (qPose, 0.0, 0.0, 1.0);
+         DQUAT4 qPose = { aOrientation[0], aOrientation[1], aOrientation[2], aOrientation[3] };
+         DVECTOR3 vDevDir = RotateVec (qPose, 1.0, 0.0, 0.0);
+         DVECTOR3 vDevUp  = RotateVec (qPose, 0.0, 0.0, 1.0);
 
          if (pViewport->Alignment (Alignment))
          {
@@ -6719,7 +6719,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
 
          if (s_nCamW > 1  &&  s_nCamH > 1  &&  !s_aCamera.empty ())
          {
-            RMAP::MAP::MAP_OBJECT::VEC3 vLook;
+            DVECTOR3 vLook;
             vLook.dX = Camera.dv3Direction.dX;
             vLook.dY = Camera.dv3Direction.dY;
             vLook.dZ = Camera.dv3Direction.dZ;
@@ -6739,8 +6739,8 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
             // hundreds of metres out. Park it just inside the far plane; the
             // quad grows with distance, so it subtends the same frustum.
             double dDist = static_cast<double> (Camera.fFar) * 0.9;
-            RMAP::MAP::MAP_OBJECT::VEC3 vAnchor = { Camera.dp3Position.dX + vLook.dX * dDist, Camera.dp3Position.dY + vLook.dY * dDist, Camera.dp3Position.dZ + vLook.dZ * dDist };
-            RMAP::MAP::MAP_OBJECT::VEC3 vNormal = { Camera.dp3Position.dX - vAnchor.dX, Camera.dp3Position.dY - vAnchor.dY, Camera.dp3Position.dZ - vAnchor.dZ };
+            DVECTOR3 vAnchor = { Camera.dp3Position.dX + vLook.dX * dDist, Camera.dp3Position.dY + vLook.dY * dDist, Camera.dp3Position.dZ + vLook.dZ * dDist };
+            DVECTOR3 vNormal = { Camera.dp3Position.dX - vAnchor.dX, Camera.dp3Position.dY - vAnchor.dY, Camera.dp3Position.dZ - vAnchor.dZ };
             double dNLen = vNormal.Length ();
             if (dNLen < 1e-9)
             {
@@ -6753,7 +6753,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
 
             // Right = camera up x normal, so a roll of the phone rolls the
             // picture. A world-up cross locks the snapshot to the horizon.
-            RMAP::MAP::MAP_OBJECT::VEC3 vRight;
+            DVECTOR3 vRight;
             vRight.dX = Camera.dv3Up.dY * vNormal.dZ - Camera.dv3Up.dZ * vNormal.dY;
             vRight.dY = Camera.dv3Up.dZ * vNormal.dX - Camera.dv3Up.dX * vNormal.dZ;
             vRight.dZ = Camera.dv3Up.dX * vNormal.dY - Camera.dv3Up.dY * vNormal.dX;
@@ -6772,7 +6772,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
             vRight.dY /= dRLen;
             vRight.dZ /= dRLen;
 
-            RMAP::MAP::MAP_OBJECT::VEC3 vCamUp;
+            DVECTOR3 vCamUp;
             vCamUp.dX = vNormal.dY * vRight.dZ - vNormal.dZ * vRight.dY;
             vCamUp.dY = vNormal.dZ * vRight.dX - vNormal.dX * vRight.dZ;
             vCamUp.dZ = vNormal.dX * vRight.dY - vNormal.dY * vRight.dX;
