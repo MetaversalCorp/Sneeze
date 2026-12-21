@@ -1,8 +1,8 @@
 name: Build Linux
 
 # Linux first, then Android on the same run. Android and Quest need host matc
-# from this run's linux-filament artifact. macOS runs on this same workflow so
-# one run publishes linux-libs, android-libs, and macos-libs together.
+# from this run's linux-filament artifact. The combined Linux, Android, and
+# macOS build is build-all.yml.
 
 on:
   push:
@@ -38,10 +38,3 @@ jobs:
       system-deps: ninja-build
       setup-ndk: true
       filament-host-artifact: linux-filament
-
-  macos:
-    uses: ./.github/workflows/build-macos.yml
-    secrets: inherit
-    with:
-      runs-on: macos-15
-      rust-targets: "aarch64-apple-darwin,x86_64-apple-darwin"

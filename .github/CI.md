@@ -6,9 +6,10 @@ if that cache misses, then Sneeze is compiled in that same job.
 
 ## Workflows
 
-- **`build-linux.yml`** - Build Linux. Push to `openxr-main-merge`, pull requests, and a manual run. Calls the reusable Linux workflow, then Android, and calls `build-macos.yml` so the same run publishes `linux-libs`, `android-libs`, and `macos-libs`
+- **`build-linux.yml`** - Build Linux. Push to `openxr-main-merge`, pull requests, and a manual run. Calls the reusable Linux workflow, then Android
+- **`build-all.yml`** - Build All. Push to `openxr-main-merge`, pull requests, and a manual run. Same Linux and Android jobs as Build Linux, and calls `build-macos.yml` so the same run publishes `linux-libs`, `android-libs`, and `macos-libs`
 - **`build-platform.yml`** - reusable workflow for Linux; runs the tiered dep build
-- **`build-macos.yml`** - macOS build called by `build-linux.yml`. One runner restores or builds every dependency in tier order, then compiles Sneeze. A manual run is a one-off rebuild and defaults to `macos-15` and the universal Rust targets. It does not run on its own for a push. Its concurrency group is `Build macOS-<ref>`, separate from Build Linux, because a called workflow inherits the caller's `github.workflow` name
+- **`build-macos.yml`** - macOS build called by `build-all.yml`. One runner restores or builds every dependency in tier order, then compiles Sneeze. A manual run is a one-off rebuild and defaults to `macos-15` and the universal Rust targets. It does not run on its own for a push. Its concurrency group is `Build macOS-<ref>`, separate from the caller, because a called workflow inherits the caller's `github.workflow` name
 - **`docs.yml`** — documentation drift check for `docs/` still in this repo (warn-only)
 
 ## Documentation
@@ -77,7 +78,7 @@ Re-run `python3 scripts/ci-tier-matrix.py` locally to see the live assignment.
 Adding a dep only requires a manifest entry (+ edges); CI picks the tier.
 
 Private deps (`RMAP`, `Map`, and other private Metaversal repos): set repo secret
-`DEP_GIT_TOKEN` (PAT with `contents:read`). `build-linux.yml` passes `secrets: inherit`
+`DEP_GIT_TOKEN` (PAT with `contents:read`). `build-linux.yml` and `build-all.yml` pass `secrets: inherit`
 into `build-platform.yml`, which rewrites `https://github.com/` clones to use the
 token before ExternalProject fetch. `build-macos.yml` reads the same secret directly.
 
