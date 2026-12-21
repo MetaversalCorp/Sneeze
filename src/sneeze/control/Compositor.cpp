@@ -4601,6 +4601,48 @@ static double View_Altitude (const std::vector<SPHERE_BUILD>& aSphereBuild, cons
    return dAltitude;
 }
 
+// TEMPORARY -- the eye's latitude and longitude (radians) on Root's body, for
+// the host's position diagnostic. The surface frame is the body's: +Z the pole,
+// +X longitude 0, +Y longitude 90 east (see Guide_Arcs). Latitude is geodetic
+// on the surface ellipsoid (Bowring), so on Earth it reads like GPS; a sphere
+// gives the geocentric latitude. False when Root has no body surface. dp3Eye is
+// metres in the frame m_dp3Root is in. Remove with the rest of the diag.
+static bool View_LatLon (const VIEWPORT::VIEW& View, const DPOINT3& dp3Eye, double& dLatitude, double& dLongitude)
+{
+   bool          bResult  = false;
+   const double* adSemi   = View.m_adRootSurfaceSemi;
+   const double* adOrient = View.m_adRootSurfaceOrient;
+
+   if (View.m_qwRootBody != 0  &&  adSemi[0] > 0.0  &&  adSemi[2] > 0.0)
+   {
+      double dEyeX = dp3Eye.dX - (View.m_dp3Root.dX + View.m_dv3RootBody.dX);
+      double dEyeY = dp3Eye.dY - (View.m_dp3Root.dY + View.m_dv3RootBody.dY);
+      double dEyeZ = dp3Eye.dZ - (View.m_dp3Root.dZ + View.m_dv3RootBody.dZ);
+
+      double dX = dEyeX * adOrient[0] + dEyeY * adOrient[1] + dEyeZ * adOrient[2];
+      double dY = dEyeX * adOrient[3] + dEyeY * adOrient[4] + dEyeZ * adOrient[5];
+      double dZ = dEyeX * adOrient[6] + dEyeY * adOrient[7] + dEyeZ * adOrient[8];
+      double dP = std::sqrt (dX * dX + dY * dY);
+
+      if (dP > 0.0  ||  dZ != 0.0)
+      {
+         double dA     = adSemi[0];
+         double dB     = adSemi[2];
+         double dE2    = 1.0 - (dB * dB) / (dA * dA);
+         double dEp2   = (dA * dA) / (dB * dB) - 1.0;
+         double dTheta = std::atan2 (dZ * dA, dP * dB);
+         double dSin   = std::sin (dTheta);
+         double dCos   = std::cos (dTheta);
+
+         dLatitude  = std::atan2 (dZ + dEp2 * dB * dSin * dSin * dSin, dP - dE2 * dA * dCos * dCos * dCos);
+         dLongitude = std::atan2 (dY, dX);
+         bResult    = true;
+      }
+   }
+
+   return bResult;
+}
+
 // Place the free-fly eye on an absolute pose (true world metres, quaternion
 // that turns +X onto the look). The eye is set against the world origin and
 // the next frame re-roots it. Roll is discarded.
@@ -4706,37 +4748,23 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
                    Input.bKeyA, Input.bKeyS, Input.bKeyD, Input.bKeyW,
                    Input.bKeySpace, Input.bKeyCtrl, Input.bKeyShift, Input.dMoveScale, dDeltaSeconds);
 
+      // TEMPORARY -- publish the movement diagnostic for the host's inspector.
+      {
+         VIEWPORT::MOVEMENT Movement;
+         Movement.dSpeedMps   = View.m_dDiag_SpeedMps;
+         Movement.dAltSurface = View.m_dDiag_AltSurface;
+         Movement.dAltPlanet  = View.m_dDiag_AltPlanet;
+         Movement.dRootDist   = View.m_dDiag_RootDist;
+         Movement.dMoveScale  = Input.dMoveScale;
+         pViewport->Movement (Movement);
+      }
+
       // Read the engine config once per frame (GetConfig locks). bMovement gates the
       // TEMPORARY movement diagnostic just below. Read here (not per node) so the
       // lock is taken once.
       SNEEZE::ENGINE::CONFIG Config = {};
       if (pViewport->Engine ())
          pViewport->Engine ()->GetConfig (Config);
-
-      // TEMPORARY movement-speed diagnostic -- logs the live travel speed while a
-      // movement input is held, throttled to 4 Hz, so the curve can be tuned by
-      // feel. Remove once the movement curve is settled.
-      if (View.m_bDiag_Moving && Config.bMovement)
-      {
-         static std::chrono::steady_clock::time_point s_tpDiag = std::chrono::steady_clock::now ();
-         auto tpDiagNow = std::chrono::steady_clock::now ();
-
-         if (std::chrono::duration<double> (tpDiagNow - s_tpDiag).count () >= 0.25)
-         {
-            s_tpDiag = tpDiagNow;
-
-            char szMove[256];
-            std::snprintf (szMove, sizeof (szMove),
-               "speed %s km/s, alt-surface %s km, alt-planet %s km, rootdist %s km, scale %s",
-               CommaGroup (View.m_dDiag_SpeedMps   / 1000.0, 4).c_str (),
-               CommaGroup (View.m_dDiag_AltSurface / 1000.0, 4).c_str (),
-               CommaGroup (View.m_dDiag_AltPlanet  / 1000.0, 4).c_str (),
-               CommaGroup (View.m_dDiag_RootDist   / 1000.0, 4).c_str (),
-               CommaGroup (Input.dMoveScale,                2).c_str ());
-
-            pViewport->Engine ()->Log (IENGINE::kLOGLEVEL_Info, "MOVE", std::string (szMove));
-         }
-      }
 
       SCENE*  pScene       = pViewport->Scene ();
       FABRIC* pFabric_Root = pScene ? pScene->Fabric_Root () : nullptr;
@@ -5027,33 +5055,24 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       DPOINT3 dp3Submit = Submit_Origin (rState, dp3Eye, View.m_dAltitude, nullptr);
       Camera.dp3Position = Submit_Relative (dp3Submit, dp3Eye);
 
-      // TEMPORARY -- log when the camera's anchor (its root body) changes, so
-      // re-rooting can be observed while tuning. Remove with the rest of the diag.
+      // TEMPORARY -- publish the anchor and the eye's latitude / longitude for
+      // the host's inspector. Remove with the rest of the diag.
       {
-         static uint64_t s_qwAnchor_Last = 0;
-         if (View.m_qwRoot != s_qwAnchor_Last)
+         NODE*              pAnchor = pRoot_Frame ? pRoot_Frame->pNode : nullptr;
+         VIEWPORT::POSITION Position;
+
+         if (pAnchor)
          {
-            s_qwAnchor_Last = View.m_qwRoot;
-
-            NODE* pAnchor = pRoot_Frame ? pRoot_Frame->pNode : nullptr;
-
-            if (pAnchor)
-            {
-               char szAnchor[256];
-               std::snprintf (szAnchor, sizeof (szAnchor),
-                  "anchored to '%s' (%s/%s, objectIx %llu) | radius %.0f m",
-                  pAnchor->Name ().c_str (),
-                  pAnchor->ClassName ().c_str (),
-                  pAnchor->TypeName ().c_str (),
-                  (unsigned long long) pAnchor->ObjectIx (),
-                  View.m_dRootRadius);
-               pViewport->Engine ()->Log (IENGINE::kLOGLEVEL_Info, "ANCHOR", std::string (szAnchor));
-            }
-            else
-            {
-               pViewport->Engine ()->Log (IENGINE::kLOGLEVEL_Info, "ANCHOR", "detached (open space / map origin)");
-            }
+            Position.bAnchor           = true;
+            Position.sAnchor_Name      = pAnchor->Name ();
+            Position.sAnchor_Class     = pAnchor->ClassName ();
+            Position.sAnchor_Type      = pAnchor->TypeName ();
+            Position.qwAnchor_ObjectIx = pAnchor->ObjectIx ();
+            Position.dRootRadius       = View.m_dRootRadius;
          }
+
+         Position.bLatLon = View_LatLon (View, dp3Eye, Position.dLatitude, Position.dLongitude);
+         pViewport->Position (Position);
       }
 
       // Camera basis in world metres, for the host to turn a screen pixel into

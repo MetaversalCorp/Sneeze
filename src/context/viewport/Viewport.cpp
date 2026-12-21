@@ -452,6 +452,12 @@ public:
    CAMERA                  m_Camera;
    bool                    m_bCamera_Active = false;
 
+   // TEMPORARY movement and position diagnostics (written by the compositor,
+   // read by the host)
+   std::mutex              m_mxDiagnostic;
+   MOVEMENT                m_Movement;
+   POSITION                m_Position;
+
    // Presentation (set from any thread, read by the compositor). The clock
    // read m_ttBase at m_tpBase and advances at m_fTimeScale from there.
    mutable std::mutex                    m_mxPresent;
@@ -574,6 +580,38 @@ void VIEWPORT::Camera_Deactivate ()
    std::lock_guard<std::mutex> guard (m_pImpl->m_mxCamera);
 
    m_pImpl->m_bCamera_Active = false;
+}
+
+// ---------------------------------------------------------------------------
+// TEMPORARY movement and position diagnostics
+// ---------------------------------------------------------------------------
+
+void VIEWPORT::Movement (const MOVEMENT& Movement)
+{
+   std::lock_guard<std::mutex> guard (m_pImpl->m_mxDiagnostic);
+
+   m_pImpl->m_Movement = Movement;
+}
+
+VIEWPORT::MOVEMENT VIEWPORT::Movement () const
+{
+   std::lock_guard<std::mutex> guard (m_pImpl->m_mxDiagnostic);
+
+   return m_pImpl->m_Movement;
+}
+
+void VIEWPORT::Position (const POSITION& Position)
+{
+   std::lock_guard<std::mutex> guard (m_pImpl->m_mxDiagnostic);
+
+   m_pImpl->m_Position = Position;
+}
+
+VIEWPORT::POSITION VIEWPORT::Position () const
+{
+   std::lock_guard<std::mutex> guard (m_pImpl->m_mxDiagnostic);
+
+   return m_pImpl->m_Position;
 }
 
 // ---------------------------------------------------------------------------
@@ -1406,5 +1444,4 @@ void VIEWPORT::VIEW::Update (int nDX, int nDY, float dScrollY, double dPointerX,
    m_dDiag_AltPlanet  = dEyeDistNow - m_dRootRadius;
    m_dDiag_AltSurface = dEyeDistNow - dSurfaceNow;
    m_dDiag_RootDist   = dEyeDistNow;
-   m_bDiag_Moving   = (bKeyA  ||  bKeyS  ||  bKeyD  ||  bKeyW  ||  bKeySpace  ||  bKeyCtrl  ||  dScrollY != 0.0f);
 }

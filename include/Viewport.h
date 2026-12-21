@@ -130,7 +130,6 @@ namespace SNEEZE
          double m_dDiag_AltSurface   = 0.0;   // eye altitude above the SURFACE sphere (m)
          double m_dDiag_AltPlanet    = 0.0;   // eye altitude above the ATMOSPHERE sphere (m)
          double m_dDiag_RootDist     = 0.0;   // eye distance to the root's origin (m)
-         bool   m_bDiag_Moving       = false; // whether any movement input was active
 
          // dMoveScale is the host-supplied WASD travel multiplier (1.0 = default).
          // The application owns the user preference; the engine just applies it on
@@ -165,6 +164,41 @@ namespace SNEEZE
       {
          double aPosition[3] = { 0.0, 0.0, 0.0 };
          double aRotation[4] = { 0.0, 0.0, 0.0, 1.0 };
+      };
+
+      // --- TEMPORARY movement diagnostic snapshot ---
+      //
+      // The VIEW's m_dDiag_ values and the move scale applied that frame,
+      // published by the compositor so a host can read them from its own
+      // thread. Remove with the m_dDiag_ fields.
+
+      struct MOVEMENT
+      {
+         double dSpeedMps   = 0.0;   // m/s
+         double dAltSurface = 0.0;   // m
+         double dAltPlanet  = 0.0;   // m
+         double dRootDist   = 0.0;   // m
+         double dMoveScale  = 1.0;
+      };
+
+      // --- TEMPORARY position diagnostic snapshot ---
+      //
+      // The node the eye is anchored to (as the ANCHOR log reports it) and the
+      // eye's latitude / longitude on Root's body, published by the compositor
+      // so a host can read them from its own thread. Remove with MOVEMENT.
+
+      struct POSITION
+      {
+         bool        bAnchor           = false;
+         std::string sAnchor_Name;
+         std::string sAnchor_Class;
+         std::string sAnchor_Type;
+         uint64_t    qwAnchor_ObjectIx = 0;
+         double      dRootRadius       = 0.0;   // m, Root's body atmosphere radius
+
+         bool        bLatLon           = false; // false when Root has no body surface
+         double      dLatitude         = 0.0;   // radians, geodetic on the surface ellipsoid
+         double      dLongitude        = 0.0;   // radians, east of the body's +X
       };
 
       // --- Per-frame input state ---
@@ -323,6 +357,13 @@ namespace SNEEZE
       // this is where the picture is, including after the user orbits. Falls
       // back to the stored pose before that basis exists.
       void   Camera_Live       (double aPosition[3], double aRotation[4]) const;
+
+      // TEMPORARY movement and position diagnostics (see MOVEMENT, POSITION).
+      // The compositor sets them every frame; any thread reads them.
+      void     Movement        (const MOVEMENT& Movement);
+      MOVEMENT Movement        () const;
+      void     Position        (const POSITION& Position);
+      POSITION Position        () const;
 
       // --- Presentation (per tab) ---
       //
