@@ -4809,11 +4809,9 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       // TEMPORARY -- publish the movement diagnostic for the host's inspector.
       {
          VIEWPORT::MOVEMENT Movement;
-         Movement.dSpeedMps   = View.m_dDiag_SpeedMps;
-         Movement.dAltSurface = View.m_dDiag_AltSurface;
-         Movement.dAltPlanet  = View.m_dDiag_AltPlanet;
-         Movement.dRootDist   = View.m_dDiag_RootDist;
-         Movement.dMoveScale  = Input.dMoveScale;
+         Movement.dSpeedMps  = View.m_dDiag_SpeedMps;
+         Movement.dRootDist  = View.m_dDiag_RootDist;
+         Movement.dMoveScale = Input.dMoveScale;
          pViewport->Movement (Movement);
       }
 
@@ -5120,7 +5118,20 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
             Position.dRootRadius       = View.m_dRootRadius;
          }
 
-         Position.bLatLon = View_LatLon (View, dp3Eye, Position.dLatitude, Position.dLongitude);
+         Position.bLatLon     = View_LatLon (View, dp3Eye, Position.dLatitude, Position.dLongitude);
+         Position.dAltSurface = View.m_dDiag_AltSurface;
+         Position.nFps        = pViewport->m_nDisplayHz;
+         Position.dp3Eye      = dp3Eye;
+         Position.dv3Forward  = View.m_dv3LookForward;
+
+         if (Position.bLatLon)
+         {
+            DMATRIX33 dm33World_Body = View.m_dm33RootSurface.Transpose ();
+
+            Position.dv3Eye_Body     = dm33World_Body * (dp3Eye - (View.m_dp3Root + View.m_dv3RootBody));
+            Position.dv3Forward_Body = dm33World_Body * View.m_dv3LookForward;
+         }
+
          pViewport->Position (Position);
       }
 

@@ -354,6 +354,9 @@ public:
       {
          std::lock_guard<std::recursive_mutex> guard (m_mxNetwork_Cache);
 
+         // Every file still listed is reported deleted before the cache frees it.
+         pCache->Clear ();
+
          pContainer->Context ()->Host ()->OnNetworkCacheDeleted (pCache);
 
          auto it = std::find (m_apCache.begin (), m_apCache.end (), pCache);

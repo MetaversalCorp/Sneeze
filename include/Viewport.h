@@ -128,7 +128,6 @@ namespace SNEEZE
          // compositor to log live travel speed while tuning. Remove when settled.
          double m_dDiag_SpeedMps     = 0.0;   // travel speed used this frame (m/s)
          double m_dDiag_AltSurface   = 0.0;   // eye altitude above the SURFACE sphere (m)
-         double m_dDiag_AltPlanet    = 0.0;   // eye altitude above the ATMOSPHERE sphere (m)
          double m_dDiag_RootDist     = 0.0;   // eye distance to the root's origin (m)
 
          // dMoveScale is the host-supplied WASD travel multiplier (1.0 = default).
@@ -174,31 +173,38 @@ namespace SNEEZE
 
       struct MOVEMENT
       {
-         double dSpeedMps   = 0.0;   // m/s
-         double dAltSurface = 0.0;   // m
-         double dAltPlanet  = 0.0;   // m
-         double dRootDist   = 0.0;   // m
-         double dMoveScale  = 1.0;
+         double dSpeedMps  = 0.0;   // m/s
+         double dRootDist  = 0.0;   // m
+         double dMoveScale = 1.0;
       };
 
       // --- TEMPORARY position diagnostic snapshot ---
       //
-      // The node the eye is anchored to (as the ANCHOR log reports it) and the
-      // eye's latitude / longitude on Root's body, published by the compositor
-      // so a host can read them from its own thread. Remove with MOVEMENT.
+      // The node the eye is anchored to (as the ANCHOR log reports it), the
+      // eye's latitude / longitude / altitude on Root's body, the frame rate,
+      // and the eye and look direction in world and in the body's surface
+      // frame, published by the compositor so a host can read them from its
+      // own thread. Remove with MOVEMENT.
 
       struct POSITION
       {
-         bool        bAnchor           = false;
-         std::string sAnchor_Name;
-         std::string sAnchor_Class;
-         std::string sAnchor_Type;
-         uint64_t    qwAnchor_ObjectIx = 0;
-         double      dRootRadius       = 0.0;   // m, Root's body atmosphere radius
+         bool              bAnchor           = false;
+         std::string       sAnchor_Name;
+         std::string       sAnchor_Class;
+         std::string       sAnchor_Type;
+         uint64_t          qwAnchor_ObjectIx = 0;
+         double            dRootRadius       = 0.0;   // m, Root's body atmosphere radius
 
-         bool        bLatLon           = false; // false when Root has no body surface
-         double      dLatitude         = 0.0;   // radians, geodetic on the surface ellipsoid
-         double      dLongitude        = 0.0;   // radians, east of the body's +X
+         bool              bLatLon           = false; // false when Root has no body surface
+         double            dLatitude         = 0.0;   // radians, geodetic on the surface ellipsoid
+         double            dLongitude        = 0.0;   // radians, east of the body's +X
+         double            dAltSurface       = 0.0;   // m, eye height above Root's body surface
+
+         int               nFps              = 0;     // frames presented per second (the FPS log's display Hz)
+         ECLIPS3::DPOINT3  dp3Eye            = { 0.0, 0.0, 0.0 };   // m, world
+         ECLIPS3::DVECTOR3 dv3Forward        = { 1.0, 0.0, 0.0 };   // unit look direction, world axes
+         ECLIPS3::DVECTOR3 dv3Eye_Body       = { 0.0, 0.0, 0.0 };   // m, from Root's body centre in its surface frame; valid when bLatLon
+         ECLIPS3::DVECTOR3 dv3Forward_Body   = { 1.0, 0.0, 0.0 };   // look direction in that surface frame; valid when bLatLon
       };
 
       // --- Per-frame input state ---
@@ -461,6 +467,7 @@ namespace SNEEZE
 
       int    m_nFrameCount;
       int    m_nPresentCount;
+      int    m_nDisplayHz;      // TEMPORARY -- the FPS log's "display N Hz", for the position diagnostic
       double m_dFpsAccum;
       double m_dAccumInput;
       double m_dAccumScene;

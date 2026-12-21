@@ -447,6 +447,7 @@ VIEWPORT::VIEWPORT (CONTEXT* pContext) :
    m_ttNow         (0),
    m_nFrameCount   (0),
    m_nPresentCount (0),
+   m_nDisplayHz    (0),
    m_dFpsAccum     (0.0),
    m_dAccumInput   (0.0),
    m_dAccumScene   (0.0),
@@ -889,6 +890,8 @@ void VIEWPORT::Diagnostics (bool bPresented)
       double dAvgTick    = m_dFpsAccum     / m_nFrameCount * 1000.0;
       int    nDisplayHz  = static_cast<int> (m_nPresentCount / m_dFpsAccum + 0.5);
 
+      m_nDisplayHz = nDisplayHz;
+
       int nFrameWidth  = 0;
       int nFrameHeight = 0;
       int nSphere      = 0;
@@ -1130,7 +1133,6 @@ void VIEWPORT::VIEW::Update (int nDX, int nDY, float dScrollY, double dPointerX,
    if (dSurfaceNow <= 0.0)
       dSurfaceNow = m_dRootSurfaceRadius;
    m_dDiag_SpeedMps   = (dDeltaSeconds > 0.0f) ? dMovedDist / static_cast<double> (dDeltaSeconds) : 0.0;
-   m_dDiag_AltPlanet  = dEyeDistNow - m_dRootRadius;
    m_dDiag_AltSurface = dEyeDistNow - dSurfaceNow;
    m_dDiag_RootDist   = dEyeDistNow;
 }
