@@ -145,6 +145,11 @@ STAMP_DIR="$BUILD_DIR/.dep-stamps"
 # Helpers
 # ---------------------------------------------------------------------------
 
+# KNOWN GAP: this script never clears a stamp when deps/<dep>.cmake or one of
+# its patch scripts changes. build-windows.ps1 and build-android.ps1 do, through
+# Update-DepStamps in scripts/dep-sync.ps1. Here a stamped dep is skipped even
+# after its recipe or patch changed, so use --only <dep> --rebuild. See "Patch
+# scripts" in deps/Dependencies.md.
 is_stamped() { [[ -f "$STAMP_DIR/$1.done" ]]; }
 stamp()      { mkdir -p "$STAMP_DIR"; touch "$STAMP_DIR/$1.done"; }
 unstamp()    { rm -f "$STAMP_DIR/$1.done"; }

@@ -216,25 +216,37 @@ When you add or edit a patch script:
 
 1. Name it in **both** sidecar lists: `$DepSidecars` in `scripts/dep-sync.ps1`
    and `sidecars()` in `scripts/ci-dep-fingerprint.sh`. The first clears the
-   dep's build stamp when the script is newer; the second puts the script in
-   the CI cache key.
+   dep's build stamp when the script is newer (Windows and Quest builds only,
+   see below); the second puts the script in the CI cache key.
 2. Keep it idempotent, and make it fail loudly when the expected source text is
    not found.
 
 ### Applying a patch change on an existing machine
 
-A changed patch script or recipe clears only the **patched dep's** stamp, and
-only on a non-`-Sync` deps build (`-Deps`, or `-Only <dep>`). Its dependents
-keep their stamps and are skipped, so their outputs go stale. Rebuild them by
-hand, in this order, for each platform you build:
+**Known gap: Linux and macOS.** Stamp invalidation exists only in
+`scripts/dep-sync.ps1`, which `build-windows.ps1` and `build-android.ps1` load.
+`scripts/build-deps.sh` has no equivalent, so on Linux and macOS a changed
+recipe or patch script does **not** clear the dep's stamp, and
+`./scripts/build-deps.sh --only <dep>` skips an already-stamped dep without
+warning. There, always rebuild the patched dep with `--rebuild`:
+`./scripts/build-deps.sh --only filament --rebuild`. CI is not affected: its
+cache keys already include the patch scripts.
+
+On Windows and Quest, a changed patch script or recipe clears only the
+**patched dep's** stamp, and only on a non-`-Sync` deps build (`-Deps`, or
+`-Only <dep>`). On every platform, the patched dep's dependents keep their
+stamps and are skipped, so their outputs go stale. Rebuild them by hand, in
+this order, for each platform you build:
 
 1. Rebuild the patched dep: `.\scripts\build-windows.ps1 -Only filament`
-   (`./scripts/build-deps.sh --only filament`). Check that the install tree
-   under `deps/builds/<platform>/release/libs/filament/install/` has fresh
+   (Linux/macOS: `./scripts/build-deps.sh --only filament --rebuild`). Check
+   that the install tree under
+   `deps/builds/<platform>/release/libs/filament/install/` has fresh
    timestamps.
 2. Rebuild the dependent whose output carries the patch, with a full scrub:
    `.\scripts\build-windows.ps1 -Only halogen -Rebuild`, and for Quest
-   `.\scripts\build-android.ps1 -Only halogen -Rebuild`.
+   `.\scripts\build-android.ps1 -Only halogen -Rebuild` (Linux/macOS:
+   `./scripts/build-deps.sh --only halogen --rebuild`).
 3. Rebuild the app (Rubidium) so it packages the new Halogen library.
 
 Halogen compiles its `.mat` materials with the Windows host `matc`, which embeds
