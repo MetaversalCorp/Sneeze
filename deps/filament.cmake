@@ -72,14 +72,18 @@ endif ()
 # filament-view-job.cmake first: v1.71.0.mv.3's prepareVisibleLights job
 # captures `this` and exceeds Clang libc++ Job::storage (48 bytes). Then the
 # Vulkan importTextureR overlay: mv.3 still stubs Texture::import(), and
-# OpenXR needs that import to wrap a swapchain VkImage. Both scripts are
-# idempotent and do not move HEAD. Applied at deps configure (existing clone)
-# and again as PATCH_COMMAND (first clone).
+# OpenXR needs that import to wrap a swapchain VkImage. Then the highp
+# punctual-light shaders, so a distant star still lights mobile (Quest)
+# materials; the host matc embeds them. All three scripts are idempotent and
+# do not move HEAD. Applied at deps configure (existing clone) and again as
+# PATCH_COMMAND (first clone).
 set (_filament_view_job "${CMAKE_CURRENT_LIST_DIR}/filament-view-job.cmake")
 set (_filament_vk_import "${CMAKE_CURRENT_LIST_DIR}/filament-vulkan-import.cmake")
+set (_filament_shader_highp "${CMAKE_CURRENT_LIST_DIR}/filament-shader-highp.cmake")
 set (FILAMENT_PATCH_COMMAND
    ${CMAKE_COMMAND} -DSOURCE_DIR=<SOURCE_DIR> -P "${_filament_view_job}"
-   COMMAND ${CMAKE_COMMAND} -DSOURCE_DIR=<SOURCE_DIR> -P "${_filament_vk_import}")
+   COMMAND ${CMAKE_COMMAND} -DSOURCE_DIR=<SOURCE_DIR> -P "${_filament_vk_import}"
+   COMMAND ${CMAKE_COMMAND} -DSOURCE_DIR=<SOURCE_DIR> -P "${_filament_shader_highp}")
 if (IMPORT_EXECUTABLES_HOST_FILE AND EXISTS "${IMPORT_EXECUTABLES_HOST_FILE}")
    list (APPEND FILAMENT_PATCH_COMMAND
       COMMAND ${CMAKE_COMMAND} -E copy
@@ -102,6 +106,14 @@ if (EXISTS "${_repo}/filament/backend/src/vulkan/VulkanDriver.cpp")
       RESULT_VARIABLE _filament_vk_import_rc)
    if (NOT _filament_vk_import_rc EQUAL 0)
       message (FATAL_ERROR "filament Vulkan import overlay failed (see filament-vulkan-import.cmake)")
+   endif ()
+endif ()
+if (EXISTS "${_repo}/shaders/src/surface_light_punctual.fs")
+   execute_process (
+      COMMAND ${CMAKE_COMMAND} -DSOURCE_DIR=${_repo} -P "${_filament_shader_highp}"
+      RESULT_VARIABLE _filament_shader_highp_rc)
+   if (NOT _filament_shader_highp_rc EQUAL 0)
+      message (FATAL_ERROR "filament highp shader patch failed (see filament-shader-highp.cmake)")
    endif ()
 endif ()
 if (EXISTS "${_repo}/.git")
