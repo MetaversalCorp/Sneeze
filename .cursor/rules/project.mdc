@@ -261,7 +261,7 @@ These conventions carry over from the existing JavaScript codebase:
 - **Trailing comma in initializer lists.** Last item still gets `,` for easy reordering.
 - **No split lines.** Keep function calls, declarations on one line regardless of length.
 - **No executable code in headers.** Header files contain declarations only. All implementations go in `.cpp` files.
-- **Hungarian notation.** All variables carry type prefixes: `p` pointer/object, `d` double/float, `n` number, `s` string, `b` bool, `a` array, `ut` Unix Time (ms since 1970 UTC), `wt` Windows Ticks (1/64 s since 1601 UTC), `tt` Terrestrial Ticks (1/64 s of TT since J2000.0), `mt` Metaversal Time (1/100 mv s since J2000.0), a scale's prefix plus `x` for a 32-bit offset (`utx`, `wtx`, `ttx`, `mtx`) and `d` before that for a 64-bit offset or period (`dutx`, `dwtx`, `dttx`, `dmtx`; e.g. `dttxPeriod`), `cvt` CIVILTIME, `mvt` METAVERSALTIME, `fn` function, `ump` unordered_map, `map` ordered map, `mx` mutex, `cv` condition_variable, `th` thread, `pth` pointer-to-thread. Member variables: `m_` prefix (e.g. `m_pHost`, `m_apNode`, `m_mxControl`).
+- **Hungarian notation.** All variables carry type prefixes: `p` pointer/object, `d` double/float, `n` number, `s` string, `b` bool, `a` array, `ut` Unix Time (ms since 1970 UTC), `wt` Windows Ticks (1/64 s since 1601 UTC), `nt` NT Time (100 ns since 1601 UTC), `tt` Terrestrial Ticks (1/64 s of TT since J2000.0), `mt` Metaversal Time (1/100 mv s since J2000.0), a scale's prefix plus `x` for a 32-bit offset (`utx`, `wtx`, `ntx`, `ttx`, `mtx`) and `d` (double width) before that for a 64-bit offset or period (`dutx`, `dwtx`, `dntx`, `dttx`, `dmtx`; e.g. `dttxPeriod`), `cvt` CIVILTIME, `mvt` METAVERSALTIME, `fn` function, `ump` unordered_map, `map` ordered map, `mx` mutex, `cv` condition_variable, `th` thread, `pth` pointer-to-thread. Member variables: `m_` prefix (e.g. `m_pHost`, `m_apNode`, `m_mxControl`).
 - **Types, classes, constants: ALL CAPS.** `FABRIC`, `NODE`, `MAP_OBJECT`, `ANARI_RENDERER`.
 - **Functions: Capital first letter.** `Initialize()`, `Shutdown()`.
 - **Method naming: `Object_Action` pattern.** `Node_Add()`, `Node_Remove()`, `Queue_Post_Fetch()`. For getters, the action is dropped: `Node_Root()`, `Fabric_Parent()`. Boolean getters use `IsX()`. Simple owner-pointer accessors are just the name: `Host()`, `Scene()`, `Engine()`.
@@ -353,7 +353,7 @@ Refs below are copied from `deps/dependencies.json` (the authoritative source �
 | FreeType | VER-2-13-3 (tag) | Font rasterization (dep of RmlUi) |
 | fastgltf | v0.9.0 (tag) | glTF/GLB parser (C++17, static lib) |
 | libwebp | v1.5.0 (tag) | WebP image decoder (clone/install dir is `webp`) |
-| SneezeSDK | main (branch, Metaversal) | Wasm guest SDK C headers (header-only) |
+| SneezeSDK | v0.3.0 (tag, Metaversal) | Wasm guest SDK C headers (header-only) |
 | asio | asio-1-30-2 (tag) | Standalone networking (used directly by NETWORK's SOCKET; also dep of socketio/RMAP) |
 | websocketpp | 0.8.2 (tag) | WebSocket client on asio (used directly by NETWORK's SOCKET; also dep of socketio/RMAP) |
 | socket.io-client-cpp | 3b7be7e… (commit) | Socket.IO client (dep of RMAP) |
@@ -494,15 +494,15 @@ A new WASM guest-facing API for wall time, monotonic time, calendar values, and 
 - Getters/setters use **`int32_t`** at the interface (to carry JS-`Date` rollover: `Month_Set(13)`, `Date_Set(0)`, negatives); underlying storage stays native narrow types. (Dean noted 13 fits a `uint8_t` — the width is purely for rollover/negative inputs, accepted.)
 
 ### Host implementation — `src/deps/wasm/Chrono.{h,cpp}` (free functions in `namespace SNEEZE::DEP`)
-- C++17 `std::chrono` for wall + monotonic clocks. Wall clock: `GetSystemTimePreciseAsFileTime` (Windows) / `clock_gettime(CLOCK_REALTIME)` (POSIX). Monotonic: `std::chrono::steady_clock` via `SteadyNow100()`.
+- C++17 `std::chrono` for wall + monotonic clocks. Wall clock: `GetSystemTimePreciseAsFileTime` (Windows) / `clock_gettime(CLOCK_REALTIME)` (POSIX). Monotonic: `std::chrono::steady_clock` via `Steady_Now()`, in 100 ns (`dntx`).
 - Civil breakdown/format/parse from scratch on top of C stdlib: per-OS `gmtime_s`/`localtime_s`, `mktime`/`_mkgmtime`, `strftime`/`sscanf`. **Cross-platform; no IANA tz** (OS local only — accepted). All civil logic is host-side; MOMENT just caches the filled struct.
 - **Why the file is named `Chrono` even though it also holds PERFORMANCE code:** mirrors C++ `<chrono>` (which groups wall + monotonic + calendar); the two share epoch/civil helpers. Dean confirmed keeping `Chrono` (rejected `Time.h`/`Clock.h` — `Time.h` risks header collisions). **Naming convention clarified:** `Wasm_*.cpp` files implement `WASM_*` classes declared in the central `Wasm.h`; `Chrono.cpp` and `HostFunctions.cpp` are standalone modules (free functions), so they take no `Wasm_` prefix.
 
 ### PERFORMANCE origin is PER-FABRIC (mirrors browser `performance.timeOrigin`, which is per-document)
 - Design evolved: global+lazy → (Dean) eager → **per-fabric** after recognizing browsers scope `timeOrigin` per document/iframe. Two fabrics sharing one store each still get their own origin.
-- Stored on `FABRIC::Impl`: `m_tmPerfOrigin` (steady) + `m_ft100PerfOrigin` (wall), captured at fabric construction via `DEP::Performance_Origin_Capture(tmSteady, ft100)` (Fabric.cpp includes `wasm/Chrono.h`).
+- Stored on `FABRIC::Impl`: `m_dntxPerfOrigin` (steady) + `m_ntPerfOrigin` (wall), captured at fabric construction via `DEP::Performance_Origin_Capture(dntxOrigin, ntOrigin)` (Fabric.cpp includes `wasm/Chrono.h`).
 - `include/Scene.h` FABRIC gained `Performance_Origin_Steady()` / `Performance_Origin_Wall()`. **"Wall clock anchor" = `Performance_Origin_Wall()`** = the real-world date/time the monotonic zero corresponds to.
-- `Dispatch_Performance` (HostFunctions.cpp) resolves the fabric via `Scene(pWasm_Store)->Fabric_Find(twFabricIx)` and passes its origins into `Performance_Now(tmSteadyOrigin)` / `Performance_Origin(ft100Origin, moment)`. The old global `Performance_Initialize()` in `Wasm_Runtime.cpp` was removed. `tests/ChronoTest.cpp TestPerformance` uses the new per-fabric API (captures its own origin).
+- `Dispatch_Performance` (HostFunctions.cpp) resolves the fabric via `Scene(pWasm_Store)->Fabric_Find(twFabricIx)` and passes its origins into `Performance_Now(dntxOrigin)` / `Performance_Origin(ntOrigin, moment)`. The old global `Performance_Initialize()` in `Wasm_Runtime.cpp` was removed. `tests/ChronoTest.cpp TestPerformance` uses the new per-fabric API (captures its own origin).
 
 ### Timer service — `WASM_TIMERS` (engine-wide, owned by `WASM_RUNTIME`)
 - Declared in `Wasm.h`; implemented `src/deps/wasm/Wasm_Timers.cpp`. Entry keyed by **(store, twTimerIx)** — the **store**, not one instance, is the timer's home. Members: `std::vector<ENTRY> m_aEntry`, `m_mxTimer`, `m_cvTimer`, `m_twTimer_Next`.
@@ -940,10 +940,9 @@ this file:
    new up (`VIEWPORT::Reorient`), clicked through the same ray test fabric panels
    use.
 3. Guest SDK `tmPeriod`/`tmOrigin` -> `dttx`, all five SDKs (with Dave).
-4. For Dave, later: a camera position relative to an arbitrary object, and the
-   Inspector diagnostics page (anchor, position, lat/long/alt, frame rates,
-   simulated time); then remove the MOVE / ANCHOR / CAMPOSE logs and the
-   once-a-second FPS trace.
+4. For Dave, later: a camera position relative to an arbitrary object, and
+   simulated time on the Inspector's Diagnostic tab; then remove the CAMPOSE log
+   and the once-a-second FPS trace.
 5. 1 px line primitives (Halogen `"line"` geometry, drawn from `v1.1.30`;
    `MESH_DATA::eTopology`) for guides, label ticks and perhaps trails: give
    `CURVE_DATA` a line option in `AnariRenderer`, keyed and synced like curves.

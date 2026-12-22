@@ -98,37 +98,39 @@ are the permanent registry from `sneeze_abi.h`:
   host reads itself); `Node_Map_Data`/`Node_Root`/`Node_Open`/`Node_Close` build
   the tree guest-side. Routed by `Dispatch_Fabric`, which forwards to
   `CONTAINER::Node_Root`/`Node_Open`/`Node_Close`/`Branch_Add` and `Map_Service_Land`.
-- **SCENE** (`wType` 6) — scene-global state. Its first methods are the six
-  `Ambient`/`Directional`/`Background` get/set calls (not implemented yet, below).
-  Four **legacy** node calls (`Node_Root`/`Node_Map_Data`/`Node_Open`/`Node_Close`)
-  also live here transitionally: `Dispatch_Scene` has no bodies of its own for them
-  — it remaps each method number to its FABRIC equivalent and forwards to
-  `Dispatch_Fabric`, kept only so already-deployed modules keep working until they
-  migrate to FABRIC. Stage 4 drops that forwarding once the node calls are gone.
+- **SCENE** (`wType` 6) - scene-global state. It has no methods yet; the six
+  `Ambient`/`Directional`/`Background` get/set calls are staged as methods 5-10
+  (not implemented yet, below). Methods 1-4 are retired (see "Retired methods").
 - **SERVICES** (`wType` 12) — `Has`/`Get`, read-only reads of the fabric's declared
   `Services` block keyed by service **name** (the name-keyed sibling of DATA). `Get`
   returns the named service's whole JSON object as text, for the guest to parse and
   optionally feed into `FABRIC::Node_Map_Service`.
 - **NODE** (`wType` 8) - property writes and the matching reads on a live
   `MAP_OBJECT` found by object index. Writes, methods 1-9: `Position`/`Rotation`/
-  `Scale`/`Scale_Axes`/`Bound`/`Name`/`Resource`/`Panel`/`Model`. Methods 1-8
-  are the original setters; their numbers stay so a module already built against
-  them keeps working. The guest SDK names `Position`, `Rotation`, `Scale`,
-  `Scale_Axes`, `Bound`, `Name`, `Resource`, and `Panel` are scheduled for
-  removal. `Position_Set` and the other `_Set` names call those same numbers.
-  Reads (methods 10-17): `Position_Get`/`Rotation_Get`/`Scale_Get`/`Scale_Axes_Get`/
-  `Bound_Get`/`Name_Get`/`Resource_Get`/`Panel_Get`. A read returns the stored
-  value through the same out-buffer contract as `DATA` `Get` (full byte size;
-  `nOutLen == 0` queries it). `Scale_Get` is `d3Scale[0]`, the uniform factor
-  `Scale` writes onto every axis. `Name_Get` is UTF-8 decoded from the
-  object's UTF-16 name. `Model` has no read: the bytes are consumed into the
-  render model and are not kept.
-- **CHRONO** (`wType` 9) — `Time`/`Date`/`Now`/`Moment`/`Set`/`Parse`/`Format`.
-  The wall clock and all civil (calendar) logic; the host fills a
-  `SNEEZE_ABI_MOMENT` the guest caches and reads locally. Global — needs neither
-  the store nor the container.
-- **PERFORMANCE** (`wType` 10) — `Now`/`Origin`. Monotonic high-resolution clock
-  (100 ns since a fixed process origin). Global.
+  `Scale`/`Scale_Axes`/`Bound`/`Name`/`Resource`/`Panel`/`Model` (the SDKs'
+  `Position_Set` and the other `_Set` names). Reads (methods 10-17): the SDKs'
+  `Position`/`Rotation`/`Scale`/`Scale_Axes`/`Bound`/`Name`/`Resource`/`Panel`.
+  A read returns the stored value through the same out-buffer contract as
+  `DATA` `Get` (full byte size; `nOutLen == 0` queries it). The `Scale` read is
+  `d3Scale[0]`, the uniform factor the `Scale` write puts on every axis. The
+  `Name` read is UTF-8 decoded from the object's UTF-16 name. `Model` has no
+  read: the bytes are consumed into the render model and are not kept.
+- **CHRONO** (`wType` 9) - the wall clock and all calendar logic, built on
+  Eclips3's `Chrono.h`. `Wt`/`Ut`/`Tt`/`Mt` read the clock on one of the four
+  time scales (`wt` Windows ticks, `ut` Unix ms, `tt` TT ticks since J2000.0,
+  `mt` metaversal time), each rounded to the nearest unit. `Now`, `Moment`
+  (from a value on any scale), `Set` (from calendar fields in a zone) and
+  `Parse` fill a `SNEEZE_ABI_MOMENT` the guest caches and reads locally: the
+  instant on all four scales plus three `SNEEZE_ABI_CALENDARTIME` breakdowns
+  (`cvtUtc`, `cvtLocal`, `mvtMtc`). UTC, LOCAL and MTC are zones (how an
+  instant is displayed); `mt` is the storage form. A civil fraction is in
+  100 ns, so a moment taken from `wt` keeps its exact tick. `Set` fields roll
+  over like JavaScript `Date`'s. `Format` writes ISO-8601 or a strftime spec
+  for UTC/LOCAL and the mt text for MTC. Global - needs neither the store nor
+  the container.
+- **PERFORMANCE** (`wType` 10) - `Now`/`Origin`. Monotonic high-resolution clock
+  (100 ns since the fabric's origin); `Origin` fills a `SNEEZE_ABI_MOMENT` with
+  the wall time that origin corresponds to.
 - **TIMER** (`wType` 11) — `Set`/`Clear` (guest -> host). Arms/disarms entries on
   the engine timer service (see below); `TIMER_FIRED` is the reverse `Notify`.
 - **NETWORK** (`wType` 4) — two contiguous method blocks, both routed by
@@ -151,6 +153,21 @@ panel element that was clicked.
 Registered numbers reserved but **not yet implemented** (they fall through to a
 `0` result until their host bodies land): the SCENE globals
 (`Ambient`/`Directional`/`Background`).
+
+**Retired methods.** A retired method has no name in `sneeze_abi.h` and no call
+in any SDK, so a module rebuilt against the current SDK cannot reach it, but
+the host still answers it so a module compiled before it was retired keeps
+working. Its number is never reused. The host's names for them are the
+`kRETIRED_METHOD_*` values and the `RETIRED_*` structs in `Chrono.h`:
+
+- SCENE 1-4, the node calls now on FABRIC: `Dispatch_Scene` maps each to its
+  FABRIC method, forwards to `Dispatch_Fabric`, and logs a warning to the
+  System Console naming the replacement.
+- CHRONO 3-7 (`Now`, `Moment`, `Set`, `Parse`, `Format`) and PERFORMANCE 2
+  (`Origin`), which filled the older 44-byte MOMENT (`RETIRED_MOMENT`: `wt`,
+  `ut`, two 12-byte civil breakdowns, a zone). The `Retired_*` functions in
+  `Chrono.cpp` keep their behaviour. CHRONO 1 and 2 (`Wt`, `Ut`) kept their
+  numbers and meaning.
 
 The `Call` callback receives the store pointer as its env, giving it the calling
 container (one store per container; the packet's `twFabricIx` selects the fabric

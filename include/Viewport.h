@@ -124,8 +124,8 @@ namespace SNEEZE
          ECLIPS3::DVECTOR3 m_dv3LookForward = { 0.0, 0.0, -1.0 };
          ECLIPS3::DVECTOR3 m_dv3LookUp      = { 0.0, 0.0,  1.0 };
 
-         // TEMPORARY movement-speed diagnostics -- set each Update, read by the
-         // compositor to log live travel speed while tuning. Remove when settled.
+         // TEMPORARY movement diagnostics -- set each Update, published by the
+         // compositor in MOVEMENT and POSITION. Remove when settled.
          double m_dDiag_SpeedMps     = 0.0;   // travel speed used this frame (m/s)
          double m_dDiag_AltSurface   = 0.0;   // eye altitude above the SURFACE sphere (m)
          double m_dDiag_RootDist     = 0.0;   // eye distance to the root's origin (m)
@@ -180,8 +180,8 @@ namespace SNEEZE
 
       // --- TEMPORARY position diagnostic snapshot ---
       //
-      // The node the eye is anchored to (as the ANCHOR log reports it), the
-      // eye's latitude / longitude / altitude on Root's body, the frame rate,
+      // The node the eye is anchored to, the eye's latitude / longitude /
+      // altitude on Root's body, the frame rate,
       // and the eye and look direction in world and in the body's surface
       // frame, published by the compositor so a host can read them from its
       // own thread. Remove with MOVEMENT.
