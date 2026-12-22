@@ -1,13 +1,10 @@
 name: Build Linux
 
-# Linux first, then Android on the same run. Android and Quest need host matc
-# from this run's linux-filament artifact. The combined Linux, Android, and
-# macOS build is build-all.yml.
+# Manual Linux and Android rebuild. Push and pull request builds run from
+# build-all.yml, which also publishes macos-libs. Android and Quest need host
+# matc from this run's linux-filament artifact.
 
 on:
-  push:
-    branches: [openxr-main-merge]
-  pull_request:
   workflow_dispatch:
 
 concurrency:

@@ -733,36 +733,6 @@ static void Panel_Axes (uint8_t bScale, uint8_t bBillboard, const DMATRIX44& mWo
    }
 }
 
-// TEMPORARY -- format a number with thousands separators (e.g. 1,233,432.5) for
-// the MOVE diagnostic. MSVC's printf has no grouping flag, so group by hand.
-// Remove with the rest of the diag.
-static std::string CommaGroup (double dValue, int nDecimals)
-{
-   char szRaw[64];
-   std::snprintf (szRaw, sizeof (szRaw), "%.*f", nDecimals, dValue);
-
-   std::string sRaw (szRaw);
-   bool        bNeg = (!sRaw.empty ()  &&  sRaw[0] == '-');
-   if (bNeg)
-      sRaw.erase (sRaw.begin ());
-
-   std::string::size_type nDot  = sRaw.find ('.');
-   std::string            sInt  = (nDot == std::string::npos) ? sRaw : sRaw.substr (0, nDot);
-   std::string            sFrac = (nDot == std::string::npos) ? ""   : sRaw.substr (nDot);
-
-   std::string sGrouped;
-   int         nCount = 0;
-   for (std::string::size_type i = sInt.size (); i > 0; --i)
-   {
-      sGrouped.insert (sGrouped.begin (), sInt[i - 1]);
-      if (++nCount % 3 == 0  &&  i > 1)
-         sGrouped.insert (sGrouped.begin (), ',');
-   }
-
-   std::string sResult = (bNeg ? "-" : "") + sGrouped + sFrac;
-   return sResult;
-}
-
 // Every submitted position is relative to a submit origin near the eye, so it
 // stays small near the camera even when the eye is astronomically far from the
 // world origin. This is essential -- the caller narrows to float32, and an
@@ -4694,16 +4664,17 @@ static double View_Altitude (const std::vector<SPHERE_BUILD>& aSphereBuild, cons
 // +X longitude 0, +Y longitude 90 east (see Guide_Arcs, and DGEOGRAPHIC3 in
 // Eclips3). Latitude is geodetic on the surface ellipsoid (Bowring), so on
 // Earth it reads like GPS; a sphere gives the geocentric latitude, as
-// DPOINT3::Geographic does. False when Root has no body surface. dp3Eye is
-// metres in the frame m_dp3Root is in. Remove with the rest of the diag.
-static bool View_LatLon (const VIEWPORT::VIEW& View, const DPOINT3& dp3Eye, double& dLatitude, double& dLongitude)
+// DPOINT3::Geographic does. False when Root has no body surface. dv3Body is
+// the eye's offset from the body's centre (world axes, metres). Remove with the
+// rest of the diag.
+static bool View_LatLon (const VIEWPORT::VIEW& View, const DVECTOR3& dv3Body, double& dLatitude, double& dLongitude)
 {
    bool              bResult    = false;
    const DDIAGONAL3& dd3Radius  = View.m_de6RootSurface.dd3Radius;
 
    if (View.m_qwRootBody != 0  &&  dd3Radius.dX > 0.0  &&  dd3Radius.dZ > 0.0)
    {
-      DVECTOR3 dv3Local = View.m_dm33RootSurface.Transpose () * (dp3Eye - (View.m_dp3Root + View.m_dv3RootBody));
+      DVECTOR3 dv3Local = View.m_dm33RootSurface.Transpose () * dv3Body;
 
       double dX = dv3Local.dX;
       double dY = dv3Local.dY;
@@ -5655,17 +5626,14 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       // TEMPORARY -- publish the movement diagnostic for the host's inspector.
       {
          VIEWPORT::MOVEMENT Movement;
-         Movement.dSpeedMps   = View.m_dDiag_SpeedMps;
-         Movement.dAltSurface = View.m_dDiag_AltSurface;
-         Movement.dAltPlanet  = View.m_dDiag_AltPlanet;
-         Movement.dRootDist   = View.m_dDiag_RootDist;
-         Movement.dMoveScale  = Input.dMoveScale;
+         Movement.dSpeedMps  = View.m_dDiag_SpeedMps;
+         Movement.dRootDist  = View.m_dDiag_RootDist;
+         Movement.dMoveScale = Input.dMoveScale;
          pViewport->Movement (Movement);
       }
 
-      // Read the engine config once per frame (GetConfig locks). bMovement gates the
-      // TEMPORARY movement diagnostic just below. Read here (not per node) so the
-      // lock is taken once.
+      // Read the engine config once per frame (GetConfig locks) for the guides and
+      // labels below. Read here (not per node) so the lock is taken once.
       SNEEZE::ENGINE::CONFIG Config = {};
       if (pViewport->Engine ())
          pViewport->Engine ()->GetConfig (Config);
@@ -6061,6 +6029,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       // the host's inspector. Remove with the rest of the diag.
       {
          NODE*              pAnchor = pRoot_Frame ? pRoot_Frame->pNode : nullptr;
+         DVECTOR3           dv3Body = dp3Eye - (View.m_dp3Root + View.m_dv3RootBody);
          VIEWPORT::POSITION Position;
 
          if (pAnchor)
@@ -6073,7 +6042,20 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
             Position.dRootRadius       = View.m_dRootRadius;
          }
 
-         Position.bLatLon = View_LatLon (View, dp3Eye, Position.dLatitude, Position.dLongitude);
+         Position.bLatLon     = View_LatLon (View, dv3Body, Position.dLatitude, Position.dLongitude);
+         Position.dAltSurface = View.m_dDiag_AltSurface;
+         Position.nFps        = pViewport->m_nDisplayHz;
+         Position.dp3Eye      = dp3Eye;
+         Position.dv3Forward  = View.m_dv3LookForward;
+
+         if (Position.bLatLon)
+         {
+            DMATRIX33 dm33World_Body = View.m_dm33RootSurface.Transpose ();
+
+            Position.dv3Eye_Body     = dm33World_Body * dv3Body;
+            Position.dv3Forward_Body = dm33World_Body * View.m_dv3LookForward;
+         }
+
          pViewport->Position (Position);
       }
 
