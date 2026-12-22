@@ -199,6 +199,54 @@ Manifest path defaults to `../../deps/dependencies.json`; override with the
 3. Run `python tools/DepGraph/depgraph.py validate` and
    `python scripts/ci-tier-matrix.py` to confirm the layer assignment.
 
+## Patch scripts
+
+A dep can carry small source patches that Sneeze applies over the pinned
+checkout without moving `HEAD`. Each is an idempotent `cmake -P` script beside
+the recipe, run twice by the recipe: at deps configure (existing clone) and as
+`PATCH_COMMAND` (first clone). Filament has three:
+
+| Script | Purpose |
+|---|---|
+| `filament-view-job.cmake` | Shrinks a JobSystem lambda so it fits `Job::storage` on Clang libc++. |
+| `filament-vulkan-import.cmake` | Implements Vulkan `importTextureR` so an OpenXR swapchain image can be wrapped. |
+| `filament-shader-highp.cmake` | Holds punctual-light intensity and distance attenuation in `highp` in the shader sources. Mobile shaders default to `mediump` (float16), where a distant star's intensity and squared distance overflow and its falloff underflows, so the star lights nothing on Quest. Desktop shaders are already `highp`; only the mobile output changes. |
+
+When you add or edit a patch script:
+
+1. Name it in **both** sidecar lists: `$DepSidecars` in `scripts/dep-sync.ps1`
+   and `sidecars()` in `scripts/ci-dep-fingerprint.sh`. The first clears the
+   dep's build stamp when the script is newer; the second puts the script in
+   the CI cache key.
+2. Keep it idempotent, and make it fail loudly when the expected source text is
+   not found.
+
+### Applying a patch change on an existing machine
+
+A changed patch script or recipe clears only the **patched dep's** stamp, and
+only on a non-`-Sync` deps build (`-Deps`, or `-Only <dep>`). Its dependents
+keep their stamps and are skipped, so their outputs go stale. Rebuild them by
+hand, in this order, for each platform you build:
+
+1. Rebuild the patched dep: `.\scripts\build-windows.ps1 -Only filament`
+   (`./scripts/build-deps.sh --only filament`). Check that the install tree
+   under `deps/builds/<platform>/release/libs/filament/install/` has fresh
+   timestamps.
+2. Rebuild the dependent whose output carries the patch, with a full scrub:
+   `.\scripts\build-windows.ps1 -Only halogen -Rebuild`, and for Quest
+   `.\scripts\build-android.ps1 -Only halogen -Rebuild`.
+3. Rebuild the app (Rubidium) so it packages the new Halogen library.
+
+Halogen compiles its `.mat` materials with the Windows host `matc`, which embeds
+Filament's shader sources, and its CMake does not track `matc` as an input. A
+Halogen build tree that is not scrubbed keeps the old compiled materials
+without any warning. This is why the shader patch needs step 2 even though
+nothing in Halogen changed. `-Sync` does this automatically, because it
+rebuilds every dependent of a rebuilt dep.
+
+A fresh machine needs none of this: every dep builds from scratch with the
+patches applied.
+
 ## Encoding note
 
 On Windows, the editor has intermittently written new files as UTF-16LE, which

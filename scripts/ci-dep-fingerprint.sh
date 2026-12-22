@@ -26,7 +26,8 @@
 #     branch deps (rmap, map, vox, sneeze-sdk, ...) resolve tips correctly;
 #   * the contents of each dep's deps/<name>.cmake recipe;
 #   * each PATCH_COMMAND sidecar of a dep in the closure (see sidecars() below:
-#     filament-view-job + filament-vulkan-import, rmlui-element-lifetime);
+#     filament-view-job + filament-vulkan-import + filament-shader-highp,
+#     rmlui-element-lifetime);
 # plus the shared deps CMake (CMakeLists.txt, DepGraph.cmake, dependencies.json).
 # This fixes the transitive-invalidation gap: a dep's cache now tracks its deps'
 # refs, not just its own recipe file. Used for every CI tier (0..N).
@@ -50,7 +51,7 @@ sha() {
 # scripts/dep-sync.ps1.
 sidecars() {
    case "$1" in
-      filament) echo "filament-view-job.cmake filament-vulkan-import.cmake" ;;
+      filament) echo "filament-view-job.cmake filament-vulkan-import.cmake filament-shader-highp.cmake" ;;
       rmlui)    echo "rmlui-element-lifetime.cmake" ;;
    esac
 }

@@ -15,7 +15,7 @@
 
 # Keep in step with the sidecar list in scripts/ci-dep-fingerprint.sh.
 $DepSidecars = @{
-   'filament' = @('filament-view-job.cmake', 'filament-vulkan-import.cmake')
+   'filament' = @('filament-view-job.cmake', 'filament-vulkan-import.cmake', 'filament-shader-highp.cmake')
    'rmlui'    = @('rmlui-element-lifetime.cmake')
 }
 
