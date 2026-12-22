@@ -32,6 +32,7 @@
 #include <openxr/openxr_platform.h>
 #endif
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -147,6 +148,7 @@ public:
    XrAction                hTrigger          = XR_NULL_HANDLE;
    XrAction                hSelect           = XR_NULL_HANDLE;
    XrAction                hStick            = XR_NULL_HANDLE;
+   XrAction                hSqueeze          = XR_NULL_HANDLE;
    XrSpace                 hAimSpace[2]      = { XR_NULL_HANDLE, XR_NULL_HANDLE };
    XrPath                  aHandPath[2]      = { XR_NULL_PATH, XR_NULL_PATH };
    XrSwapchain             hPointerSwapchain = XR_NULL_HANDLE;
@@ -170,6 +172,7 @@ public:
    float                   dChromeHoverU     = 0.0f;
    float                   dChromeHoverV     = 0.0f;
    float                   aStick[2][2]      = {};
+   float                   aSqueeze[2]       = {};
    float                   aHeadF[3]         = { 1.0f, 0.0f, 0.0f };
    float                   aHeadPos[3]       = {};
    bool                    bHeadOri          = false;
@@ -819,6 +822,11 @@ public:
          std::strncpy (ActInfo.localizedActionName, "Stick", XR_MAX_LOCALIZED_ACTION_NAME_SIZE);
          xrCreateAction (hActionSet, &ActInfo, &hStick);
 
+         ActInfo.actionType = XR_ACTION_TYPE_FLOAT_INPUT;
+         std::strncpy (ActInfo.actionName, "squeeze", XR_MAX_ACTION_NAME_SIZE);
+         std::strncpy (ActInfo.localizedActionName, "Squeeze", XR_MAX_LOCALIZED_ACTION_NAME_SIZE);
+         xrCreateAction (hActionSet, &ActInfo, &hSqueeze);
+
          XrPath pAimL = XR_NULL_PATH, pAimR = XR_NULL_PATH;
          XrPath pTrigL = XR_NULL_PATH, pTrigR = XR_NULL_PATH;
          XrPath pSelL = XR_NULL_PATH, pSelR = XR_NULL_PATH;
@@ -835,12 +843,16 @@ public:
          XrPath pStickL = XR_NULL_PATH, pStickR = XR_NULL_PATH;
          xrStringToPath (hInstance, "/user/hand/left/input/thumbstick", &pStickL);
          xrStringToPath (hInstance, "/user/hand/right/input/thumbstick", &pStickR);
+         XrPath pSqueezeL = XR_NULL_PATH, pSqueezeR = XR_NULL_PATH;
+         xrStringToPath (hInstance, "/user/hand/left/input/squeeze/value", &pSqueezeL);
+         xrStringToPath (hInstance, "/user/hand/right/input/squeeze/value", &pSqueezeR);
 
          XrActionSuggestedBinding aTouch[] = {
             { hAim, pAimL }, { hAim, pAimR },
             { hTrigger, pTrigL }, { hTrigger, pTrigR },
             { hUrlFocus, pA }, { hUrlFocus, pX }, { hUrlFocus, pMenu },
-            { hStick, pStickL }, { hStick, pStickR }
+            { hStick, pStickL }, { hStick, pStickR },
+            { hSqueeze, pSqueezeL }, { hSqueeze, pSqueezeR },
          };
          XrActionSuggestedBinding aSimple[] = {
             { hAim, pAimL }, { hAim, pAimR },
@@ -850,10 +862,11 @@ public:
          // Suggest every profile we support. The runtime binds the one that
          // matches the hardware; skipping oculus after a successful plus
          // suggest leaves Quest 2/3 with no bindings.
-         SuggestProfile ("/interaction_profiles/meta/touch_controller_plus", aTouch, 9);
-         SuggestProfile ("/interaction_profiles/meta/touch_plus_controller", aTouch, 9);
-         SuggestProfile ("/interaction_profiles/oculus/touch_controller", aTouch, 9);
-         SuggestProfile ("/interaction_profiles/facebook/touch_controller_pro", aTouch, 9);
+         const uint32_t nTouch = static_cast<uint32_t> (sizeof (aTouch) / sizeof (aTouch[0]));
+         SuggestProfile ("/interaction_profiles/meta/touch_controller_plus", aTouch, nTouch);
+         SuggestProfile ("/interaction_profiles/meta/touch_plus_controller", aTouch, nTouch);
+         SuggestProfile ("/interaction_profiles/oculus/touch_controller", aTouch, nTouch);
+         SuggestProfile ("/interaction_profiles/facebook/touch_controller_pro", aTouch, nTouch);
          SuggestProfile ("/interaction_profiles/khr/simple_controller", aSimple, 4);
 
          if (hAim != XR_NULL_HANDLE)
@@ -981,6 +994,14 @@ public:
             aStick[nHand][0] = StickAxis (Stick.currentState.x);
             aStick[nHand][1] = StickAxis (Stick.currentState.y);
          }
+
+         GetInfo.action = hSqueeze;
+         XrActionStateFloat Squeeze = { XR_TYPE_ACTION_STATE_FLOAT };
+         aSqueeze[nHand] = 0.0f;
+         if (hSqueeze != XR_NULL_HANDLE
+          &&  XR_SUCCEEDED (xrGetActionStateFloat (hSession, &GetInfo, &Squeeze))
+          &&  Squeeze.isActive)
+            aSqueeze[nHand] = std::max (0.0f, std::min (1.0f, Squeeze.currentState));
 
          bHandActive[nHand] = false;
          if (hAimSpace[nHand] == XR_NULL_HANDLE)
@@ -1931,12 +1952,13 @@ bool XR_RUNTIME::ChromePointer (float& dU, float& dV) const
    return bHover;
 }
 
-void XR_RUNTIME::Locomotion (float& dStrafe, float& dForward, float& dUp, float aTrackFwd[3], bool& bTrackFwd, float aHeadPos[3], bool& bHeadPos, float& dYaw)
+void XR_RUNTIME::Locomotion (float& dStrafe, float& dForward, float& dUp, float& dBoost, float aTrackFwd[3], bool& bTrackFwd, float aHeadPos[3], bool& bHeadPos, float& dYaw)
 {
 #if defined(__ANDROID__)
    dStrafe  = m_pImpl->aStick[0][0];
    dForward = m_pImpl->aStick[0][1];
    dUp      = m_pImpl->aStick[1][1];
+   dBoost   = std::max (m_pImpl->aSqueeze[0], m_pImpl->aSqueeze[1]);
    bTrackFwd = m_pImpl->bCtrlFwd;
    if (!bTrackFwd  &&  m_pImpl->bHeadOri)
    {
@@ -1961,6 +1983,7 @@ void XR_RUNTIME::Locomotion (float& dStrafe, float& dForward, float& dUp, float 
    dStrafe = 0.0f;
    dForward = 0.0f;
    dUp = 0.0f;
+   dBoost = 0.0f;
    aTrackFwd[0] = 0.0f;
    aTrackFwd[1] = 0.0f;
    aTrackFwd[2] = 0.0f;

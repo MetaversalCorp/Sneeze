@@ -527,6 +527,8 @@ The camera is a free-fly model. Its state is an eye position plus a facing:
 | A / D | Strafe left / right |
 | Space / Ctrl | Rise / descend along up |
 | Shift + keys | Turbo: the keys travel as fast as a steady spin of the wheel |
+| XR left stick / right stick Y | Strafe along the left controller's aim / rise and descend (`Move()`) |
+| XR grip + stick | Boost: the stick travels up to `NAV_BOOST_MULTIPLIER` (`10`) times faster, scaled by how hard the harder-pressed grip is squeezed |
 
 `Update()` evolves this state from one frame of input. Each wheel notch covers
 `SCROLL_FRACTION` (`0.10`) of the travel altitude below (at least `SCROLL_MIN_M`,

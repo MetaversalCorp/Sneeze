@@ -147,9 +147,10 @@ namespace SNEEZE
 
          // Analog strafe. dStrafe/dForward/dUp are -1..1 (already deadzoned).
          // dLookX/dLookY is horizontal facing in world XY; a zero look falls
-         // back to the orbit azimuth. Same step as WASD.
+         // back to the orbit azimuth. Same step as WASD. dBoost (0..1, the XR
+         // grip) scales the speed up to NAV_BOOST_MULTIPLIER times.
          void Move (float dStrafe, float dForward, float dUp, float dLookX, float dLookY,
-                    float dMoveScale, float dDeltaSeconds);
+                    float dBoost, float dMoveScale, float dDeltaSeconds);
 
          // Positive dRadians turns the camera to the right, holding the eye fixed.
          void Yaw (float dRadians);

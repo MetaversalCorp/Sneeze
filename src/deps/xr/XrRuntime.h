@@ -132,7 +132,8 @@ namespace SNEEZE
          // tracked. aHeadPos / bHeadPos is the headset position in that frame.
          // Right stick Y is vertical (dUp). Right stick X steps dYaw by
          // +/-45 degrees once per push (positive turns right). Consumed here.
-         void Locomotion (float& dStrafe, float& dForward, float& dUp, float aTrackFwd[3], bool& bTrackFwd, float aHeadPos[3], bool& bHeadPos, float& dYaw);
+         // dBoost is the harder-pressed grip (squeeze), 0..1.
+         void Locomotion (float& dStrafe, float& dForward, float& dUp, float& dBoost, float aTrackFwd[3], bool& bTrackFwd, float aHeadPos[3], bool& bHeadPos, float& dYaw);
 
          // Quest passthrough. When the runtime lists ALPHA_BLEND, EndFrame
          // submits that blend mode so a 0-alpha clear shows the camera.

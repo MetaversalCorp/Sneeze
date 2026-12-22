@@ -38,6 +38,7 @@ static constexpr float PI_F = static_cast<float> (ECLIPS3::PI);
 static constexpr double NAV_SURFACE_CRAWL_MPS = 2.0;    // fixed touchdown speed at the surface (ignores move-scale)
 static constexpr double NAV_SPEED_SLOPE       = 0.407;  // m/s per metre of altitude at move-scale 1.0
 static constexpr double NAV_TURBO_NOTCHES     = 10.0;   // Shift: keys travel as fast as this many wheel notches a second (ignores move-scale)
+static constexpr double NAV_BOOST_MULTIPLIER  = 10.0;   // XR grip fully squeezed: stick travel at this many times the normal speed
 static constexpr float  KEY_PAN_FRACTION      = 0.02f;  // fraction of the rig distance per held frame at 60 Hz
 static constexpr float  KEY_PAN_REFERENCE_HZ  = 60.0f;
 
@@ -1307,7 +1308,7 @@ void VIEWPORT::VIEW::Update (int nDX, int nDY, float dScrollY, double dPointerX,
 }
 
 void VIEWPORT::VIEW::Move (float dStrafe, float dForward, float dUp, float dLookX, float dLookY,
-                           float dMoveScale, float dDeltaSeconds)
+                           float dBoost, float dMoveScale, float dDeltaSeconds)
 {
    if (!m_bHalted)
    {
@@ -1345,6 +1346,8 @@ void VIEWPORT::VIEW::Move (float dStrafe, float dForward, float dUp, float dLook
          double   dAltitude = (m_dAltitude >= 0.0) ? m_dAltitude : std::max (0.0, dRootDist - dSurface);
          double   dSpeedMps = NAV_SURFACE_CRAWL_MPS + NAV_SPEED_SLOPE * static_cast<double> (dMoveScale) * dAltitude;
          DVECTOR3 dv3Start  = m_dv3Position;
+
+         dSpeedMps *= 1.0 + (NAV_BOOST_MULTIPLIER - 1.0) * std::max (0.0, std::min (1.0, static_cast<double> (dBoost)));
 
          m_dv3Position += dv3Move * (dSpeedMps * static_cast<double> (dDeltaSeconds));
 

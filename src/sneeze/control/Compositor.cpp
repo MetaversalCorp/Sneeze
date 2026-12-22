@@ -5394,6 +5394,12 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       static float s_aXrUp[3]    = { 0.0f, 0.0f, 1.0f };
       static float s_aXrRight[3] = { 1.0f, 0.0f, 0.0f };
       static float s_aXrPos[3]   = { 0.0f, 0.0f, 0.0f };
+      // Last frame's head look and up in the rig's orbit axes (right, up,
+      // forward). The eyes are located only after the tiles are chosen, so the
+      // tile frustum turns with the head through these, one frame behind.
+      static bool  s_bXrHead         = false;
+      static float s_aXrHeadFwd[3]   = { 0.0f, 0.0f, 1.0f };
+      static float s_aXrHeadUp[3]    = { 0.0f, 1.0f, 0.0f };
       // Last HMD vertical FOV (radians). Xr_PrepareEyes updates this from the
       // real eye frustum; the first framed load still uses ~90° until then.
       static float s_fXrFovY     = static_cast<float> (90.0 * DEG_TO_RAD);
@@ -5465,12 +5471,13 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
          float dStrafe  = 0.0f;
          float dForward = 0.0f;
          float dUp      = 0.0f;
+         float dBoost   = 0.0f;
          float aTrackFwd[3] = { 0.0f, 0.0f, 0.0f };
          bool  bTrackFwd = false;
          float aHeadPos[3] = { 0.0f, 0.0f, 0.0f };
          bool  bHeadPos = false;
          float dYaw = 0.0f;
-         pXr->Locomotion (dStrafe, dForward, dUp, aTrackFwd, bTrackFwd, aHeadPos, bHeadPos, dYaw);
+         pXr->Locomotion (dStrafe, dForward, dUp, dBoost, aTrackFwd, bTrackFwd, aHeadPos, bHeadPos, dYaw);
 
          float aZero[3] = { 0.0f, 0.0f, 0.0f };
          float aOrbF[3], aOrbR[3], aOrbU[3];
@@ -5521,7 +5528,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
          }
 
          if (dStrafe != 0.0f  ||  dForward != 0.0f  ||  dUp != 0.0f)
-            View.Move (dStrafe, dForward, dUp, dLookX, dLookY, Input.dMoveScale, dDeltaSeconds);
+            View.Move (dStrafe, dForward, dUp, dLookX, dLookY, dBoost, Input.dMoveScale, dDeltaSeconds);
       }
 
       if (pViewport->Engine ()  &&  pViewport->Engine ()->Vps ())
@@ -5694,6 +5701,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
          View.m_qwRoot = 0;
 
          s_bXrSeated                    = false;
+         s_bXrHead                      = false;
          pJob_Compositor->m_dRenderScale = 0.0f;
          pJob_Compositor->m_bCameraHeld  = false;
          pJob_Compositor->m_bXrFramed    = false;
@@ -5727,6 +5735,21 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       {
          Camera.dv3Direction = View.m_dv3LookForward;
          Camera.dv3Up        = View.m_dv3LookUp;
+      }
+      else if (bXrSession  &&  s_bXrHead)
+      {
+         float aOrbF[3];
+         float aOrbR[3];
+         float aOrbU[3];
+         float aZero[3] = { 0.0f, 0.0f, 0.0f };
+         float aFwd[3];
+         float aUp[3];
+
+         Xr_OrbitBasis (View, aOrbF, aOrbR, aOrbU);
+         Xr_Place (aZero, aOrbR, aOrbU, aOrbF, s_aXrHeadFwd, aFwd);
+         Xr_Place (aZero, aOrbR, aOrbU, aOrbF, s_aXrHeadUp, aUp);
+         Camera.dv3Direction = { aFwd[0], aFwd[1], aFwd[2] };
+         Camera.dv3Up        = { aUp[0],  aUp[1],  aUp[2]  };
       }
 
       int nW = pRenderer->GetWidth ();
@@ -6084,7 +6107,24 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       {
          XrEyes = Xr_PrepareEyes (pXr, Camera, Camera.dp3Position, View, s_bXrSeated, s_aXrFwd, s_aXrUp, s_aXrRight, s_aXrPos, s_fXrFovY);
          if (XrEyes.bOk)
+         {
+            float aOrbF[3];
+            float aOrbR[3];
+            float aOrbU[3];
+            float aFwd[3] = { static_cast<float> (XrEyes.HeadCam.dv3Direction.dX), static_cast<float> (XrEyes.HeadCam.dv3Direction.dY), static_cast<float> (XrEyes.HeadCam.dv3Direction.dZ) };
+            float aUp[3]  = { static_cast<float> (XrEyes.HeadCam.dv3Up.dX), static_cast<float> (XrEyes.HeadCam.dv3Up.dY), static_cast<float> (XrEyes.HeadCam.dv3Up.dZ) };
+
+            Xr_OrbitBasis (View, aOrbF, aOrbR, aOrbU);
+            s_aXrHeadFwd[0] = Xr_VecDot (aOrbR, aFwd);
+            s_aXrHeadFwd[1] = Xr_VecDot (aOrbU, aFwd);
+            s_aXrHeadFwd[2] = Xr_VecDot (aOrbF, aFwd);
+            s_aXrHeadUp[0]  = Xr_VecDot (aOrbR, aUp);
+            s_aXrHeadUp[1]  = Xr_VecDot (aOrbU, aUp);
+            s_aXrHeadUp[2]  = Xr_VecDot (aOrbF, aUp);
+            s_bXrHead       = true;
+
             Camera = XrEyes.HeadCam;
+         }
       }
 
       // Camera basis in world metres, for the host to turn a screen pixel into
