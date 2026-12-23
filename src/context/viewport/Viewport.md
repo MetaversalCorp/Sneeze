@@ -229,7 +229,11 @@ factors, optional decoded RGBA8 base-color, emissive, metallic-roughness, normal
 glTF `wrapS`/`wrapT`, default REPEAT, plus mag filter and a Filament `KHR_texture_transform` UV matrix), `nTextureTexCoord` / `nEmissiveTexCoord` (0 or 1), `bUnlit` (`KHR_materials_unlit` without MToon), `bDoubleSided` (glTF `doubleSided`, default false), `eAlpha` (`kOPAQUE` / `kMASK` / `kBLEND`) with `fAlphaCutoff` for MASK, and a stable instance
 identity (`pInstanceOwner` = the scene `NODE*`, `nDrawIx` = slot in that node's
 `GLTF_RENDER_MODEL::aMesh`). The caller owns the backing storage for the
-lifetime of the submission (same contract as `PANEL_DATA`).
+lifetime of the submission (same contract as `PANEL_DATA`). `Mesh_IsDrawable`
+says which draws the renderer draws: any with positions except a rigid draw
+whose vertices all sit on one point, which shows nothing and whose empty box
+Filament refuses (streamed 3D tiles carry them). The compositor uses the same
+test for the tile draws it submits and waits on.
 
 Planetary rings use the same path: the compositor's ring cache (`RING_CACHE`)
 owns a unit annulus from `GenerateUnitRing` (`UVSphere.cpp`: outer radius 1,

@@ -199,6 +199,11 @@ namespace SNEEZE
       bool                                                  bTile           = false;     // 3D Tiles ground, admitted ahead of other meshes
    };
 
+   // A draw the renderer draws. A rigid draw whose vertices all sit on one
+   // point is not one: it shows nothing, and a renderer may refuse its empty
+   // box. Streamed 3D tiles carry them.
+   bool Mesh_IsDrawable (const MESH_DATA& Mesh_Data);
+
    // One cut prism in world metres, taken from a resident node's Cut and frame.
    struct CUT_PRISM
    {

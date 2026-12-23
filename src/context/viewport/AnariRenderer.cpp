@@ -2187,11 +2187,6 @@ namespace
       }
    }
 
-   bool Mesh_IsDrawable (const MESH_DATA& Mesh_Data)
-   {
-      return Mesh_Data.pfPosition  &&  Mesh_Data.uCount_Vertex > 0;
-   }
-
    void Mesh_DrawMap (const std::vector<MESH_DATA>& aMesh_Data, std::unordered_map<MESH_INSTANCE_KEY, const MESH_DATA*, MESH_INSTANCE_KEY_HASH>& mapDraw)
    {
       mapDraw.reserve (aMesh_Data.size ());

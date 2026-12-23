@@ -439,6 +439,17 @@ public:
 
 
 // ===========================================================================
+// MESH_DATA
+// ===========================================================================
+
+bool SNEEZE::Mesh_IsDrawable (const MESH_DATA& Mesh_Data)
+{
+   bool bPoint = Mesh_Data.bBound  &&  Mesh_Data.nSkin < 0  &&  Mesh_Data.aBoundMin[0] == Mesh_Data.aBoundMax[0]  &&  Mesh_Data.aBoundMin[1] == Mesh_Data.aBoundMax[1]  &&  Mesh_Data.aBoundMin[2] == Mesh_Data.aBoundMax[2];
+
+   return Mesh_Data.pfPosition  &&  Mesh_Data.uCount_Vertex > 0  &&  !bPoint;
+}
+
+// ===========================================================================
 // VIEWPORT
 // ===========================================================================
 

@@ -2399,7 +2399,8 @@ struct TILE_QUERY
 };
 
 // Every draw of a loaded tile, as Tileset_Emit submits it, is in the
-// renderer's scene. A draw clipped away entirely, or skinned, is not counted.
+// renderer's scene. A draw clipped away entirely, not drawable, or skinned, is
+// not counted.
 static bool Tile_OnScreen (const VIEWPORT::COMPOSITOR_STATE::TILE_HOLD& Tile, const VIEWPORT::RENDERER* pRenderer, const NODE* pNode)
 {
    bool bShown = true;
@@ -2418,7 +2419,7 @@ static bool Tile_OnScreen (const VIEWPORT::COMPOSITOR_STATE::TILE_HOLD& Tile, co
          if (nMesh < Tile.aCut.size ()  &&  Tile.aCut[nMesh]  &&  Tile.aCut[nMesh]->bCut)
             pSrc = &Tile.aCut[nMesh]->Mesh;
 
-         if (pSrc->nSkin < 0  &&  pSrc->pfPosition  &&  pSrc->uCount_Vertex > 0  &&  !pRenderer->Mesh_Shown (pNode, Tile.aDrawIx[nMesh]))
+         if (pSrc->nSkin < 0  &&  Mesh_IsDrawable (*pSrc)  &&  !pRenderer->Mesh_Shown (pNode, Tile.aDrawIx[nMesh]))
             bShown = false;
       }
    }
@@ -2761,7 +2762,7 @@ static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset
                mb.pSrc = &Tile.aCut[nMesh]->Mesh;
          }
 
-         if (mb.pSrc->pfPosition  &&  mb.pSrc->uCount_Vertex > 0)
+         if (Mesh_IsDrawable (*mb.pSrc))
             aMesh.push_back (mb);
          nMesh++;
       }
