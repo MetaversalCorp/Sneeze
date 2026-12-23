@@ -305,13 +305,16 @@ namespace
    // Screen-space distance. The gap to the volume is 0 once the eye is inside
    // it, which would refine to the leaves from any height. Above a body the
    // altitude is used when it is greater, so the coarser tile stays until the
-   // eye is nearer the ground. At the ground the altitude is 0.
-   static double Sse_Distance (double dGap, double dAltitude)
+   // eye is nearer the ground. At the ground the altitude is 0. The altitude is
+   // measured to the body's ellipsoid, not the terrain, so it never counts for
+   // more than the tile's own radius: a small tile holding the eye is within
+   // that radius of the ground whatever the ellipsoid says.
+   static double Sse_Distance (double dGap, double dAltitude, double dRadius)
    {
       double dDist = dGap;
 
       if (dAltitude >= 0.0  &&  dAltitude > dDist)
-         dDist = dAltitude;
+         dDist = std::max (dGap, std::min (dAltitude, dRadius));
       if (dDist < 1.0e-7)
          dDist = 1.0e-7;
 
@@ -600,7 +603,7 @@ namespace
          if (!Tileset.bError_Metres)
             dError *= Mat4_MaxScale (mVolume);
          if (dError > 0.0  &&  Sel.pdp3Eye != nullptr)
-            dSse = dError * Sel.dPixelPerRad / Sse_Distance (dDist, Sel.dAltitude);
+            dSse = dError * Sel.dPixelPerRad / Sse_Distance (dDist, Sel.dAltitude, dRadius);
 
          if (!Past_Horizon (Sel, dp3Center, dRadius))
          {
@@ -1249,7 +1252,7 @@ void SNEEZE::Tileset_Select (const TILESET& Tileset, const DMATRIX44& mNode, con
       if (Tileset.bError_Metres  &&  Tileset.dGeometricError >= 0.0  &&  pdp3Eye != nullptr)
       {
          const double dDist = std::max (0.0, pdp3Eye->Distance (dp3Center) - dRadius);
-         const double dSse  = Tileset.dGeometricError * dPixelPerRad / Sse_Distance (dDist, dAltitude);
+         const double dSse  = Tileset.dGeometricError * dPixelPerRad / Sse_Distance (dDist, dAltitude, dRadius);
 
          bHide = dSse <= Sel.dSseMax;
       }
