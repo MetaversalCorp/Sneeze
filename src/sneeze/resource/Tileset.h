@@ -96,8 +96,20 @@
 // replace it (a few new meshes a frame). It is lowered towards the tileset
 // origin by a fraction of its own radius, between TILESET_LINGER_DROP_MIN_M
 // and TILESET_LINGER_DROP_MAX_M, so the new tile covers it without the two
-// surfaces fighting.
+// surfaces fighting. While a tile the selection draws is not yet on screen
+// (another fabric's upload can hold the renderer's queue for seconds), it
+// stays up to TILESET_LINGER_STREAM_FRAMES instead, so the ground does not
+// open while its replacement waits. A replaced tile that never reached the
+// screen does not linger.
 #define TILESET_LINGER_FRAMES      32
+#define TILESET_LINGER_STREAM_FRAMES 1800
+// Frames a newly selected tile holds back refinement past it while the
+// renderer has not shown it (see fnShown), in case some draw of it never is.
+#define TILESET_SHOW_WAIT_FRAMES   240
+// Tiles a new or moved cut is clipped into per frame, counting only tiles it
+// touches. The rest keep their current draw until their turn, so a cut does
+// not stall a frame re-clipping and re-uploading every tile at once.
+#define TILESET_CUT_PER_FRAME      4
 #define TILESET_LINGER_DROP_FRAC   0.001
 #define TILESET_LINGER_DROP_MIN_M  0.15
 #define TILESET_LINGER_DROP_MAX_M  1.5
@@ -202,7 +214,11 @@ namespace SNEEZE
    // bKeepReplaced asks for a replaced parent while its children are drawn, so
    // a child that has not arrived can fall back to it. Pass false once those
    // children have been admitted.
-   void Tileset_Select (const TILESET& Tileset, const ECLIPS3::DMATRIX44& mNode, const ECLIPS3::DPOINT3* pdp3Eye, double dPixelPerRad, double dOccluder, double dAltitude, const TILESET_FRUSTUM* pFrustum, FN_TILESET_CONTENT fnContent, FN_TILESET_HELD fnHeld, void* pUser, std::vector<TILESET_DRAW>& aDraw, double* pdReach, bool bKeepReplaced);
+   // fnShown reports false for a content URL that was drawn and is not yet on
+   // screen. A replacing tile so reported is not refined past until it is, so
+   // what stands in for the level still on its way is the level just above it,
+   // never an older and much coarser one. It may be null.
+   void Tileset_Select (const TILESET& Tileset, const ECLIPS3::DMATRIX44& mNode, const ECLIPS3::DPOINT3* pdp3Eye, double dPixelPerRad, double dOccluder, double dAltitude, const TILESET_FRUSTUM* pFrustum, FN_TILESET_CONTENT fnContent, FN_TILESET_HELD fnHeld, FN_TILESET_HELD fnShown, void* pUser, std::vector<TILESET_DRAW>& aDraw, double* pdReach, bool bKeepReplaced);
 
    // Splits a b3dm payload (3D Tiles batched model: header, feature table,
    // batch table, then a GLB). pGlb points into pData. mPlacement is the

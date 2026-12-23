@@ -47,6 +47,7 @@
 #include "scene/RmcObject.h"
 #include "ui/Ui_Context.h"
 #include <anari/anari.h>
+#include <algorithm>
 #include <unordered_set>
 
 #define ANARI_RENDERER_TYPE ANARI_DATA_TYPE_DEFINE(514)
@@ -545,6 +546,8 @@ struct RENDERER::ANARI::SCENE_STATE
    std::vector<BOX_ENTRY>    aBox_Entry;
    std::vector<PANEL_ENTRY>  aPanel_Entry;
    std::vector<MESH_ENTRY>   aMesh_Entry;
+   // The rigid draws in aMesh_Entry, by owner and draw index (Mesh_Shown).
+   std::unordered_map<const void*, std::unordered_set<uint32_t>> mapShown;
    std::unordered_map<TEXTURE_KEY, TEXTURE_ENTRY, TEXTURE_KEY_HASH> mapTexture;
    std::unordered_map<MESH_GEOMETRY_KEY, MESH_GEOMETRY_GPU, MESH_GEOMETRY_KEY_HASH> mapGeometry;
    std::unordered_map<MESH_GROUP_KEY, MESH_GROUP_GPU, MESH_GROUP_KEY_HASH> mapGroup;
@@ -987,6 +990,20 @@ void RENDERER::ANARI::SubmitPanels (const std::vector<PANEL_DATA>& aPanel_Data)
 void RENDERER::ANARI::SubmitMeshes (const std::vector<MESH_DATA>& aMesh_Data)
 {
    m_aMesh_Data.insert (m_aMesh_Data.end (), aMesh_Data.begin (), aMesh_Data.end ());
+}
+
+bool RENDERER::ANARI::Mesh_Shown (const void* pOwner, uint32_t nDrawIx) const
+{
+   bool bShown = false;
+
+   if (m_pSceneState)
+   {
+      auto it = m_pSceneState->mapShown.find (pOwner);
+
+      bShown = it != m_pSceneState->mapShown.end ()  &&  it->second.count (nDrawIx) != 0;
+   }
+
+   return bShown;
 }
 
 // Incremental instance sync: adding or removing a glTF mesh (or a box/panel)
@@ -1867,6 +1884,18 @@ namespace
 
    void MeshEntry_Retire (SCENE_STATE& S, SCENE_STATE::MESH_ENTRY& Mesh_Entry)
    {
+      if (Mesh_Entry.pInstance  &&  Mesh_Entry.nSkin < 0)
+      {
+         auto it = S.mapShown.find (Mesh_Entry.pInstanceOwner);
+
+         if (it != S.mapShown.end ())
+         {
+            it->second.erase (Mesh_Entry.nDrawIx);
+            if (it->second.empty ())
+               S.mapShown.erase (it);
+         }
+      }
+
       MeshEntry_ReleaseSurfaces (S, Mesh_Entry);
       if (Mesh_Entry.pInstanceOwner  &&  Mesh_Entry.nSkin >= 0  &&  Mesh_Entry.pBoneArray)
          BoneGpu_Release (S, Mesh_Entry.pInstanceOwner, Mesh_Entry.nSkin);
@@ -1918,6 +1947,8 @@ namespace
             }
             anariCommitParameters (pDevice, Mesh_Entry.pInstance);
             Mesh_Entry.mComm = Mesh_Data.mWorld;
+            if (Mesh_Entry.nSkin < 0)
+               S.mapShown[Mesh_Entry.pInstanceOwner].insert (Mesh_Entry.nDrawIx);
          }
          else
          {
@@ -2663,6 +2694,9 @@ namespace
       bSkinCreate = false;
 
       Mesh_Cluster (aMesh_Data, aCluster);
+      // Ground first, so a heavy fabric upload cannot keep the tiles that
+      // replace a coarser one waiting while the ground under it opens.
+      std::stable_partition (aCluster.begin (), aCluster.end (), [] (const MESH_CLUSTER& Cluster) { return Cluster.aDraw[0]->bTile; });
       nPendingUnique   = Mesh_PendingUnique (S, aMesh_Data);
       nPendingInstance = Mesh_PendingInstance (S, aCluster);
       Mesh_AdmitAdjust (dLastDisplaySeconds, bLastPresented, nAdmitCreatesLast, nPendingUnique, nPendingInstance, nAdmitGeometry, nAdmitInstance);
@@ -3793,6 +3827,7 @@ void RENDERER::ANARI::ReleaseScene ()
    for (SCENE_STATE::MESH_ENTRY& Mesh_Entry : S.aMesh_Entry)
       MeshEntry_Retire (S, Mesh_Entry);
    S.aMesh_Entry.clear ();
+   S.mapShown.clear ();
 
    // MeshEntry_Retire drops group/geometry/texture refs. Force-clear anything
    // left behind if a refcount drifted, so teardown never leaves live GPU

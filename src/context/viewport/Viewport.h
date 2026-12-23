@@ -196,6 +196,7 @@ namespace SNEEZE
       float                                                 aBoundMin[3]    = { 0.0f, 0.0f, 0.0f };
       float                                                 aBoundMax[3]    = { 0.0f, 0.0f, 0.0f };
       bool                                                  bBound          = false;
+      bool                                                  bTile           = false;     // 3D Tiles ground, admitted ahead of other meshes
    };
 
    // One cut prism in world metres, taken from a resident node's Cut and frame.
@@ -415,6 +416,9 @@ namespace SNEEZE
       virtual void LoadElapsed   (double dSeconds) { (void) dSeconds; }
       virtual void DisplayElapsed (double dSeconds) { (void) dSeconds; }
       virtual bool Mesh_Streaming () const { return false; }
+      // A rigid draw (owner and draw index, as submitted) the renderer has
+      // admitted and is drawing.
+      virtual bool Mesh_Shown (const void* pOwner, uint32_t nDrawIx) const { (void) pOwner; (void) nDrawIx; return true; }
       virtual void EndFrame () = 0;
 
       // Forces a full scene rebuild on the next frame (e.g. after a scene swap).
@@ -578,6 +582,7 @@ namespace SNEEZE
          std::vector<uint32_t>                 aDrawIx;
          std::chrono::steady_clock::time_point tpAsked;
          uint64_t                              nFrameDrawn  = 0;
+         uint64_t                              nFrameSelected = 0;   // first frame of the current run as the selection
          ECLIPS3::DMATRIX44                    mDrawn       = {};
          bool                                  bDrawnZUp    = false;
          uint64_t                              qwCut        = 0;
@@ -591,6 +596,14 @@ namespace SNEEZE
       // was not asked for, same as m_mapHold. Nodes are compared, never dereferenced.
       std::unordered_map<const NODE*, std::unordered_map<std::string, RESOURCE_HOLD>> m_mapHold_External;
       uint32_t                                                                       m_nTileDraw_Next = 1;
+      // Tiles already on screen a cut may still clip this frame
+      // (TILESET_CUT_PER_FRAME), refilled the first time one asks in a frame.
+      uint64_t                                                                       m_nFrame_Cut     = 0;
+      uint32_t                                                                       m_nCut_Left      = 0;
+      // Per tileset node, the last frame every tile it selected was on screen.
+      // A tile replaced before then has been covered and lingers no longer
+      // than TILESET_LINGER_FRAMES. Dropped with the node's m_mapHold_Tile.
+      std::unordered_map<const NODE*, uint64_t>                                      m_mapTile_Shown;
    };
 }
 

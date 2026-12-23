@@ -791,7 +791,15 @@ the ground only their edges face the eye.
 
 The renderer admits only a few new meshes a frame, so a tile can be ready
 before it is on screen. A tile that was drawn and is no longer selected stays
-drawn for `TILESET_LINGER_FRAMES` (32) frames, on the tileset node's
+drawn for `TILESET_LINGER_FRAMES` (32) frames, or up to
+`TILESET_LINGER_STREAM_FRAMES` (1800) while a tile the selection draws is not
+yet on screen (`RENDERER::Mesh_Shown`), so a heavy fabric upload holding the
+queue does not open the ground. A replaced tile that never reached the screen
+does not linger. A selected tile not yet on screen is not refined past
+(`Tileset_Select`'s `fnShown`, for up to `TILESET_SHOW_WAIT_FRAMES`), so what
+stands in for a level on its way is its parent, never an older, much coarser
+tile. Tile draws are flagged `bTile` and the renderer admits them ahead of
+other meshes. A lingering tile is drawn on the tileset node's
 current transform so a turning or rescaled parent carries it along, lowered
 towards the tileset origin by `TILESET_LINGER_DROP_FRAC` (0.001) of its own
 radius as it is now, and at least `TILESET_LINGER_DROP_MIN_M` (0.15 m) and
@@ -826,7 +834,10 @@ each cut, and the cuts themselves, stay the same, because the renderer keys
 geometry by pointer. A parent that turns, such as Earth, moves the tile and
 the cut together, so the relative pose holds and the clip is reused. Coarse
 parents and lingering tiles are clipped too, so an unclipped parent cannot
-fill the hole. The replacement mesh is an ordinary model draw and is not
+fill the hole. When a cut appears or changes, tiles already on screen are
+re-clipped at most `TILESET_CUT_PER_FRAME` (4) touched tiles a frame and keep
+their current draw until then; a tile not yet on screen is clipped at once so
+it never uploads twice. The replacement mesh is an ordinary model draw and is not
 clipped. Stored tile models stay uncut.
 
 Holds live in `m_mapHold_Tile`, per node and then per URL, each with its

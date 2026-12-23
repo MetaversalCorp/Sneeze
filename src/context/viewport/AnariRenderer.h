@@ -64,6 +64,7 @@ namespace SNEEZE
       void LoadElapsed   (double dSeconds) override { m_dLoadElapsed = dSeconds; }
       void DisplayElapsed (double dSeconds) override { m_dLastDisplaySeconds = dSeconds; }
       bool Mesh_Streaming () const override { return m_nPendingUnique > 0  ||  m_nPendingInstance > 0; }
+      bool Mesh_Shown    (const void* pOwner, uint32_t nDrawIx) const override;
       void BeginFrame    () override;
       void EndFrame      () override;
 

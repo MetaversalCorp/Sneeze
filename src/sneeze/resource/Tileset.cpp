@@ -296,6 +296,7 @@ namespace
       bool                                                         bKeepReplaced;  // keep a replaced parent loaded while its children are admitted
       FN_TILESET_CONTENT                                           fnContent;
       FN_TILESET_HELD                                              fnHeld;
+      FN_TILESET_HELD                                              fnShown;
       void*                                                        pUser;
       std::vector<TILESET_DRAW>*                                   paDraw;
       std::unordered_map<const TILESET*, std::vector<int8_t>>      mapHeld;    // Tree_Held per tile this frame: -1 unknown, 0, 1
@@ -493,6 +494,20 @@ namespace
       // otherwise an empty root would hide every GLB under it.
       bRefine = !Tile.aChild.empty ()  &&  (dSse > dCut  ||  Tile.aContent.empty ());
 
+      // A replacing tile still on its way to the screen is not stepped past.
+      // Its parent lingers under it meanwhile, one level coarser. Its
+      // children are still visited, so they load in the meantime.
+      bool bWait = false;
+
+      if (bRefine  &&  !Tile.bAdditive  &&  Sel.fnShown != nullptr)
+      {
+         for (const std::string& sUrl : Tile.aContent)
+         {
+            if (!bWait  &&  !Sel.fnShown (sUrl, Sel.pUser))
+               bWait = true;
+         }
+      }
+
       if (bRefine  &&  Tile.bAdditive)
       {
          bool bSelf = true;
@@ -522,7 +537,7 @@ namespace
                bChildren = false;
          }
 
-         if (!bChildren)
+         if (!bChildren  ||  bWait)
          {
             Sel.paDraw->erase (Sel.paDraw->begin () + static_cast<std::ptrdiff_t> (nMark), Sel.paDraw->end ());
 
@@ -1181,7 +1196,7 @@ eTILESET_PARSE SNEEZE::Tileset_Load (const uint8_t* pData, size_t nLen, const st
    return eResult;
 }
 
-void SNEEZE::Tileset_Select (const TILESET& Tileset, const DMATRIX44& mNode, const DPOINT3* pdp3Eye, double dPixelPerRad, double dOccluder, double dAltitude, const TILESET_FRUSTUM* pFrustum, FN_TILESET_CONTENT fnContent, FN_TILESET_HELD fnHeld, void* pUser, std::vector<TILESET_DRAW>& aDraw, double* pdReach, bool bKeepReplaced)
+void SNEEZE::Tileset_Select (const TILESET& Tileset, const DMATRIX44& mNode, const DPOINT3* pdp3Eye, double dPixelPerRad, double dOccluder, double dAltitude, const TILESET_FRUSTUM* pFrustum, FN_TILESET_CONTENT fnContent, FN_TILESET_HELD fnHeld, FN_TILESET_HELD fnShown, void* pUser, std::vector<TILESET_DRAW>& aDraw, double* pdReach, bool bKeepReplaced)
 {
    if (pdReach)
       *pdReach = 0.0;
@@ -1212,6 +1227,7 @@ void SNEEZE::Tileset_Select (const TILESET& Tileset, const DMATRIX44& mNode, con
       Sel.bKeepReplaced = bKeepReplaced;
       Sel.fnContent    = nullptr;
       Sel.fnHeld       = fnHeld;
+      Sel.fnShown      = fnShown;
       Sel.pUser        = pUser;
       if (pdp3Eye != nullptr)
       {

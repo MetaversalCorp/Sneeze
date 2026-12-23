@@ -1095,6 +1095,7 @@ struct MESH_BUILD
    const MESH_DATA* pSrc;
    const void*      pInstanceOwner;   // NODE* that placed this draw
    uint32_t         nDrawIx;
+   bool             bTile = false;    // 3D Tiles ground
 };
 
 // A resident node's cut, gathered during traversal. The prism is the node's
@@ -2393,7 +2394,37 @@ struct TILE_QUERY
    TILE_HOLD_MAP*                         pmapHold;
    std::chrono::steady_clock::time_point  tpNow;
    std::vector<TILE_CANDIDATE>            aCandidate;
+   const VIEWPORT::RENDERER*              pRenderer;
+   const NODE*                            pNode;
 };
+
+// Every draw of a loaded tile, as Tileset_Emit submits it, is in the
+// renderer's scene. A draw clipped away entirely, or skinned, is not counted.
+static bool Tile_OnScreen (const VIEWPORT::COMPOSITOR_STATE::TILE_HOLD& Tile, const VIEWPORT::RENDERER* pRenderer, const NODE* pNode)
+{
+   bool bShown = true;
+
+   if (pRenderer  &&  Tile.Hold.pResource  &&  Tile.Hold.pResource->eKind == kRESOURCE_KIND_MODEL  &&  Tile.Hold.pResource->pModel)
+   {
+      const GLTF_RENDER_MODEL* pModel = Tile.Hold.pResource->pModel;
+
+      if (Tile.aDrawIx.size () < pModel->aMesh.size ())
+         bShown = false;
+
+      for (size_t nMesh = 0; bShown  &&  nMesh < pModel->aMesh.size (); nMesh++)
+      {
+         const MESH_DATA* pSrc = &pModel->aMesh[nMesh];
+
+         if (nMesh < Tile.aCut.size ()  &&  Tile.aCut[nMesh]  &&  Tile.aCut[nMesh]->bCut)
+            pSrc = &Tile.aCut[nMesh]->Mesh;
+
+         if (pSrc->nSkin < 0  &&  pSrc->pfPosition  &&  pSrc->uCount_Vertex > 0  &&  !pRenderer->Mesh_Shown (pNode, Tile.aDrawIx[nMesh]))
+            bShown = false;
+      }
+   }
+
+   return bShown;
+}
 
 // A URL this node already holds is asked again; any other is a candidate,
 // started after the walk if the node has a load slot free for it.
@@ -2442,6 +2473,26 @@ static bool Tile_Held (const std::string& sUrl, void* pUser)
       bHeld = true;
 
    return bHeld;
+}
+
+// False only for a tile that was the selection last frame, for less than
+// TILESET_SHOW_WAIT_FRAMES, and is not yet on screen.
+static bool Tile_Shown (const std::string& sUrl, void* pUser)
+{
+   TILE_QUERY*             pQuery = static_cast<TILE_QUERY*> (pUser);
+   TILE_HOLD_MAP::iterator it     = pQuery->pmapHold->find (sUrl);
+   bool                    bShown = true;
+
+   if (it != pQuery->pmapHold->end ())
+   {
+      const VIEWPORT::COMPOSITOR_STATE::TILE_HOLD& Tile   = it->second;
+      const uint64_t                               nFrame = pQuery->pState->m_nFrame;
+
+      if (Tile.nFrameDrawn != 0  &&  Tile.nFrameDrawn + 1 == nFrame  &&  nFrame - Tile.nFrameSelected <= TILESET_SHOW_WAIT_FRAMES)
+         bShown = Tile_OnScreen (Tile, pQuery->pRenderer, pQuery->pNode);
+   }
+
+   return bShown;
 }
 
 // The view frustum in world metres: four side planes through the eye and a
@@ -2579,7 +2630,7 @@ static void Session_Recover (VIEWPORT::COMPOSITOR_STATE& rState, RESOURCE_MANAGE
 // it is still wanted. New loads start nearest first, while fewer than
 // TILESET_LOAD_MAX of this node's are loading. A sibling just outside the
 // view counts against that cap, so in-view tiles take the slots first.
-static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset, VIEWPORT::COMPOSITOR_STATE& rState, RESOURCE_MANAGER* pResource_Manager, bool bStreaming, const DPOINT3& dp3Eye, double dPixelPerRad, double dAltitude, const TILESET_FRUSTUM* pFrustum, const std::vector<CUT_PRISM>& aCut, std::vector<MESH_BUILD>& aMesh, double& dMaxReach)
+static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset, VIEWPORT::COMPOSITOR_STATE& rState, RESOURCE_MANAGER* pResource_Manager, const VIEWPORT::RENDERER* pRenderer, bool bStreaming, const DPOINT3& dp3Eye, double dPixelPerRad, double dAltitude, const TILESET_FRUSTUM* pFrustum, const std::vector<CUT_PRISM>& aCut, std::vector<MESH_BUILD>& aMesh, double& dMaxReach)
 {
    NODE*          pNode      = Model_Build.pNode;
    FABRIC*        pFabric    = pNode->Fabric ();
@@ -2595,8 +2646,10 @@ static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset
    Query.pCache   = pContainer ? pContainer->Cache () : nullptr;
    Query.pmapHold = &mapHold;
    Query.tpNow    = std::chrono::steady_clock::now ();
+   Query.pRenderer = pRenderer;
+   Query.pNode    = pNode;
 
-   Tileset_Select (Tileset, Model_Build.mWorld, &dp3Eye, dPixelPerRad, Body_Occluder (pNode), dAltitude, pFrustum, Tile_Content, Tile_Held, &Query, aDraw, &dReach, bStreaming);
+   Tileset_Select (Tileset, Model_Build.mWorld, &dp3Eye, dPixelPerRad, Body_Occluder (pNode), dAltitude, pFrustum, Tile_Content, Tile_Held, Tile_Shown, &Query, aDraw, &dReach, bStreaming);
    if (dReach > dMaxReach)
       dMaxReach = dReach;
 
@@ -2651,6 +2704,7 @@ static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset
          mb.pSrc           = &draw;
          mb.pInstanceOwner = (draw.nSkin >= 0) ? nullptr : pNode;
          mb.nDrawIx        = Tile.aDrawIx[nMesh];
+         mb.bTile          = true;
 
          if (!aCut.empty ())
          {
@@ -2659,8 +2713,27 @@ static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset
 
             Cut_Relative (mTile, aCut, aCutRel);
 
-            if (Tile.qwCut != qwCut  ||  Tile.aCut.size () != pModel->aMesh.size ()  ||  Cut_Moved (Tile.aCutRel, aCutRel))
+            bool bRecut  = Tile.qwCut != qwCut  ||  Tile.aCut.size () != pModel->aMesh.size ()  ||  Cut_Moved (Tile.aCutRel, aCutRel);
+            bool bBudget = false;
+
+            // A tile not on screen is clipped at once, so it never uploads
+            // uncut and then again cut.
+            if (bRecut  &&  Tile.nFrameDrawn != 0  &&  pRenderer  &&  Tile_OnScreen (Tile, pRenderer, pNode))
             {
+               if (rState.m_nFrame_Cut != rState.m_nFrame)
+               {
+                  rState.m_nFrame_Cut = rState.m_nFrame;
+                  rState.m_nCut_Left  = TILESET_CUT_PER_FRAME;
+               }
+               bBudget = true;
+               if (rState.m_nCut_Left == 0)
+                  bRecut = false;
+            }
+
+            if (bRecut)
+            {
+               bool bTouched = false;
+
                Tile.aCut.clear ();
                Tile.aCut.resize (pModel->aMesh.size ());
                Tile.qwCut   = qwCut;
@@ -2676,7 +2749,12 @@ static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset
                   mWorld_Cut = mTile * mLocal_Cut;
                   Tile.aCut[nCut] = std::make_unique<CUT_MESH> ();
                   Cut_Mesh (pModel->aMesh[nCut], mWorld_Cut, aCut, *Tile.aCut[nCut]);
+                  if (Tile.aCut[nCut]->bCut)
+                     bTouched = true;
                }
+
+               if (bBudget  &&  bTouched)
+                  rState.m_nCut_Left--;
             }
 
             if (nMesh < Tile.aCut.size ()  &&  Tile.aCut[nMesh]  &&  Tile.aCut[nMesh]->bCut)
@@ -2699,6 +2777,8 @@ static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset
       return Tile.Hold.pResource != nullptr  &&  Tile.Hold.pResource->eKind == kRESOURCE_KIND_MODEL  &&  Tile.Hold.pResource->pModel != nullptr;
    };
 
+   bool bPending = false;
+
    for (const TILESET_DRAW& Draw : aDraw)
    {
       TILE_HOLD_MAP::iterator it = mapHold.find (Draw.sUrl);
@@ -2709,6 +2789,10 @@ static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset
          DMATRIX44                              mTile = Draw.bContentZUp ? (Draw.mWorld * Mat4_Gltf_ZUp_Inverse ()) : Draw.mWorld;
 
          Emit (Tile, mTile);
+         if (Tile.nFrameDrawn == 0  ||  Tile.nFrameDrawn + 1 != rState.m_nFrame)
+            Tile.nFrameSelected = rState.m_nFrame;
+         if (!bPending  &&  !Tile_OnScreen (Tile, pRenderer, pNode))
+            bPending = true;
          Tile.nFrameDrawn  = rState.m_nFrame;
          // Relative to the tileset node. The node turns with its parent, and a
          // world matrix saved from this frame would stay put while the Earth
@@ -2726,11 +2810,18 @@ static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset
    // moves by exactly the drop, whatever the body's size.
    const DPOINT3 dp3Origin = { Model_Build.mWorld.adElement[12], Model_Build.mWorld.adElement[13], Model_Build.mWorld.adElement[14] };
 
+   uint64_t& nAllShown = rState.m_mapTile_Shown[pNode];
+
+   if (!bPending)
+      nAllShown = rState.m_nFrame;
+
    for (std::pair<const std::string, VIEWPORT::COMPOSITOR_STATE::TILE_HOLD>& Entry : mapHold)
    {
       VIEWPORT::COMPOSITOR_STATE::TILE_HOLD& Tile = Entry.second;
+      const uint64_t                         nAge = rState.m_nFrame - Tile.nFrameDrawn;
+      const bool                             bLinger = nAge <= TILESET_LINGER_FRAMES  ||  (nAge <= TILESET_LINGER_STREAM_FRAMES  &&  nAllShown <= Tile.nFrameDrawn);
 
-      if (Tile.nFrameDrawn != 0  &&  Tile.nFrameDrawn != rState.m_nFrame  &&  rState.m_nFrame - Tile.nFrameDrawn <= TILESET_LINGER_FRAMES  &&  Loaded (Tile))
+      if (Tile.nFrameDrawn != 0  &&  Tile.nFrameDrawn != rState.m_nFrame  &&  bLinger  &&  Loaded (Tile)  &&  Tile_OnScreen (Tile, pRenderer, pNode))
       {
          DMATRIX44 mHeld = Model_Build.mWorld * Tile.mDrawn;
          DMATRIX44 mTile = Tile.bDrawnZUp ? (mHeld * Mat4_Gltf_ZUp_Inverse ()) : mHeld;
@@ -2763,7 +2854,7 @@ static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset
    // are still being admitted, so a child that has not arrived can fall back
    // to it. Once the renderer has admitted the replacement, the parent is no
    // longer asked and joins the spare holds.
-   if (!bStreaming)
+   if (!bStreaming  &&  !bPending)
    {
       for (std::pair<const std::string, VIEWPORT::COMPOSITOR_STATE::TILE_HOLD>& Entry : mapHold)
       {
@@ -2904,7 +2995,7 @@ static void Model_Emit (const MODEL_BUILD& Model_Build, VIEWPORT::COMPOSITOR_STA
    }
 
    if (pResource  &&  pResource->eKind == kRESOURCE_KIND_TILESET  &&  pResource->pTileset != nullptr)
-      Tileset_Emit (Model_Build, *pResource->pTileset, rState, pResource_Manager, bStreaming, dp3Eye, dPixelPerRad, dAltitude, pFrustum, aCut, aMesh, dMaxReach);
+      Tileset_Emit (Model_Build, *pResource->pTileset, rState, pResource_Manager, pViewport ? pViewport->Renderer () : nullptr, bStreaming, dp3Eye, dPixelPerRad, dAltitude, pFrustum, aCut, aMesh, dMaxReach);
    else if (pResource  &&  pResource->eKind == kRESOURCE_KIND_MODEL)
    {
       const RESOURCE*    pRetarget = nullptr;
@@ -5671,6 +5762,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
          MESH_DATA mesh = *mb.pSrc;
          mesh.pInstanceOwner = mb.pInstanceOwner;
          mesh.nDrawIx        = mb.nDrawIx;
+         mesh.bTile          = mb.bTile;
          if (mesh.nSkin >= 0)
          {
             const NODE* pOwner = static_cast<const NODE*> (mb.pInstanceOwner);
@@ -5802,6 +5894,14 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
             itNode = rState.m_mapHold_Tile.erase (itNode);
          else
             ++itNode;
+      }
+
+      for (auto it = rState.m_mapTile_Shown.begin (); it != rState.m_mapTile_Shown.end ();)
+      {
+         if (rState.m_mapHold_Tile.count (it->first) == 0)
+            it = rState.m_mapTile_Shown.erase (it);
+         else
+            ++it;
       }
 
       nBytes_Tile = 0;
