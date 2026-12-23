@@ -3157,7 +3157,7 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
                break;
 
             case RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_DEBRIS:
-               bFrame = !static_cast<RMAP::MAP::MAP_OBJECT_CELESTIAL*> (pObj)->Ring (static_cast<uint8_t> (wfParent.nType), dInner, dOuter);
+               bFrame = !static_cast<RMAP::MAP::MAP_OBJECT_CELESTIAL*> (pObj)->Ring (dInner, dOuter);
                break;
 
             default:
@@ -3336,7 +3336,7 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
       double dRing_Outer;
       bool   bChildren_Walked = !bSkipChildren  &&  (pNode->Node_Count () > 0  ||  (pNode->Fabric_Attachment ()  &&  pNode->Fabric_Attachment ()->Node_Root ()));
       if (nType >= 0  &&  nType != RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_SURFACE  &&  wfChild.dSize > 0.0  &&  !bChildren_Walked
-      &&  !static_cast<RMAP::MAP::MAP_OBJECT_CELESTIAL*> (pObj)->Ring (static_cast<uint8_t> (wfParent.nType), dRing_Inner, dRing_Outer))
+      &&  !static_cast<RMAP::MAP::MAP_OBJECT_CELESTIAL*> (pObj)->Ring (dRing_Inner, dRing_Outer))
          aBound.push_back ({ dp3World, wfChild.dSize });
 
       // Every node's world position contributes to the scene's metre reach, so
@@ -3592,7 +3592,7 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
             // and outer radii, in its body's equatorial plane, textured by its
             // own radial strip. Until the texture arrives it draws nothing.
             RING_BUILD Ring_Build;
-            if (pCelestial->Ring (static_cast<uint8_t> (wfParent.nType), Ring_Build.dInner, Ring_Build.dOuter))
+            if (pCelestial->Ring (Ring_Build.dInner, Ring_Build.dOuter))
             {
                Ring_Build.qwKey  = Node_Key (pNode, 0);
                Ring_Build.mWorld = wfChild.mWorld;

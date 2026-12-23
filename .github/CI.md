@@ -6,7 +6,7 @@ if that cache misses, then Sneeze is compiled in that same job.
 
 ## Workflows
 
-- **`build-linux.yml`** - Build Linux. Push to `main`, pull requests, and a manual run. Calls the reusable Linux workflow, then Android
+- **`build-linux.yml`** - Build Linux. Manual run only. Calls the reusable Linux workflow, then Android. Push and pull request builds use `build-all.yml`
 - **`build-all.yml`** - Build All. Push to `main`, pull requests, and a manual run. Same Linux and Android jobs as Build Linux, and calls `build-macos.yml` so the same run publishes `linux-libs`, `android-libs`, and `macos-libs`
 - **`build-platform.yml`** - reusable workflow for Linux; runs the tiered dep build
 - **`build-macos.yml`** - macOS build called by `build-all.yml`. One runner restores or builds every dependency in tier order, then compiles Sneeze. A manual run is a one-off rebuild and defaults to `macos-15` and the universal Rust targets. It does not run on its own for a push. Its concurrency group is `Build macOS-<ref>`, separate from the caller, because a called workflow inherits the caller's `github.workflow` name

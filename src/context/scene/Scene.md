@@ -419,9 +419,9 @@ As a local transform (world = parent * local):
 | Kind | Types | Position | Rotation |
 |---|---|---|---|
 | System | `PLANETSYSTEM`, `MOONSYSTEM`, `DEBRISSYSTEM`, `SATELLITESYSTEM` | its orbit at the tick, `O (t) * ellipse`; with a spin (`dttxPeriod` set, `dA` = `dB` = 0), `Transform.Position` turned by the spin; `Transform.Position` as a plain offset when `dttxPeriod` is 0 | identity: the orbit's turning is not passed to the children; with a spin, the spin, as a surface's, so the children turn with it |
-| Body | `STAR`, `PLANET`, `MOON`, `DEBRIS` | none (the body sits at its system's origin) | `P (w, t) * Q0`: `Transform.Rotation` turned about the rate vector `w` in `Transform.Position` |
+| Body | `STAR`, `PLANET`, `MOON`, `DEBRIS`, `SATELLITE` | none (the body sits at its system's origin) | `P (w, t) * Q0`: `Transform.Rotation` turned about the rate vector `w` in `Transform.Position` |
 | Surface | `SURFACE` | none | the spin, `2 pi frac ((dttxOrigin + t) / dttxPeriod)` about +Z (negative period = retrograde) |
-| Anything else | up to `STARSYSTEM`, `SATELLITE`, `TRANSPORT` | `Transform.Position`, or an orbit in the `Transform.Rotation` plane when `dA` and `dttxPeriod` are set | `Transform.Rotation` |
+| Anything else | up to `STARSYSTEM`, `TRANSPORT` | `Transform.Position`, or an orbit in the `Transform.Rotation` plane when `dA` and `dttxPeriod` are set | `Transform.Rotation` |
 
 `OrbitOrientation (t)` is the orbit plane `O (t) = F * Rz (node) * Rx (inc) *
 Rz (arg)`: F turns +Z onto the node axis (`fBrightness`, `fReflectivity`, or +Z
@@ -440,10 +440,10 @@ over the massive child systems (unspread positions), with M the system's own
 `fMass` or else its children's sum. The compositor reaches the children through
 `fnChild`; the result is cached per (tick, child count) under a mutex.
 
-`Ring (bType_Parent, dInner, dOuter)` is true for a `DEBRIS` body sitting
-directly on a `PLANET` or `MOON` body: a flat annulus in that body's equatorial
-plane from `Orbit.dB` (inner) to `Orbit.dA` (outer), in metres, textured by its
-own resource, a radial strip with u = 0 at the inner edge.
+`Ring (dInner, dOuter)` is true for a `DEBRIS` body whose subtype is ring (1),
+whatever its parent: a flat annulus in its own XY plane from `Orbit.dB` (inner)
+to `Orbit.dA` (outer), in metres, textured by its own resource, a radial strip
+with u = 0 at the inner edge.
 
 A fabric's node tree is read by `MOCelestial_FromJson` (`RmcObject.cpp`). The
 node format and every key are defined by the MSF node-tree spec (SneezeDoc
