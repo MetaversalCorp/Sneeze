@@ -184,9 +184,11 @@ namespace SNEEZE
       //
       // The four nodes the view works from (often one and the same), the
       // eye's latitude / longitude / altitude and facing on Root's body, the
-      // eye and look direction in world and in Root's axes, and whether
-      // movement is halted and which way is up, published by the compositor
-      // so a host can read them from its own thread. Remove with MOVEMENT.
+      // eye and the camera's turn in the surface's and in the up node's axes
+      // (what a map service places an avatar by), the eye and look direction
+      // in world and in Root's axes, and whether movement is halted and which
+      // way is up, published by the compositor so a host can read them from
+      // its own thread. Remove with MOVEMENT.
 
       struct ANCHOR
       {
@@ -205,28 +207,31 @@ namespace SNEEZE
          ANCHOR            Anchor_Movement;            // the surface or bound whose distance sets the travel speed and wheel step
          ANCHOR            Anchor_Location;            // the surface of Root's body, which the values below are measured on, else that body; only when Root is a planet, moon, debris or satellite body, or anything under a body
 
-         bool              bLatLon           = false; // false without a location or when Root's body has no surface
-         double            dLatitude         = 0.0;   // radians, geodetic on the surface ellipsoid
-         double            dLongitude        = 0.0;   // radians, east of the body's +X
-         double            dAltitude         = 0.0;   // m, above sea level along the surface normal
-         double            dSeaLevel         = 0.0;   // m, from the body's centre to sea level (the surface ellipsoid) at that latitude and longitude
-         double            dPitch            = 0.0;   // radians, the look above (+) or below (-) the horizontal there
-         bool              bHeading          = false; // false when looking straight up or down, or at a pole
-         double            dHeading          = 0.0;   // radians, 0 to 2 pi from north (toward the body's +Z pole) through east
+         bool              bLatLon              = false; // false without a location or when Root's body has no surface
+         double            dLatitude            = 0.0;   // radians, geodetic on the surface ellipsoid
+         double            dLongitude           = 0.0;   // radians, east of the body's +X
+         double            dAltitude            = 0.0;   // m, above sea level along the surface normal
+         double            dSeaLevel            = 0.0;   // m, from the body's centre to sea level (the surface ellipsoid) at that latitude and longitude
+         double            dPitch               = 0.0;   // radians, the look above (+) or below (-) the horizontal there
+         bool              bHeading             = false; // false when looking straight up or down, or at a pole
+         double            dHeading             = 0.0;   // radians, 0 to 2 pi from north (toward the body's +Z pole) through east
 
-         bool              bEye_Location     = false;                    // false when Anchor_Location is not a surface
-         ECLIPS3::DVECTOR3 dv3Eye_Location   = { 0.0, 0.0, 0.0 };        // m, from the surface's origin (the body's centre) in its own axes
+         bool              bEye_Location        = false;                    // false when Anchor_Location is not a surface
+         ECLIPS3::DVECTOR3 dv3Eye_Location      = { 0.0, 0.0, 0.0 };        // m, from the surface's origin (the body's centre) in its own axes
+         ECLIPS3::DQUAT4   dq4Rotation_Location = { 0.0, 0.0, 0.0, 1.0, };  // the camera's turn in the surface's axes
+         ECLIPS3::DVECTOR3 dv3Eye_Up            = { 0.0, 0.0, 0.0 };        // m, from Anchor_Up's origin in its own axes; zero without Anchor_Up
+         ECLIPS3::DQUAT4   dq4Rotation_Up       = { 0.0, 0.0, 0.0, 1.0, };  // the camera's turn in Anchor_Up's axes
 
-         ECLIPS3::DPOINT3  dp3Eye            = { 0.0, 0.0, 0.0 };        // m, world
-         ECLIPS3::DVECTOR3 dv3Forward        = { 1.0, 0.0, 0.0 };        // unit look direction, world axes
-         ECLIPS3::DQUAT4   dq4Rotation       = { 0.0, 0.0, 0.0, 1.0, };  // the camera's turn from unrotated (+X forward, +Z top), world axes
-         ECLIPS3::DVECTOR3 dv3Eye_Local      = { 0.0, 0.0, 0.0 };        // m, from Root's origin in Root's own axes
-         ECLIPS3::DVECTOR3 dv3Forward_Local  = { 1.0, 0.0, 0.0 };        // look direction in Root's axes
-         ECLIPS3::DQUAT4   dq4Rotation_Local = { 0.0, 0.0, 0.0, 1.0, };  // the camera's turn in Root's axes
+         ECLIPS3::DPOINT3  dp3Eye               = { 0.0, 0.0, 0.0 };        // m, world
+         ECLIPS3::DVECTOR3 dv3Forward           = { 1.0, 0.0, 0.0 };        // unit look direction, world axes
+         ECLIPS3::DQUAT4   dq4Rotation          = { 0.0, 0.0, 0.0, 1.0, };  // the camera's turn from unrotated (+X forward, +Z top), world axes
+         ECLIPS3::DVECTOR3 dv3Eye_Local         = { 0.0, 0.0, 0.0 };        // m, from Root's origin in Root's own axes
+         ECLIPS3::DVECTOR3 dv3Forward_Local     = { 1.0, 0.0, 0.0 };        // look direction in Root's axes
+         ECLIPS3::DQUAT4   dq4Rotation_Local    = { 0.0, 0.0, 0.0, 1.0, };  // the camera's turn in Root's axes
 
-         bool              bHalted           = false;                    // movement waits for the user to accept a new up
-         ECLIPS3::DVECTOR3 dv3Up             = { 0.0, 0.0, 1.0 };        // the up frame's +Z, world axes
-         ECLIPS3::DVECTOR3 dv3Up_Local       = { 0.0, 0.0, 1.0 };        // the up frame's +Z in Root's axes
+         bool              bHalted              = false;                    // movement waits for the user to accept a new up
+         ECLIPS3::DVECTOR3 dv3Up                = { 0.0, 0.0, 1.0 };        // the up frame's +Z, world axes
+         ECLIPS3::DVECTOR3 dv3Up_Local          = { 0.0, 0.0, 1.0 };        // the up frame's +Z in Root's axes
       };
 
       // --- TEMPORARY rendering diagnostic snapshot ---

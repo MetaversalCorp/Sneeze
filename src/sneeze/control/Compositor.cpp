@@ -5329,9 +5329,23 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
             {
                DMATRIX33 dm33World_Surface = Mat4_OrientOnly (pSurface_Frame->mWorld).Cartesian ().Transpose ();
 
-               Position.bEye_Location   = true;
-               Position.dv3Eye_Location = dm33World_Surface * dv3Body;
+               Position.bEye_Location        = true;
+               Position.dv3Eye_Location      = dm33World_Surface * dv3Body;
+               Position.dq4Rotation_Location = Diag_Rotation (dm33World_Surface * View.m_dv3LookForward, dm33World_Surface * View.m_dv3LookUp);
             }
+         }
+
+         // Away from every surface a map service places the avatar by the eye
+         // in the axes of the node that says which way is up (a star system,
+         // a galaxy, the universe). Its frame is the walk's, as the eye's is.
+         if (Up.pSource)
+         {
+            DMATRIX33 dm33Walk_Up  = Mat4_OrientOnly (Up.pSource->mWorld).Cartesian ().Transpose ();
+            DMATRIX33 dm33World_Up = Up_Frame (Up).Transpose ();
+            DPOINT3   dp3Up        = { Up.pSource->mWorld.adElement[12], Up.pSource->mWorld.adElement[13], Up.pSource->mWorld.adElement[14] };
+
+            Position.dv3Eye_Up      = dm33Walk_Up * (dp3Eye - dp3Up);
+            Position.dq4Rotation_Up = Diag_Rotation (dm33World_Up * View.m_dv3LookForward, dm33World_Up * View.m_dv3LookUp);
          }
 
          Position.dp3Eye            = dp3Eye;
