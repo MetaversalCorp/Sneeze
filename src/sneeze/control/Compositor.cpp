@@ -516,10 +516,10 @@ static DMATRIX33 Mat4_Basis (const DMATRIX44& m)
    return DMATRIX33::Scale ({ dInv, dInv, dInv }) * m.Cartesian ();
 }
 
-// Ray against the panel quad. The quad is anchor + s * dv3AxisX + t * dv3AxisY
-// with s and t in [-0.5, 0.5] (the axes are the full width and height, and
-// the anchor is the centre). Accepts either face. dK is the ray distance.
-static bool Ray_Quad (const DPOINT3& dp3Origin, const DVECTOR3& dv3Dir, const DPOINT3& dp3Anchor, const DVECTOR3& dv3AxisX, const DVECTOR3& dv3AxisY, double& dK, double& dS, double& dT)
+// Ray against the panel quad. The quad is dp3Center + s * dv3AxisX + t * dv3AxisY
+// with s and t in [-0.5, 0.5] (the axes are the full width and height).
+// Accepts either face. dK is the ray distance.
+static bool Ray_Quad (const DPOINT3& dp3Origin, const DVECTOR3& dv3Dir, const DPOINT3& dp3Center, const DVECTOR3& dv3AxisX, const DVECTOR3& dv3AxisY, double& dK, double& dS, double& dT)
 {
    bool bHit = false;
    double dXX = dv3AxisX.Dot (dv3AxisX);
@@ -533,17 +533,17 @@ static bool Ray_Quad (const DPOINT3& dp3Origin, const DVECTOR3& dv3Dir, const DP
       if (std::fabs (dDen) > 1.0e-12)
       {
          DVECTOR3 dv3Off;
-         dv3Off.dX = dp3Anchor.dX - dp3Origin.dX;
-         dv3Off.dY = dp3Anchor.dY - dp3Origin.dY;
-         dv3Off.dZ = dp3Anchor.dZ - dp3Origin.dZ;
+         dv3Off.dX = dp3Center.dX - dp3Origin.dX;
+         dv3Off.dY = dp3Center.dY - dp3Origin.dY;
+         dv3Off.dZ = dp3Center.dZ - dp3Origin.dZ;
          dK = dv3Off.Dot (dv3Normal) / dDen;
 
          if (dK > 1.0e-6)
          {
             DVECTOR3 dv3Rel;
-            dv3Rel.dX = dp3Origin.dX + dv3Dir.dX * dK - dp3Anchor.dX;
-            dv3Rel.dY = dp3Origin.dY + dv3Dir.dY * dK - dp3Anchor.dY;
-            dv3Rel.dZ = dp3Origin.dZ + dv3Dir.dZ * dK - dp3Anchor.dZ;
+            dv3Rel.dX = dp3Origin.dX + dv3Dir.dX * dK - dp3Center.dX;
+            dv3Rel.dY = dp3Origin.dY + dv3Dir.dY * dK - dp3Center.dY;
+            dv3Rel.dZ = dp3Origin.dZ + dv3Dir.dZ * dK - dp3Center.dZ;
             dS = dv3Rel.Dot (dv3AxisX) / dXX;
             dT = dv3Rel.Dot (dv3AxisY) / dYY;
             bHit = (dS >= -0.5  &&  dS <= 0.5  &&  dT >= -0.5  &&  dT <= 0.5);
@@ -579,9 +579,6 @@ static DVECTOR3 Camera_ScreenUp (const DVECTOR3& dv3Direction, const DVECTOR3& d
    DVECTOR3 dv3Right = Vec3_Unit (dv3Forward.Cross (dv3Hint), { 0.0, 1.0, 0.0 });
    return dv3Right.Cross (dv3Forward);
 }
-
-// FOV-mode panel height is this fraction of the scene reach, in metres.
-static constexpr double PANEL_FOV_HEIGHT = 0.26;
 
 // Layout pixels from the authored size. A zero axis follows dAspect so the
 // canvas matches the quad and texels stay square. bDensity then multiplies
@@ -635,85 +632,73 @@ static void Panel_ResolveRaster (int nWidth, int nHeight, int nDensity, double d
    dDensity = static_cast<float> (nDen);
 }
 
-// Quad axes in metres. Column 0 is the panel's right (full width), column 1
-// its up (full height), column 2 a unit normal. Node size is Bound.xy metres
-// times the world-matrix column lengths (accumulated scale). dFovHeight is the
-// FOV-mode height in metres; FOV size ignores the node's scale. Billboard modes
-// replace the node's rotation; kOFF keeps it.
-static void Panel_Axes (uint8_t bScale, uint8_t bBillboard, const DMATRIX44& mWorld, double dBoundW, double dBoundH, double dFovHeight, const DPOINT3& dp3Anchor, const DPOINT3& dp3Eye, const DVECTOR3& dv3ScreenUp, const DVECTOR3& dv3Up, DVECTOR3& dv3AxisX, DVECTOR3& dv3AxisY, DVECTOR3& dv3AxisZ)
+// dv3Vector less its part along the unit dv3Axis.
+static DVECTOR3 Vec3_Level (const DVECTOR3& dv3Vector, const DVECTOR3& dv3Axis)
+{
+   return dv3Vector - dv3Axis * dv3Vector.Dot (dv3Axis);
+}
+
+// Quad axes in metres: dv3AxisX is the panel's right (full width), dv3AxisY its
+// up (full height), dv3AxisZ the unit normal out of its front. A panel follows
+// the bounds rule: its front faces local +X, its right is local +Y and its up
+// local +Z, so it is Bound.y wide and Bound.z tall times the world-matrix
+// column lengths (accumulated scale), and it stands on its origin, which is the
+// middle of its bottom edge; its centre is the origin plus half dv3AxisY. kOFF
+// keeps the node's rotation. kCAMERA turns about the origin until the normal
+// from its centre meets the eye, up along the screen's up (the centre is first
+// taken along the screen's up). kWORLD stays upright along the current up and
+// turns only about it, front toward the eye; with the eye straight above or
+// below it faces against the camera's level look.
+//
+// To do: a configurable pivot. kCAMERA could pivot on any of nine points (the
+// four corners, the middles of the four edges, the centre) and kWORLD on any
+// of three upright axes (the left edge, the centre, the right edge). Both are
+// hardcoded to the middle of the bottom edge.
+static void Panel_Axes (uint8_t bBillboard, const DMATRIX44& mWorld, double dBoundW, double dBoundH, const DPOINT3& dp3Anchor, const DPOINT3& dp3Eye, const DVECTOR3& dv3Direction, const DVECTOR3& dv3ScreenUp, const DVECTOR3& dv3Up, DVECTOR3& dv3AxisX, DVECTOR3& dv3AxisY, DVECTOR3& dv3AxisZ)
 {
    DVECTOR3 dv3Col0 = mWorld.Column (0).Cartesian ();
    DVECTOR3 dv3Col1 = mWorld.Column (1).Cartesian ();
+   DVECTOR3 dv3Col2 = mWorld.Column (2).Cartesian ();
 
-   bool bNode = (bScale == PANEL_PROPERTIES::kNODE);
-   double dWidth  = 0.0;
-   double dHeight = 0.0;
-
-   if (bNode)
-   {
-      dWidth  = dBoundW * dv3Col0.Length ();
-      dHeight = dBoundH * dv3Col1.Length ();
-   }
-   else
-   {
-      double dAspect = (dBoundH > 0.0) ? (dBoundW / dBoundH) : 1.0;
-      dHeight = dFovHeight;
-      dWidth  = dHeight * dAspect;
-   }
+   double dWidth  = dBoundW * dv3Col1.Length ();
+   double dHeight = dBoundH * dv3Col2.Length ();
 
    if (bBillboard == PANEL_PROPERTIES::kOFF)
    {
-      if (bNode)
-      {
-         dv3AxisX = dv3Col0 * dBoundW;
-         dv3AxisY = dv3Col1 * dBoundH;
-      }
-      else
-      {
-         dv3AxisX = Vec3_Unit (dv3Col0, { 1.0, 0.0, 0.0 }) * dWidth;
-         dv3AxisY = Vec3_Unit (dv3Col1, { 0.0, 1.0, 0.0 }) * dHeight;
-      }
+      dv3AxisX = dv3Col1 * dBoundW;
+      dv3AxisY = dv3Col2 * dBoundH;
 
-      DVECTOR3 dv3Col2 = mWorld.Column (2).Cartesian ();
-      DVECTOR3 dv3Fallback = Vec3_Unit (dv3AxisX, { 1.0, 0.0, 0.0 }).Cross (Vec3_Unit (dv3AxisY, { 0.0, 1.0, 0.0 }));
-      dv3AxisZ = Vec3_Unit (dv3Col2, Vec3_Unit (dv3Fallback, { 0.0, 0.0, 1.0 }));
+      DVECTOR3 dv3Fallback = Vec3_Unit (dv3Col1, { 0.0, 1.0, 0.0 }).Cross (Vec3_Unit (dv3Col2, { 0.0, 0.0, 1.0 }));
+      dv3AxisZ = Vec3_Unit (dv3Col0, Vec3_Unit (dv3Fallback, { 1.0, 0.0, 0.0 }));
+   }
+   else if (bBillboard == PANEL_PROPERTIES::kCAMERA)
+   {
+      DVECTOR3 dv3Hint   = Vec3_Unit (dv3ScreenUp, { 0.0, 0.0, 1.0 });
+      DPOINT3  dp3Center = dp3Anchor + dv3Hint * (0.5 * dHeight);
+      DVECTOR3 dv3Normal = Vec3_Unit (dp3Eye - dp3Center, { 1.0, 0.0, 0.0 });
+      DVECTOR3 dv3Right  = Vec3_Unit (dv3Hint.Cross (dv3Normal), { 0.0, 1.0, 0.0 });
+      DVECTOR3 dv3UpAxis = Vec3_Unit (dv3Normal.Cross (dv3Right), dv3Hint);
+
+      dv3AxisX = dv3Right * dWidth;
+      dv3AxisY = dv3UpAxis * dHeight;
+      dv3AxisZ = dv3Normal;
    }
    else
    {
-      DVECTOR3 dv3ToEye;
-      dv3ToEye.dX = dp3Eye.dX - dp3Anchor.dX;
-      dv3ToEye.dY = dp3Eye.dY - dp3Anchor.dY;
-      dv3ToEye.dZ = dp3Eye.dZ - dp3Anchor.dZ;
+      DVECTOR3 dv3UpAxis = Vec3_Unit (dv3Up, { 0.0, 0.0, 1.0 });
+      DVECTOR3 dv3Facing = Vec3_Level (dp3Eye - dp3Anchor, dv3UpAxis);
 
-      DVECTOR3 dv3Normal = Vec3_Unit (dv3ToEye, { 1.0, 0.0, 0.0 });
-      bool bPlaced = false;
+      if (dv3Facing.Length () <= 1.0e-6)
+         dv3Facing = -Vec3_Level (dv3Direction, dv3UpAxis);
+      if (dv3Facing.Length () <= 1.0e-6)
+         dv3Facing = -Vec3_Level (dv3ScreenUp, dv3UpAxis);
 
-      DVECTOR3 dv3Hint = (bBillboard == PANEL_PROPERTIES::kCAMERA) ? dv3ScreenUp : dv3Up;
-      double   dAlong  = dv3Hint.Dot (dv3Normal);
-      DVECTOR3 dv3Plane;
-      dv3Plane.dX = dv3Hint.dX - dv3Normal.dX * dAlong;
-      dv3Plane.dY = dv3Hint.dY - dv3Normal.dY * dAlong;
-      dv3Plane.dZ = dv3Hint.dZ - dv3Normal.dZ * dAlong;
+      DVECTOR3 dv3Normal = Vec3_Unit (dv3Facing, { 1.0, 0.0, 0.0 });
+      DVECTOR3 dv3Right  = Vec3_Unit (dv3UpAxis.Cross (dv3Normal), { 0.0, 1.0, 0.0 });
 
-      if (dv3Plane.Length () > 1.0e-6)
-      {
-         DVECTOR3 dv3UpAxis = Vec3_Unit (dv3Plane, dv3Hint);
-         DVECTOR3 dv3Right  = Vec3_Unit (dv3UpAxis.Cross (dv3Normal), { 1.0, 0.0, 0.0 });
-         dv3UpAxis = dv3Normal.Cross (dv3Right);
-         dv3AxisX = dv3Right * dWidth;
-         dv3AxisY = dv3UpAxis * dHeight;
-         dv3AxisZ = dv3Normal;
-         bPlaced = true;
-      }
-
-      if (!bPlaced)
-      {
-         DVECTOR3 dv3Right  = Vec3_Unit (dv3Hint.Cross (dv3Normal), { 1.0, 0.0, 0.0 });
-         DVECTOR3 dv3UpAxis = Vec3_Unit (dv3Normal.Cross (dv3Right), { 0.0, 0.0, 1.0 });
-         dv3AxisX = dv3Right * dWidth;
-         dv3AxisY = dv3UpAxis * dHeight;
-         dv3AxisZ = dv3Normal;
-      }
+      dv3AxisX = dv3Right * dWidth;
+      dv3AxisY = dv3UpAxis * dHeight;
+      dv3AxisZ = dv3Normal;
    }
 }
 
@@ -1072,9 +1057,8 @@ struct PANEL_BUILD
    uint64_t                      qwObjectIx;    // composed OBJECTIX of the emitting node
    NODE*                         pNode;         // emitting node; valid while the live lock is held
    DMATRIX44                     mWorld;        // node world transform, metres
-   double                        dBoundW;       // Bound.Max.x, metres
-   double                        dBoundH;       // Bound.Max.y, metres
-   uint8_t                       bScale;        // PANEL_PROPERTIES::eSCALE
+   double                        dBoundW;       // Bound.Max.y, metres
+   double                        dBoundH;       // Bound.Max.z, metres
    uint8_t                       bBillboard;    // PANEL_PROPERTIES::eBILLBOARD
    uint8_t                       bFilter;       // PANEL_PROPERTIES::eFILTER
 };
@@ -3699,34 +3683,25 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
       }
       else if (pObj->m_wClass == RMAP::MAP::MAP_OBJECT_CLASS_PANEL)
       {
-         // A panel is a textured quad. Raster size, scale mode, and billboard
-         // mode come from the properties region (see PANEL_PROPERTIES). The
-         // document is rasterized here, on the compositor thread; an unchanged
-         // canvas is cached. FOV panels need Bound.xy for their aspect. Node-
-         // scale panels also need a positive accumulated scale.
+         // A panel is a textured quad, Bound.y wide and Bound.z tall (see
+         // Panel_Axes). Raster size and billboard mode come from the properties
+         // region (see PANEL_PROPERTIES). The document is rasterized here, on
+         // the compositor thread; an unchanged canvas is cached. A panel needs
+         // a positive Bound.yz and accumulated scale.
          PANEL_PROPERTIES PanelProps;
          std::memcpy (&PanelProps, &Pod.Properties, sizeof (PanelProps));
 
-         double dBoundW = Pod.Bound.d3Max[0];
-         double dBoundH = Pod.Bound.d3Max[1];
-         double dScaleX = wfChild.mWorld.Column (0).Cartesian ().Length ();
-         double dScaleY = wfChild.mWorld.Column (1).Cartesian ().Length ();
-         bool   bNode   = (PanelProps.bScale == PANEL_PROPERTIES::kNODE);
+         double dBoundW = Pod.Bound.d3Max[1];
+         double dBoundH = Pod.Bound.d3Max[2];
+         double dScaleW = wfChild.mWorld.Column (1).Cartesian ().Length ();
+         double dScaleH = wfChild.mWorld.Column (2).Cartesian ().Length ();
          bool   bSized  = false;
          double dAspect = 1.0;
 
-         if (bNode)
-         {
-            if (dBoundW > 0.0  &&  dBoundH > 0.0  &&  dScaleX > 0.0  &&  dScaleY > 0.0)
-            {
-               bSized  = true;
-               dAspect = (dBoundW * dScaleX) / (dBoundH * dScaleY);
-            }
-         }
-         else if (dBoundW > 0.0  &&  dBoundH > 0.0)
+         if (dBoundW > 0.0  &&  dBoundH > 0.0  &&  dScaleW > 0.0  &&  dScaleH > 0.0)
          {
             bSized  = true;
-            dAspect = dBoundW / dBoundH;
+            dAspect = (dBoundW * dScaleW) / (dBoundH * dScaleH);
          }
 
          int   nRasterW = 0;
@@ -3768,7 +3743,6 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
             panel.mWorld     = wfChild.mWorld;
             panel.dBoundW    = dBoundW;
             panel.dBoundH    = dBoundH;
-            panel.bScale     = PanelProps.bScale;
             panel.bBillboard = PanelProps.bBillboard;
             panel.bFilter    = PanelProps.bFilter;
             aPanel.push_back (panel);
@@ -5726,12 +5700,12 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
          aBox_Data.push_back (Box_Data);
       }
 
-      // Panel placement in the 1:1 metre frame. FOV mode (the default) keeps a
-      // constant fraction of the drawn scene: height is PANEL_FOV_HEIGHT times
-      // this frame's reach. Node-scale mode uses Bound.xy metres times the node's
-      // accumulated scale. Billboard 0 aims at the eye with the current up; 1 aims at
-      // the eye and rolls to the camera's screen up; 2 keeps the node's rotation.
-      // The anchor is then placed submit-relative with the rest of the scene.
+      // Panel placement in the 1:1 metre frame: Bound.yz metres times the node's
+      // accumulated scale, standing on the node's origin (see Panel_Axes).
+      // Billboard 0 stays upright along the current up and turns to the eye; 1
+      // faces the eye and rolls to the camera's screen up; 2 keeps the node's
+      // rotation. The anchor is then placed submit-relative with the rest of the
+      // scene, and the quad is centred half its height above it.
       DVECTOR3 dv3ScreenUp = Camera_ScreenUp (Camera.dv3Direction, Camera.dv3Up);
 
       std::vector<PANEL_DATA> aPanel_Data;
@@ -5771,14 +5745,16 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
          DVECTOR3 dv3AxisX;
          DVECTOR3 dv3AxisY;
          DVECTOR3 dv3AxisZ;
-         Panel_Axes (pb.bScale, pb.bBillboard, pb.mWorld, pb.dBoundW, pb.dBoundH, PANEL_FOV_HEIGHT * dReach, dp3WorldAnchor, dp3Eye, dv3ScreenUp, Camera.dv3Up, dv3AxisX, dv3AxisY, dv3AxisZ);
+         Panel_Axes (pb.bBillboard, pb.mWorld, pb.dBoundW, pb.dBoundH, dp3WorldAnchor, dp3Eye, Camera.dv3Direction, dv3ScreenUp, Camera.dv3Up, dv3AxisX, dv3AxisY, dv3AxisZ);
+         DPOINT3  dp3Center = dp3Anchor + dv3AxisY * 0.5;
+
          if (bRay  &&  pb.pNode  &&  pb.dim.nW > 0  &&  pb.dim.nH > 0)
          {
             double dK = 0.0;
             double dS = 0.0;
             double dT = 0.0;
 
-            if (Ray_Quad (dp3RayO, dv3RayD, dp3Anchor, dv3AxisX, dv3AxisY, dK, dS, dT)  &&  (!bHaveHit  ||  dK < dHitK))
+            if (Ray_Quad (dp3RayO, dv3RayD, dp3Center, dv3AxisX, dv3AxisY, dK, dS, dT)  &&  (!bHaveHit  ||  dK < dHitK))
             {
                double dU = dS + 0.5;
                double dV = 0.5 - dT;
@@ -5800,7 +5776,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
          }
 
          DMATRIX44 mPanel = DMATRIX33::Basis (dv3AxisX, dv3AxisY, dv3AxisZ).Homogeneous ();
-         mPanel.Column (3, { dp3Anchor.dX, dp3Anchor.dY, dp3Anchor.dZ, 1.0 });
+         mPanel.Column (3, { dp3Center.dX, dp3Center.dY, dp3Center.dZ, 1.0 });
 
          PANEL_DATA Panel_Data;
          Panel_Data.mWorld = mPanel.Float ();

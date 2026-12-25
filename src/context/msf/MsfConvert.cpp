@@ -565,7 +565,6 @@ namespace
          Copy_Nonzero (jProperty, "nWidth",   jOut, "nWidth");
          Copy_Nonzero (jProperty, "nHeight",  jOut, "nHeight");
          Copy_Nonzero (jProperty, "bDensity", jOut, "bDensity");
-         Choice (jProperty, "bScale",     "sScale",     { "fov", "node" },                 sLabel, jOut);
          Choice (jProperty, "bBillboard", "sBillboard", { "world", "camera", "off" },      sLabel, jOut);
          Choice (jProperty, "bFilter",    "sFilter",    { "mipmap", "nearest", "linear" }, sLabel, jOut);
       }

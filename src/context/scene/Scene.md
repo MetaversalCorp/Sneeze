@@ -571,21 +571,33 @@ exceeds the 128-byte `Resource.sReference` wire field. In a fabric's node tree a
 panel is `sType` `"panel"`, usually with no `twObjectIx` (the container assigns
 the next index).
 
+A panel follows the bounds rule. Its front faces local `+X` (an unrotated panel
+is read from its `+X` side), its right is local `+Y` and its up local `+Z`. It
+is `Bound.y` wide and `Bound.z` tall, in metres times the accumulated
+world-matrix column lengths (this node's scale composed with its ancestors), and
+`Bound.x` is its thickness, which may be `0`. The quad lies in the plane `X = 0`
+and stands on the node's origin: the origin is the middle of its bottom edge.
+`Bound.y` and `Bound.z` must be > 0, and so must the scale on those axes. Like
+any bounded node, a panel extends the scene reach (`dMaxReach`, see
+`Control.md`).
+
 The 32-byte `Properties` region is `PANEL_PROPERTIES`. Zero is the default for
 every field. In a fabric's node tree the panel's keys sit on the node:
-`nWidth`, `nHeight` and `bDensity` are numbers; `sScale` (`"fov"` 0, `"node"`
-1), `sBillboard` (`"world"` 0, `"camera"` 1, `"off"` 2) and `sFilter`
-(`"mipmap"` 0, `"nearest"` 1, `"linear"` 2) are names. The fields:
+`nWidth`, `nHeight` and `bDensity` are numbers; `sBillboard` (`"world"` 0,
+`"camera"` 1, `"off"` 2) and `sFilter` (`"mipmap"` 0, `"nearest"` 1,
+`"linear"` 2) are names. Byte 4 is reserved and ignored. The fields:
 
 | Field | Meaning |
 |-------|---------|
 | `nWidth`, `nHeight` | Raster size in CSS pixels. `0` on an axis follows the quad aspect. Both `0` uses a reference height of 512 and a width of `512 * aspect`. One axis set: the other follows aspect. Both set is exact, and the image stretches when that aspect differs from the quad. Each axis is capped at 4096, and `bDensity` is lowered until the raster (CSS size times density) also fits in 4096 on each axis. |
 | `bDensity` | `0` or `1` is 1x. `2`..`4` multiplies the raster and sets RmlUi's dp ratio. CSS `dp` keeps its layout and gains texels. CSS `px` is one texture pixel, so a `px` document does not get larger type from density; raise `nHeight` and the font size together, or author fonts in `dp`. |
-| `bScale` | `0` (default) is FOV size: height is `0.26` times this frame's scene reach in metres, width follows `Bound.x / Bound.y`. `Transform.Scale` is ignored. `1` is node size: metres are `Bound.xy` times the accumulated world-matrix column lengths (this node's scale composed with its ancestors). `Bound` stays the intrinsic size; scale multiplies it. Scale defaults to 1, so `sScale: "node"` makes the panel `Bound` metres. Both modes need `Bound.x` and `Bound.y` > 0. The quad is then placed submit-relative with the rest of the scene. |
-| `bBillboard` | `0` (default) looks at the eye with the current up (the same up the camera uses: a body's surface or nearest terrestrial object inside its atmosphere, otherwise the star system, galaxy, or universe). `1` looks at the eye and rolls so panel up matches the camera's screen up (the view-plane up, not the current up). A look direction parallel to that up hint falls back to an axis across the panel. `2` turns billboarding off and honors the node's world rotation. Position is the world translation in metres. |
+| `bBillboard` | `0` (default) stays upright: its up is held along the current up (the same up the camera uses: a body's surface or nearest terrestrial object inside its atmosphere, otherwise the star system, galaxy, or universe), and it turns only about that up, front toward the eye. With the eye straight above or below, it faces against the camera's level look. `1` turns about its origin until the normal from its centre meets the eye, with its up along the camera's screen up (the view-plane up, not the current up). `2` turns billboarding off and honors the node's world rotation. |
 | `bFilter` | `0` (default) samples linearly across a mip chain, so a panel drawn smaller than its raster reads from a lower mip (steady glyphs while moving and at a distance). `1` is nearest, with no mips (texel-exact, blocky when enlarged, aliased when small). `2` samples linearly from the full-size level only (crisp at about one texel per screen pixel, swims when small); it uses Halogen's `mipmap` sampler extension, and other devices keep mipmaps. Other values are treated as `0`. A change on a live node rebuilds the panel's renderer entry. |
 
-The unit quad is `[-0.5, 0.5]` in XY with `+Z` as the normal, so the X column length is the full width. Panels do not contribute to `dMaxReach` (see `Control.md`).
+The compositor draws the renderer's unit quad (`[-0.5, 0.5]` in its XY, `+Z`
+its normal) with its X column the panel's right times the width, its Y column
+the panel's up times the height, and its centre half the height above the
+origin, submit-relative with the rest of the scene.
 
 ## Fabric Ownership Modes
 

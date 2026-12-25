@@ -62,16 +62,17 @@ using namespace ECLIPS3;
 // The "fabric couldn't load" error page: a single panel node injected via
 // Branch_Add when a PRIMARY fabric fails to fetch/parse/open. The node JSON
 // keys mirror the SOM node schema (kept as their own constants per the
-// per-context key convention); the page is sized by aspect only (Bound)
-// and carries a constant RML document.
+// per-context key convention); the page is sized in metres (Bound.yz),
+// viewed from ERROR_PAGE_DISTANCE metres, and carries a constant RML document.
 #define ERROR_KEY_TYPE          "sType"
 #define ERROR_KEY_NAME          "wsName"
 #define ERROR_KEY_BOUND         "dd3Bound"
 
 #define ERROR_PAGE_TYPE         "panel"
 #define ERROR_PAGE_NAME         "Error"
-#define ERROR_PAGE_ASPECT_W     1.6
-#define ERROR_PAGE_ASPECT_H     0.9
+#define ERROR_PAGE_WIDTH        1.6
+#define ERROR_PAGE_HEIGHT       0.9
+#define ERROR_PAGE_DISTANCE     1.6
 #define ERROR_PAGE_BG_R         0.06f
 #define ERROR_PAGE_BG_G         0.07f
 #define ERROR_PAGE_BG_B         0.09f
@@ -594,13 +595,13 @@ public:
 
          if (pFabric_Error)
          {
-            // make a json tree: one panel node at the origin, sized to a 16:9
-            // aspect (dd3Bound carries only the quad's aspect). With no
-            // twObjectIx, the container assigns the next free index.
+            // make a json tree: one 16:9 panel node, the fabric's root, standing
+            // on the origin. With no twObjectIx, the container assigns the next
+            // free index.
             nlohmann::json jBranch;
             jBranch[ERROR_KEY_TYPE]  = ERROR_PAGE_TYPE;
             jBranch[ERROR_KEY_NAME]  = ERROR_PAGE_NAME;
-            jBranch[ERROR_KEY_BOUND] = { ERROR_PAGE_ASPECT_W, ERROR_PAGE_ASPECT_H, 0.0 };
+            jBranch[ERROR_KEY_BOUND] = { 0.0, ERROR_PAGE_WIDTH, ERROR_PAGE_HEIGHT };
 
             uint64_t twPanelIx = pFabric_Error->Container ()->Branch_Add (pFabric_Error->FabricIx (), jBranch);
 
@@ -611,6 +612,20 @@ public:
             pNode->Source (ERROR_PAGE_DOCUMENT);
 
          //   Background ({ ERROR_PAGE_BG_R, ERROR_PAGE_BG_G, ERROR_PAGE_BG_B, 1.0f });
+
+            // No fabric resolved, so no Primary_Apply: seat the eye level with
+            // the page's centre, looking at its front, and open the camera
+            // placement gate as Primary_Apply would.
+            if (VIEWPORT* pViewport = m_pContext->Viewport ())
+            {
+               VIEWPORT::CAMERA Camera;
+
+               Camera.dp3Position = { -ERROR_PAGE_DISTANCE, 0.0, 0.5 * ERROR_PAGE_HEIGHT };
+
+               pViewport->Camera (Camera);
+               pViewport->Scene_Invalidate ();
+               pViewport->Primary_Resolved ();
+            }
          }
       }
    }

@@ -874,16 +874,17 @@ showing them until the new raster publishes. After `EndFrame` the previous
 pixel buffers are retired. The walk then emits a `PANEL_DATA` (transform + pixel buffer + `nSerial` + `qwObjectIx`, the
 node's composed OBJECTIX that gives the renderer a stable identity for the panel)
 the renderer draws as an
-unlit textured quad (see `Ui_Context.md`, `Scene.md`, `Viewport.md`). Panels are
-**chrome, not scene geometry**: they do **not** contribute to `dMaxReach`, so a
-panel never changes how the 3D content is framed. Raster size, scale, and
-billboard come from `PANEL_PROPERTIES` on the node (see `Scene.md`). The default
-is FOV size: height is `PANEL_FOV_HEIGHT` (0.26) times this frame's scene reach,
-and the width follows the `Bound` aspect. Node scale uses `Bound.xy` metres times the
-accumulated world-matrix scale, at 1:1. Billboard `0` looks at the eye with
-the current up; `1` rolls to the camera's screen up; `2` keeps the node's rotation.
-The anchor is the node translation in real metres, made submit-relative with
-the rest of the scene.
+unlit textured quad (see `Ui_Context.md`, `Scene.md`, `Viewport.md`). A panel
+follows the bounds rule: it faces local `+X`, is `Bound.y` wide and `Bound.z`
+tall in metres times the accumulated world-matrix scale, and stands on its
+origin (the middle of its bottom edge). Like any bounded node it extends
+`dMaxReach`. Raster size and billboard come from `PANEL_PROPERTIES` on the node
+(see `Scene.md`). `Panel_Axes` turns it: billboard `0` stays upright along the
+current up and turns about it toward the eye; `1` turns about its origin until
+the normal from its centre meets the eye, up along the camera's screen up; `2`
+keeps the node's rotation. The anchor is the node translation in real metres,
+made submit-relative with the rest of the scene; the quad is centred half its
+height above it, and the pointer ray is tested against that same quad.
 
 **Lighting.** The compositor produces two kinds of light. **Placed lights**
 (point/spot): `TraverseNode` gathers a `LIGHT_BUILD` from every `STAR` celestial
