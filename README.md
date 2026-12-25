@@ -371,7 +371,7 @@ Default (no flag) builds Sneeze only. Mode flags and the convenience flags that 
 | `-Only <dep>` | `--only <dep>` | Build one dep if not cached (implies deps mode) |
 | `-List` | `--list` | Show dep order + cached/pending status (implies deps mode) |
 | `-Rebuild` | `--rebuild` | **Modifier.** Force a full rebuild of whichever target(s) the other flags select, regardless of prior state. Alone → Sneeze. With `-Deps` / `-Only` / `-All` → scrubs + rebuilds the matching deps. NEVER touches deps unless a deps flag is explicitly present. Source clones preserved. |
-| `-Verify` | `--verify` | **Read-only.** Report every dependency's status against the manifest and exit non-zero if any is out of date. Reaches the network for branch refs (`git ls-remote`) to detect being behind upstream. Modifies nothing. Statuses: `OK` / `BEHIND` / `MISMATCH` / `STALE` (see [Keeping dependencies in sync](#keeping-dependencies-in-sync)). |
+| `-Verify` | `--verify` | **Read-only.** Report every dependency's status against the manifest and exit non-zero if any is out of date. Reaches the network for branch refs (`git ls-remote`) to detect being behind upstream. Modifies nothing. Statuses: `OK` / `AHEAD` / `BEHIND` / `MISMATCH` / `STALE` (see [Keeping dependencies in sync](#keeping-dependencies-in-sync)). |
 | `-Sync` | `--sync` | **Modifier** (implies deps-targeting). The only path that moves a checkout. Brings the dep(s) in scope onto the manifest ref (tag/SHA → fetch + detached checkout; branch → fetch + **fast-forward**, never a hard reset), then rebuilds in **both Debug and Release** everything that needs it: what moved, what's missing a build stamp, and anything transitively depending on a dep being rebuilt. Resumable — a run that fails partway resumes on the next `-Sync`. With `-Only <dep>`, scope is that dep + its transitive dependents (not its dependencies). |
 
 `-Deps`, `-Fresh`, and `-All` are mutually exclusive. `-Rebuild`, `-Verify`, and `-Sync` are modifiers, not modes.
@@ -401,24 +401,25 @@ Sneeze depends on many repos, several of which depend on each other, and a few t
 
 ### What `-Verify` reports
 
-`-Verify` checks each dep's on-disk checkout against the manifest and reaches the network (`git ls-remote`) for branch refs so it can tell you when a branch has advanced upstream. It reports one status per dep and exits non-zero if any is not `OK`:
+`-Verify` checks each dep's on-disk checkout against the manifest and reaches the network (`git ls-remote`) for branch refs so it can tell you when a branch has advanced upstream. It reports one status per dep and exits non-zero if any is not `OK` or `AHEAD`:
 
 | Status | Meaning |
 |--------|---------|
 | `OK` | Checkout matches the manifest and the built lib is current. |
+| `AHEAD` | A branch-tracking dep holds commits made in the clone and not yet pushed. Push them; `-Sync` never resets them away, and the build only warns. |
 | `MISMATCH` | The clone is not on the pinned tag/SHA (or a branch is on a different commit). Fix with `-Sync`. |
-| `BEHIND` | A branch-tracking dep is behind its upstream tip. Fix with `-Sync` (fast-forward). |
+| `BEHIND` | A branch-tracking dep is behind its upstream tip. Fix with `-Sync` (fast-forward). If it also holds local commits, merge or rebase by hand. |
 | `STALE` | The checkout is fine but the **built** lib is out of date, for either of two reasons: (a) a dependency of this dep moved, so this dep must relink against it; or (b) it is "not built" in a config (no build stamp — e.g. a `-Sync` that failed partway, or a config you never built). |
 
 `STALE` is derived purely from git state, the dependency graph, and the per-config build stamps — nothing extra is recorded on disk. Because a dep whose checkout is correct is assumed to have been built (that is what `-Sync` guarantees), the whole system stays inspectable from git alone.
 
-The build itself runs the same gate in **offline** mode (no network): configuring the deps tree halts if any clone is off its pinned ref, naming the offending dep. This is how "just building" can never silently use the wrong version — and never modifies anything to fix it.
+The build itself runs the same gate in **offline** mode (no network): configuring the deps tree halts if any clone is off its pinned ref, naming the offending dep (local commits not yet pushed only warn). This is how "just building" can never silently use the wrong version — and never modifies anything to fix it.
 
 ### What `-Sync` does
 
 `-Sync` is the one command that moves a checkout. For every dep in scope it:
 
-1. **Reconciles the checkout** to the manifest ref — a tag or SHA is fetched and checked out detached; a branch is fetched and **fast-forwarded** (never a hard reset, so local commits worked ahead of a branch are preserved; a genuinely diverged branch is left alone with a warning). A shallow clone is reset to the remote tip, because a depth-1 history cannot prove the fast-forward.
+1. **Reconciles the checkout** to the manifest ref — a tag or SHA is fetched and checked out detached; a branch is fetched and **fast-forwarded** (never a hard reset, so local commits worked ahead of a branch are preserved; a genuinely diverged branch is left alone with a warning). A shallow clone that cannot fast-forward and holds no local commits is reset to the remote tip, because a depth-1 history cannot prove the fast-forward.
 2. **Rebuilds in both Debug and Release** every dep that needs it: anything that moved, anything missing a build stamp, and anything that transitively depends on a dep being rebuilt (rebuilding a dep invalidates its dependents' cached libs, so they come along automatically).
 
 It is **resumable**: the rebuild set is scrubbed up front in both configs, so a build that fails partway leaves honest "not built" state, and re-running `-Sync` picks up exactly where it stopped rather than starting over.
@@ -426,7 +427,7 @@ It is **resumable**: the rebuild set is scrubbed up front in both configs, so a 
 Scope follows `-Only`:
 
 - `-Sync` (no `-Only`) — reconcile and rebuild everything that needs it.
-- `-Sync -Only <dep>` — reconcile that one dep and rebuild it plus its transitive **dependents** (the repos that consume it). Its own dependencies are *not* touched — an out-of-date dependency of the target is reported by `-Verify`, not silently changed here.
+- `-Sync -Only <dep>` — reconcile that dep and its transitive **dependents** (the repos that consume it), and rebuild them. Nothing outside that set is touched — an out-of-date dependency of the target is reported by `-Verify`, not silently changed here.
 
 Source clones in `deps/repos/` are the only thing `-Sync` ever fetches into; the shared clone is reused across both configs.
 

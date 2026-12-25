@@ -40,8 +40,10 @@
 #   -Verify       Read-only. Report every dependency's status against the
 #                 manifest (deps/dependencies.json) in FRESHNESS mode -- for a
 #                 branch ref this reaches the network (git ls-remote) to tell you
-#                 if you are behind upstream. Statuses: OK / BEHIND / MISMATCH /
-#                 STALE. STALE means the checkout is fine but the built lib is
+#                 if you are behind upstream. Statuses: OK / AHEAD / BEHIND /
+#                 MISMATCH / STALE. AHEAD is a branch checkout holding local
+#                 commits not yet pushed (reported, never fails, never reset).
+#                 STALE means the checkout is fine but the built lib is
 #                 out of date, for either of two reasons, read straight from git
 #                 state + the graph + build stamps (nothing extra recorded on
 #                 disk): a dependency is out of date, OR the dep is "not built"
@@ -61,7 +63,8 @@
 #                 shallow clone is reset to the remote tip: a depth-1 history
 #                 cannot prove the fast-forward. This
 #                 is the ONLY path that moves a checkout. With -Only <dep>, scope
-#                 is that dep + its transitive dependents (not its dependencies).
+#                 is that dep + its transitive dependents (not its dependencies),
+#                 and no checkout outside it moves.
 #                 The rebuild set is scrubbed in the current config up front, so a build
 #                 that fails partway leaves honest "not built" state -- just fix
 #                 the error and re-run -Sync to RESUME (it rebuilds only what is
@@ -439,13 +442,13 @@ function Invoke-DepVerify ([string] $Mode, [string] $Target, [string[]] $StampDi
 
 # -Sync: bring one dep's clone into line with the manifest -- the ONLY code that
 # moves a checkout. A tag/SHA ref is fetched and checked out detached. A branch
-# ref is fetched and fast-forwarded when possible. If the clone is ahead of the
-# remote (e.g. after a force-push rewrote main), it is reset --hard to
-# FETCH_HEAD so the checkout matches the manifest. True divergence (unique
-# commits on both sides) is left untouched with a warning. This function ONLY
-# moves the (config-independent) checkout and
-# records which deps it moved into $script:SyncMoved -- the per-config rebuild is
-# driven separately (both Debug and Release) from the recorded set + dependents.
+# ref is fetched and fast-forwarded. A clone ahead of the remote (local commits
+# not yet pushed) is left as-is with a warning, and so is a diverged one; a
+# shallow clone is reset to the remote tip, since a depth-1 history cannot prove
+# the fast-forward. This function ONLY moves the (config-independent) checkout
+# and records which deps it moved into $script:SyncMoved -- the per-config
+# rebuild is driven separately (both Debug and Release) from the recorded set +
+# dependents.
 $script:SyncMoved = @()
 function Sync-Dep ([string] $Dep) {
    $pin = Get-DepPin $Dep
@@ -484,6 +487,7 @@ function Sync-Dep ([string] $Dep) {
          # `git fetch <url> <ref>` alone updates only FETCH_HEAD, leaving
          # refs/remotes/origin/<ref> stale and a detached-HEAD checkout
          # unverifiable. FETCH_HEAD is still set, so the ff-merge below is unchanged.
+         $tracked = (& git -C $pin.Repo rev-parse --verify --quiet "refs/remotes/origin/$($pin.Ref)" 2>$null)
          & git -c fetch.recurseSubmodules=false -C $pin.Repo fetch $remote "+refs/heads/$($pin.Ref):refs/remotes/origin/$($pin.Ref)" 2>&1 | Write-Host
          if ($LASTEXITCODE -ne 0) { Write-Warning "${Dep}: could not fetch branch '$($pin.Ref)' from $remote; left as-is"; return }
          $remoteTip = (& git -C $pin.Repo rev-parse "origin/$($pin.Ref)" 2>$null)
@@ -495,17 +499,25 @@ function Sync-Dep ([string] $Dep) {
          if ($head -eq $remoteTip) { return }
          $behind = (0 -eq $(& git -C $pin.Repo merge-base --is-ancestor $head $remoteTip; $LASTEXITCODE))
          $ahead  = (0 -eq $(& git -C $pin.Repo merge-base --is-ancestor $remoteTip $head; $LASTEXITCODE))
-         if ($behind -or $ahead) {
+         if ($behind) {
             & git -C $pin.Repo checkout -B $pin.Ref "origin/$($pin.Ref)" 2>&1 | Write-Host
             if ($LASTEXITCODE -ne 0) { Write-Error "Could not check out ${Dep} at origin/$($pin.Ref)"; exit 1 }
             Write-Host "  [sync] $Dep branch '$($pin.Ref)' -> $($remoteTip.Substring(0, [Math]::Min(10, $remoteTip.Length)))"
             $script:SyncMoved += $Dep
          }
+         elseif ($ahead) {
+            $count = (& git -C $pin.Repo rev-list --count "$remoteTip..$head" 2>$null)
+            Write-Warning "${Dep}: $count local commit(s) on branch '$($pin.Ref)' not on origin/$($pin.Ref); left as-is. Push them (or, if upstream was rewound, git -C $($pin.Repo) checkout -B $($pin.Ref) origin/$($pin.Ref))."
+         }
          else {
+            $local = 0
+            if ($tracked) { $local = [int] (& git -C $pin.Repo rev-list --count "$($tracked.Trim())..$head" 2>$null) }
             $shallow = (& git -C $pin.Repo rev-parse --is-shallow-repository 2>$null)
-            if ($shallow -eq 'true') {
+            if ($shallow -eq 'true' -and $local -eq 0) {
                # A depth-1 clone does not contain the commits between the old tip
                # and the new one, so both ancestor checks fail on a fast-forward.
+               # Commits made in the clone (beyond the tip it last fetched) are
+               # never reset away.
                Write-Host "  [sync] $Dep shallow clone; resetting '$($pin.Ref)' -> $($remoteTip.Substring(0, [Math]::Min(10, $remoteTip.Length)))"
                & git -C $pin.Repo checkout -B $pin.Ref "origin/$($pin.Ref)" 2>&1 | Write-Host
                if ($LASTEXITCODE -ne 0) { Write-Error "Could not check out ${Dep} at origin/$($pin.Ref)"; exit 1 }
@@ -548,7 +560,9 @@ function Sync-Dep ([string] $Dep) {
 # -Config -- every dep in scope that needs it. Scope ("candidates") is the
 # targets plus their transitive dependents; with -Only it is that one dep and its
 # dependents (never its dependencies -- an out-of-date dependency of the target is
-# reported by -Verify, not touched here). Within scope a dep is rebuilt when:
+# reported by -Verify, not touched here). Only checkouts in scope move, and a
+# scoped deps configure gates only the rebuild set and what it builds against.
+# Within scope a dep is rebuilt when:
 #   * -Rebuild forces it, or
 #   * it (or an ancestor) moved this run, or
 #   * it is MISSING a build stamp in the current config.
@@ -559,18 +573,15 @@ function Sync-Dep ([string] $Dep) {
 function Invoke-Sync {
    $targets = if ($Only) { @($Only) } else { $DepsOrdered }
 
-   Write-Host '==> Sync: bringing checkouts into line with the manifest (deps/dependencies.json)'
-   $script:SyncMoved = @()
-   # Move every clone, not just -Only targets. Deps configure runs
-   # sneeze_verify_all (OFFLINE) over the whole manifest; a scoped sync must not
-   # leave an unrelated MISMATCH (e.g. halogen) blocking another dep's rebuild.
-   foreach ($dep in $DepsOrdered) { Sync-Dep $dep }
-   $moved = @($script:SyncMoved | Select-Object -Unique)
-
    # candidates = the blast radius of the scope: targets + their dependents.
    $candidates = @()
    foreach ($dep in $targets) { $candidates += $dep; $candidates += Get-DepDependents $dep }
    $candidates = $candidates | Select-Object -Unique
+
+   Write-Host '==> Sync: bringing checkouts into line with the manifest (deps/dependencies.json)'
+   $script:SyncMoved = @()
+   foreach ($dep in $DepsOrdered) { if ($candidates -contains $dep) { Sync-Dep $dep } }
+   $moved = @($script:SyncMoved | Select-Object -Unique)
 
    # movedClosure = everything downstream of (and including) what moved this run.
    $movedClosure = @()
@@ -587,10 +598,6 @@ function Invoke-Sync {
       if ($r) { $need += $dep }
    }
 
-   foreach ($dep in $moved) {
-      if ($dep -and ($need -notcontains $dep)) { $need += $dep }
-   }
-
    # Cascade: rebuilding ANY dep invalidates the cached libs of everything that
    # depends on it (they linked the previous build), so pull in the transitive
    # dependents of the WHOLE need set -- not just of what moved this run. This
@@ -600,7 +607,7 @@ function Invoke-Sync {
    # an in-scope dep are themselves in scope, so this never escapes -Only.
    $expanded = @()
    foreach ($dep in $need) { $expanded += $dep; $expanded += Get-DepDependents $dep }
-   $need = @($expanded | Select-Object -Unique | Where-Object { ($candidates -contains $_) -or ($moved -contains $_) })
+   $need = @($expanded | Select-Object -Unique)
 
    $rebuild = @($DepsOrdered | Where-Object { $need -contains $_ })   # topo order
 
@@ -629,6 +636,7 @@ function Invoke-Sync {
       "-DLIBS_DIR=$($cfgPaths.Libs)"
       "-DCMAKE_BUILD_TYPE=$cfg"
    ) + $AndroidCmakeArgs
+   if ($Only) { $cfgArgs += "-DSNEEZE_VERIFY_SCOPE=$($rebuild -join ';')" }
    & cmake @cfgArgs
    if ($LASTEXITCODE -ne 0) { Write-Error "Deps CMake configure failed ($cfg)"; exit 1 }
 
