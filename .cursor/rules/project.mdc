@@ -940,9 +940,7 @@ this file:
    new up (`VIEWPORT::Reorient`), clicked through the same ray test fabric panels
    use.
 3. Guest SDK `tmPeriod`/`tmOrigin` -> `dttx`, all five SDKs (with Dave).
-4. For Dave, later: a camera position relative to an arbitrary object, and
-   simulated time on the Inspector's Diagnostic tab; then remove the CAMPOSE log
-   and the once-a-second FPS trace.
+4. A camera position relative to an arbitrary object, and in URLs.
 5. 1 px line primitives (Halogen `"line"` geometry, drawn from `v1.1.30`;
    `MESH_DATA::eTopology`) for guides, label ticks and perhaps trails: give
    `CURVE_DATA` a line option in `AnariRenderer`, keyed and synced like curves.

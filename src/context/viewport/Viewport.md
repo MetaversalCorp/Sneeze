@@ -31,8 +31,9 @@ Owned by CONTEXT. pImpl pattern.
 - Input: `Input_Mouse()` / `Input_Key()` (accumulated under `m_mxInput`).
 - Framebuffer: `FrameBuffer_Write()` / `FrameBuffer_Capture()` /
   `FrameBuffer_Release()` (producer-consumer with mutex).
-- Timing: `Accumulate()` tracks per-section durations; `Diagnostics()` logs
-  FPS and averages once per second.
+- Timing: `Accumulate()` tracks per-section durations; `Diagnostics()`
+  publishes the rates and averages once per second (the TEMPORARY
+  `RENDERING` snapshot).
 - Scene invalidation: `Scene_Invalidate()` (set, called from any thread) /
   `Scene_Invalidate_Consume()` (test-and-clear, called by the compositor) carry
   a request to fully rebuild the renderer scene across threads (atomic flag).
@@ -507,8 +508,8 @@ The camera is a free-fly model. Its state is an eye position plus a facing:
   and the user has not yet accepted it (`VIEWPORT::Reorient`): the wheel and
   keys do nothing; looking around still works.
 - `m_dv3RootBody` (the centre of Root's body as an offset from Root, world
-  axes), `m_dRootDistance` (the eye's distance from it), `m_dRootRadius`
-  (atmosphere = bounding sphere), `m_dRootSurfaceRadius` (surface sphere) --
+  axes), `m_dRootDistance` (the eye's distance from it), `m_dRootSurfaceRadius`
+  (surface sphere) --
   fed by the compositor each frame. The hard floor stops on the surface
   ellipsoid `m_de6RootSurface` (in the surface's local frame) in `m_dm33RootSurface`
   (those axes in world), along the ray from the body centre through the eye.
@@ -535,7 +536,8 @@ The camera is a free-fly model. Its state is an eye position plus a facing:
 `Update()` evolves this state from one frame of input. Each wheel notch covers
 `SCROLL_FRACTION` (`0.10`) of the travel altitude below (at least `SCROLL_MIN_M`,
 `10` m, so the wheel can lift off a surface). Key travel is a speed of `NAV_SURFACE_CRAWL_MPS + NAV_SPEED_SLOPE * dMoveScale * altitude` metres per
-second (`2.0` and `0.407`); with Shift held it is at least `NAV_TURBO_NOTCHES`
+second (`2.0` and `0.06615`; `dMoveScale` is the host's speed setting, 1.0 at
+its default); with Shift held it is at least `NAV_TURBO_NOTCHES`
 (`10`) wheel notches a second, one altitude per second whatever the move
 scale. Altitude is `m_dAltitude`, the height above the
 nearest body's surface or unloaded system's bounding sphere, so travel is fast in the gulfs between bodies and eases

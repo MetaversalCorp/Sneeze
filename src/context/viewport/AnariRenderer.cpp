@@ -2317,7 +2317,7 @@ namespace
    //
    // Triangle budget: doughnut1Mb is ~100k tris per primitive. Admitting four
    // of those in one flush used to stall the compositor inside Halogen's
-   // flushAndWait (camera, FPS log, and URL Cancel all freeze). The first
+   // flushAndWait (camera, frame timings, and URL Cancel all freeze). The first
    // new geometry of a frame is always allowed even when it exceeds the
    // budget, so a single huge primitive still uploads; further creates wait.
    //

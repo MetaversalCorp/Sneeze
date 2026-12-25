@@ -978,6 +978,7 @@ struct BOUND_BUILD
 {
    DPOINT3                       dp3Position;
    double                        dBoundM;
+   NODE*                         pNode;
 };
 
 // A node that can say which way is up (see View_Up): the universe, a galaxy, a
@@ -3338,7 +3339,7 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
       bool   bChildren_Walked = !bSkipChildren  &&  (pNode->Node_Count () > 0  ||  (pNode->Fabric_Attachment ()  &&  pNode->Fabric_Attachment ()->Node_Root ()));
       if (nType >= 0  &&  nType != RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_SURFACE  &&  wfChild.dSize > 0.0  &&  !bChildren_Walked
       &&  !static_cast<RMAP::MAP::MAP_OBJECT_CELESTIAL*> (pObj)->Ring (dRing_Inner, dRing_Outer))
-         aBound.push_back ({ dp3World, wfChild.dSize });
+         aBound.push_back ({ dp3World, wfChild.dSize, pNode });
 
       // Every node's world position contributes to the scene's metre reach, so
       // the clip planes enclose the whole thing. Lights are excluded:
@@ -3951,17 +3952,43 @@ static double Surface_Radius (const DELLIPSOID6& de6Surface, const DMATRIX33& dm
    return de6Surface.Radius (dm33Orient.Transpose () * dv3World);
 }
 
+// The body Root sits on, which the view's radii, altitude and latitude are
+// measured on: Root itself or its nearest ancestor that is a body (see
+// Celestial_IsBody). Null when there is none.
+static NODE* Root_Body (NODE* pRoot)
+{
+   NODE* pBody = pRoot;
+
+   while (pBody  &&  !Celestial_IsBody (Node_CelestialType (pBody)))
+      pBody = pBody->Parent ();
+
+   return pBody;
+}
+
+// A body's surface: its child of type surface. Null when it has none (a star,
+// or a body whose surface has not streamed in).
+static NODE* Body_Surface (NODE* pBody)
+{
+   NODE* pSurface = nullptr;
+
+   for (int nChild = 0; pBody  &&  nChild < pBody->Node_Count ()  &&  pSurface == nullptr; ++nChild)
+   {
+      NODE* pChild = pBody->Child (nChild);
+
+      if (Node_CelestialType (pChild) == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_SURFACE)
+         pSurface = pChild;
+   }
+
+   return pSurface;
+}
+
 static void View_Root_Radii (VIEWPORT::VIEW& View, const std::vector<FRAME_BUILD>& aFrameBuild, const FRAME_BUILD* pRoot)
 {
-   double      dRootRadius    = 0.0;                      // atmosphere (body bounding sphere)
    double      dSurfaceRadius = 0.0;                      // surface (surface-child bounding sphere)
    DELLIPSOID6 de6Surface     = { { 0.0, 0.0, 0.0 }, { 0.0, 0.0, 0.0 } };
    DMATRIX33   dm33Orient     = DMATRIX33::Identity ();
    DVECTOR3    dv3Body        = { 0.0, 0.0, 0.0 };
-   NODE*       pBody          = pRoot ? pRoot->pNode : nullptr;
-
-   while (pBody  &&  !Celestial_IsBody (Node_CelestialType (pBody)))
-      pBody = pBody->Parent ();
+   NODE*       pBody          = Root_Body (pRoot ? pRoot->pNode : nullptr);
 
    RMAP::MAP::MAP_OBJECT* pRootObj = pBody ? pBody->Map_Object () : nullptr;
 
@@ -3987,42 +4014,33 @@ static void View_Root_Radii (VIEWPORT::VIEW& View, const std::vector<FRAME_BUILD
          double             adBound[3] = { Pod.Bound.d3Max[0], Pod.Bound.d3Max[1], Pod.Bound.d3Max[2] };
          const DMATRIX44*   pOrient = nullptr;
          const FRAME_BUILD* pBody_Orient = (pRoot  &&  pBody == pRoot->pNode) ? pRoot : Frame_Find (aFrameBuild, Node_Key (pBody, 0));
+         NODE*              pSurface     = Body_Surface (pBody);
 
          dSurfaceRadius = static_cast<RMAP::MAP::MAP_OBJECT_CELESTIAL*> (pRootObj)->Radius ();
          if (pBody_Orient)
             pOrient = &pBody_Orient->mWorld;
 
-         for (int nChild = 0; nChild < pBody->Node_Count (); ++nChild)
+         if (pSurface)
          {
-            NODE*                  pChild    = pBody->Child (nChild);
-            RMAP::MAP::MAP_OBJECT* pChildObj = pChild ? pChild->Map_Object () : nullptr;
-            if (pChildObj  &&  pChildObj->m_wClass == RMAP::MAP::MAP_OBJECT_CLASS_CELESTIAL)
-            {
-               RMAP::MAP::MAP_OBJECT_POD PodChild;
-               pChildObj->GetPOD (PodChild);
-               if (PodChild.Type.bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_SURFACE)
-               {
-                  const FRAME_BUILD* pSurface_Frame = Frame_Find (aFrameBuild, Node_Key (pChild, 0));
+            RMAP::MAP::MAP_OBJECT*    pSurfaceObj    = pSurface->Map_Object ();
+            RMAP::MAP::MAP_OBJECT_POD PodSurface;
+            const FRAME_BUILD*        pSurface_Frame = Frame_Find (aFrameBuild, Node_Key (pSurface, 0));
 
-                  dSurfaceRadius = static_cast<RMAP::MAP::MAP_OBJECT_CELESTIAL*> (pChildObj)->Radius ();
-                  adBound[0]     = PodChild.Bound.d3Max[0];
-                  adBound[1]     = PodChild.Bound.d3Max[1];
-                  adBound[2]     = PodChild.Bound.d3Max[2];
-                  if (pSurface_Frame)
-                     pOrient = &pSurface_Frame->mWorld;
-                  break;
-               }
-            }
+            pSurfaceObj->GetPOD (PodSurface);
+            dSurfaceRadius = static_cast<RMAP::MAP::MAP_OBJECT_CELESTIAL*> (pSurfaceObj)->Radius ();
+            adBound[0]     = PodSurface.Bound.d3Max[0];
+            adBound[1]     = PodSurface.Bound.d3Max[1];
+            adBound[2]     = PodSurface.Bound.d3Max[2];
+            if (pSurface_Frame)
+               pOrient = &pSurface_Frame->mWorld;
          }
 
          Surface_Ellipsoid (adBound, pOrient, de6Surface, dm33Orient);
-         dRootRadius = std::max (std::max (std::max (Pod.Bound.d3Max[0], Pod.Bound.d3Max[1]), Pod.Bound.d3Max[2]), dSurfaceRadius);
       }
    }
 
    View.m_dv3RootBody        = dv3Body;
    View.m_qwRootBody         = (pBody  &&  pRootObj) ? Node_Key (pBody, 0) : 0;
-   View.m_dRootRadius        = dRootRadius;
    View.m_dRootSurfaceRadius = dSurfaceRadius;
    View.m_de6RootSurface     = de6Surface;
    View.m_dm33RootSurface    = dm33Orient;
@@ -4692,7 +4710,12 @@ static double Tile_Altitude (NODE* pNode, const std::vector<FRAME_BUILD>& aFrame
 // (about 13 km at London, 17 km in Alaska), so treating "inside the sphere" as
 // the ground freezes travel while the eye is still in the air. The equator is
 // the one place the two meet.
-static double View_Altitude (const std::vector<SPHERE_BUILD>& aSphereBuild, const std::vector<BOUND_BUILD>& aBoundBuild, const VIEWPORT::VIEW& View, const DPOINT3& dp3Eye)
+//
+// pNode_Altitude is the node the height was measured above: pNode_Root
+// (the surface of Root's body, else that body, else Root) for the root's
+// surface, the surface of a drawn sphere, or a node whose contents have not
+// streamed in. Null when nothing is measured.
+static double View_Altitude (const std::vector<SPHERE_BUILD>& aSphereBuild, const std::vector<BOUND_BUILD>& aBoundBuild, const VIEWPORT::VIEW& View, const DPOINT3& dp3Eye, NODE* pNode_Root, NODE*& pNode_Altitude)
 {
    DPOINT3 dp3Body   = View.m_dp3Root + View.m_dv3RootBody;
    double  dEllip    = Surface_Radius (View.m_de6RootSurface, View.m_dm33RootSurface, dp3Eye - dp3Body);
@@ -4705,6 +4728,8 @@ static double View_Altitude (const std::vector<SPHERE_BUILD>& aSphereBuild, cons
       dAltitude = std::max (0.0, dp3Body.Distance (dp3Eye) - dEllip);
    else if (View.m_dRootDistance >= 0.0)
       dAltitude = std::max (0.0, View.m_dRootDistance - View.m_dRootSurfaceRadius);
+
+   pNode_Altitude = (dAltitude >= 0.0) ? pNode_Root : nullptr;
 
    for (const SPHERE_BUILD& sb : aSphereBuild)
    {
@@ -4719,7 +4744,10 @@ static double View_Altitude (const std::vector<SPHERE_BUILD>& aSphereBuild, cons
          double dHeight = std::max (0.0, sb.dp3Position.Distance (dp3Eye) - ((bOwn  &&  dEllip > 0.0) ? dEllip : sb.dRadiusM));
 
          if (dAltitude < 0.0  ||  dHeight < dAltitude)
-            dAltitude = dHeight;
+         {
+            dAltitude      = dHeight;
+            pNode_Altitude = sb.pNode;
+         }
       }
    }
 
@@ -4728,21 +4756,89 @@ static double View_Altitude (const std::vector<SPHERE_BUILD>& aSphereBuild, cons
       double dHeight = bb.dp3Position.Distance (dp3Eye) - bb.dBoundM;
 
       if (dHeight > 0.0  &&  (dAltitude < 0.0  ||  dHeight < dAltitude))
-         dAltitude = dHeight;
+      {
+         dAltitude      = dHeight;
+         pNode_Altitude = bb.pNode;
+      }
    }
 
    return dAltitude;
 }
 
-// TEMPORARY -- the eye's latitude and longitude (radians) on Root's body, for
-// the host's position diagnostic. The surface frame is the body's: +Z the pole,
-// +X longitude 0, +Y longitude 90 east (see Guide_Arcs, and DGEOGRAPHIC3 in
-// Eclips3). Latitude is geodetic on the surface ellipsoid (Bowring), so on
-// Earth it reads like GPS; a sphere gives the geocentric latitude, as
-// DPOINT3::Geographic does. False when Root has no body surface. dv3Body is
-// the eye's offset from the body's centre (world axes, metres). Remove with the
-// rest of the diag.
-static bool View_LatLon (const VIEWPORT::VIEW& View, const DVECTOR3& dv3Body, double& dLatitude, double& dLongitude)
+// TEMPORARY -- one node's identity and the eye's distance from its origin, for
+// the host's position diagnostic; left invalid for no node. The origin comes
+// from the walk's frames, or for a node whose contents have not streamed in,
+// its bound. Remove with the rest of the diag.
+static void Diag_Anchor (VIEWPORT::ANCHOR& Anchor, NODE* pNode, const std::vector<FRAME_BUILD>& aFrameBuild, const std::vector<BOUND_BUILD>& aBoundBuild, const DPOINT3& dp3Eye)
+{
+   if (pNode)
+   {
+      Anchor.bValid     = true;
+      Anchor.sName      = pNode->Name ();
+      Anchor.sClass     = pNode->ClassName ();
+      Anchor.sType      = pNode->TypeName ();
+      Anchor.qwObjectIx = pNode->ObjectIx ();
+
+      for (size_t i = 0; i < aFrameBuild.size ()  &&  Anchor.dDistance < 0.0; i++)
+      {
+         if (aFrameBuild[i].pNode == pNode)
+            Anchor.dDistance = DPOINT3 { aFrameBuild[i].mWorld.adElement[12], aFrameBuild[i].mWorld.adElement[13], aFrameBuild[i].mWorld.adElement[14] }.Distance (dp3Eye);
+      }
+
+      for (size_t i = 0; i < aBoundBuild.size ()  &&  Anchor.dDistance < 0.0; i++)
+      {
+         if (aBoundBuild[i].pNode == pNode)
+            Anchor.dDistance = aBoundBuild[i].dp3Position.Distance (dp3Eye);
+      }
+   }
+}
+
+// TEMPORARY -- the camera's turn from unrotated (+X forward, +Z top), for the
+// host's position diagnostic. q and -q are the same turn, so it is always given
+// with W >= 0 and the readout does not flip sign as the camera turns. Remove
+// with the rest of the diag.
+static DQUAT4 Diag_Rotation (const DVECTOR3& dv3Forward, const DVECTOR3& dv3Up)
+{
+   DQUAT4 dq4Rotation = DQUAT4::Basis (dv3Forward, dv3Up);
+
+   if (dq4Rotation.dW < 0.0)
+      dq4Rotation = { -dq4Rotation.dX, -dq4Rotation.dY, -dq4Rotation.dZ, -dq4Rotation.dW, };
+
+   return dq4Rotation;
+}
+
+// TEMPORARY -- whether the eye has a location (latitude, longitude, altitude)
+// on Root's body (pBody, from Root_Body), for the host's position diagnostic:
+// Root is under a body (inside a body's atmosphere the eye rides its surface
+// or a terrestrial object), or is itself a planet, moon, debris or satellite
+// body. Not a star from outside: the nearest star holds the anchor across most
+// of its system, where an altitude above it says nothing. Remove with the rest
+// of the diag.
+static bool Diag_Location (NODE* pRoot, NODE* pBody)
+{
+   int  nType   = Node_CelestialType (pRoot);
+   bool bResult = pBody != nullptr
+              &&  (pBody != pRoot
+              ||   nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_PLANET
+              ||   nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_MOON
+              ||   nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_DEBRIS
+              ||   nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_SATELLITE);
+
+   return bResult;
+}
+
+// TEMPORARY -- the eye's geodetic position and facing on Root's body, for the
+// host's position diagnostic: latitude and longitude (radians), the altitude
+// above sea level along the surface normal, sea level there (its distance from
+// the body's centre), and the look's pitch above the horizontal and compass
+// heading from north through east. Sea level is the surface ellipsoid, taken as
+// oblate on its X and Z semi-axes. The surface frame is the body's: +Z the
+// pole, +X longitude 0, +Y longitude 90 east (see Guide_Arcs, and DGEOGRAPHIC3
+// in Eclips3). Latitude is geodetic (Bowring), so on Earth it reads like GPS;
+// a sphere gives the geocentric latitude, as DPOINT3::Geographic does. False
+// when Root has no body surface. dv3Body is the eye's offset from the body's
+// centre and dv3Forward the look (world axes). Remove with the rest of the diag.
+static bool View_Geodetic (const VIEWPORT::VIEW& View, const DVECTOR3& dv3Body, const DVECTOR3& dv3Forward, VIEWPORT::POSITION& Position)
 {
    bool              bResult    = false;
    const DDIAGONAL3& dd3Radius  = View.m_de6RootSurface.dd3Radius;
@@ -4766,9 +4862,34 @@ static bool View_LatLon (const VIEWPORT::VIEW& View, const DVECTOR3& dv3Body, do
          double dSin   = std::sin (dTheta);
          double dCos   = std::cos (dTheta);
 
-         dLatitude  = std::atan2 (dZ + dEp2 * dB * dSin * dSin * dSin, dP - dE2 * dA * dCos * dCos * dCos);
-         dLongitude = std::atan2 (dY, dX);
-         bResult    = true;
+         double dLatitude  = std::atan2 (dZ + dEp2 * dB * dSin * dSin * dSin, dP - dE2 * dA * dCos * dCos * dCos);
+         double dLongitude = std::atan2 (dY, dX);
+
+         // Sea level below the eye, in the meridian plane, is the ellipsoid
+         // point whose normal is at that latitude: (a^2 cos, b^2 sin) / dFoot.
+         double dSinLat = std::sin (dLatitude);
+         double dCosLat = std::cos (dLatitude);
+         double dFoot   = std::sqrt (dA * dA * dCosLat * dCosLat + dB * dB * dSinLat * dSinLat);
+         double dFootP  = dA * dA * dCosLat / dFoot;
+         double dFootZ  = dB * dB * dSinLat / dFoot;
+
+         // The look against east, north and up (the normal) at that point.
+         DVECTOR3 dv3Look  = View.m_dm33RootSurface.Transpose () * dv3Forward;
+         double   dSinLon  = std::sin (dLongitude);
+         double   dCosLon  = std::cos (dLongitude);
+         double   dEast    = -dSinLon * dv3Look.dX + dCosLon * dv3Look.dY;
+         double   dNorth   = -dSinLat * dCosLon * dv3Look.dX - dSinLat * dSinLon * dv3Look.dY + dCosLat * dv3Look.dZ;
+         double   dUp      =  dCosLat * dCosLon * dv3Look.dX + dCosLat * dSinLon * dv3Look.dY + dSinLat * dv3Look.dZ;
+         double   dHeading = std::atan2 (dEast, dNorth);
+
+         Position.dLatitude  = dLatitude;
+         Position.dLongitude = dLongitude;
+         Position.dAltitude  = dP * dCosLat + dZ * dSinLat - dFoot;
+         Position.dSeaLevel  = std::sqrt (dFootP * dFootP + dFootZ * dFootZ);
+         Position.dPitch     = std::asin (std::max (-1.0, std::min (1.0, dUp)));
+         Position.bHeading   = dP > 0.0  &&  dEast * dEast + dNorth * dNorth > 1e-18;
+         Position.dHeading   = (dHeading < 0.0) ? dHeading + TWO_PI : dHeading;
+         bResult             = true;
       }
    }
 
@@ -4872,9 +4993,12 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       // TEMPORARY -- publish the movement diagnostic for the host's inspector.
       {
          VIEWPORT::MOVEMENT Movement;
-         Movement.dSpeedMps  = View.m_dDiag_SpeedMps;
-         Movement.dRootDist  = View.m_dDiag_RootDist;
-         Movement.dMoveScale = Input.dMoveScale;
+         Movement.dAltitude       = View.m_dDiag_Altitude;
+         Movement.dMoveScale      = Input.dMoveScale;
+         Movement.dSpeedMps_Key   = View.m_dDiag_SpeedMps_Key;
+         Movement.dSpeedMps_Shift = View.m_dDiag_SpeedMps_Shift;
+         Movement.dWheelStep      = View.m_dDiag_WheelStep;
+         Movement.dSpeedMps       = View.m_dDiag_SpeedMps;
          pViewport->Movement (Movement);
       }
 
@@ -5066,8 +5190,9 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       // body it also turns with it: when last frame's root was ridden and is
       // still the root, the eye's offset turns by how far the root has turned
       // since (its spin), and the up with it when the root is what gives the
-      // up. A root that has streamed out keeps its last origin until another
-      // node takes over.
+      // up. The look follows the up, rebuilt from it, since View.Update built
+      // it from the up before this turn. A root that has streamed out keeps
+      // its last origin until another node takes over.
       const FRAME_BUILD* pRoot_Frame = Frame_Find (aFrameBuild, View.m_qwRoot);
 
       if (pRoot_Frame)
@@ -5081,7 +5206,11 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
             View.m_dv3Position = mTurn * View.m_dv3Position;
 
             if (!View.m_bHalted  &&  rState.m_pUp_Source == pRoot_Frame->pNode)
-               View.m_dm33Frame = Mat4_Basis (mTurn * View.m_dm33Frame.Homogeneous ());
+            {
+               View.m_dm33Frame      = Mat4_Basis (mTurn * View.m_dm33Frame.Homogeneous ());
+               View.m_dv3LookForward = View.Forward ();
+               View.m_dv3LookUp      = View.m_dm33Frame.Column (2);
+            }
          }
       }
 
@@ -5160,40 +5289,60 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       // Feed the navigation speed governor and the surface floor: Root's body
       // and the eye's distance from it.
       View_Root_Radii (View, aFrameBuild, pRoot_Frame);
-      View.m_dAltitude = View_Altitude (aSphereBuild, aBoundBuild, View, dp3Eye);
+
+      NODE* pNode_Root     = pRoot_Frame ? pRoot_Frame->pNode : nullptr;
+      NODE* pNode_Body     = Root_Body (pNode_Root);
+      NODE* pNode_Surface  = Body_Surface (pNode_Body);
+      NODE* pNode_Location = pNode_Surface ? pNode_Surface : (pNode_Body ? pNode_Body : pNode_Root);
+      NODE* pNode_Altitude = nullptr;
+
+      View.m_dAltitude = View_Altitude (aSphereBuild, aBoundBuild, View, dp3Eye, pNode_Location, pNode_Altitude);
       DPOINT3 dp3Submit = Submit_Origin (rState, dp3Eye, View.m_dAltitude, nullptr);
       Camera.dp3Position = Submit_Relative (dp3Submit, dp3Eye);
 
-      // TEMPORARY -- publish the anchor and the eye's latitude / longitude for
-      // the host's inspector. Remove with the rest of the diag.
+      // TEMPORARY -- publish the anchors, the eye's location and facing, and
+      // the view's state for the host's inspector. Remove with the rest of the
+      // diag.
       {
-         NODE*              pAnchor = pRoot_Frame ? pRoot_Frame->pNode : nullptr;
-         DVECTOR3           dv3Body = dp3Eye - (View.m_dp3Root + View.m_dv3RootBody);
+         NODE*              pAnchor         = pNode_Root;
+         bool               bLocation       = Diag_Location (pNode_Root, pNode_Body);
+         DMATRIX33          dm33World_Local = pRoot_Frame ? Mat4_OrientOnly (pRoot_Frame->mWorld).Cartesian ().Transpose () : DMATRIX33::Identity ();
          VIEWPORT::POSITION Position;
 
-         if (pAnchor)
+         Diag_Anchor (Position.Anchor_Up,       Up.pSource ? Up.pSource->pNode : nullptr, aFrameBuild, aBoundBuild, dp3Eye);
+         Diag_Anchor (Position.Anchor_Camera,   pAnchor,                                  aFrameBuild, aBoundBuild, dp3Eye);
+         Diag_Anchor (Position.Anchor_Movement, pNode_Altitude,                           aFrameBuild, aBoundBuild, dp3Eye);
+         Diag_Anchor (Position.Anchor_Location, bLocation ? pNode_Location : nullptr,     aFrameBuild, aBoundBuild, dp3Eye);
+
+         if (bLocation)
          {
-            Position.bAnchor           = true;
-            Position.sAnchor_Name      = pAnchor->Name ();
-            Position.sAnchor_Class     = pAnchor->ClassName ();
-            Position.sAnchor_Type      = pAnchor->TypeName ();
-            Position.qwAnchor_ObjectIx = pAnchor->ObjectIx ();
-            Position.dRootRadius       = View.m_dRootRadius;
+            DVECTOR3 dv3Body = View.m_dv3Position - View.m_dv3RootBody;
+
+            Position.bLatLon = View_Geodetic (View, dv3Body, View.m_dv3LookForward, Position);
+
+            // Any body's surface, ellipsoid or not (a satellite's, a
+            // transport's), sits at the body's centre; a map service places
+            // the avatar by the eye in its axes.
+            const FRAME_BUILD* pSurface_Frame = pNode_Surface ? Frame_Find (aFrameBuild, Node_Key (pNode_Surface, 0)) : nullptr;
+
+            if (pSurface_Frame)
+            {
+               DMATRIX33 dm33World_Surface = Mat4_OrientOnly (pSurface_Frame->mWorld).Cartesian ().Transpose ();
+
+               Position.bEye_Location   = true;
+               Position.dv3Eye_Location = dm33World_Surface * dv3Body;
+            }
          }
 
-         Position.bLatLon     = View_LatLon (View, dv3Body, Position.dLatitude, Position.dLongitude);
-         Position.dAltSurface = View.m_dDiag_AltSurface;
-         Position.nFps        = pViewport->m_nDisplayHz;
-         Position.dp3Eye      = dp3Eye;
-         Position.dv3Forward  = View.m_dv3LookForward;
-
-         if (Position.bLatLon)
-         {
-            DMATRIX33 dm33World_Body = View.m_dm33RootSurface.Transpose ();
-
-            Position.dv3Eye_Body     = dm33World_Body * dv3Body;
-            Position.dv3Forward_Body = dm33World_Body * View.m_dv3LookForward;
-         }
+         Position.dp3Eye            = dp3Eye;
+         Position.dv3Forward        = View.m_dv3LookForward;
+         Position.dq4Rotation       = Diag_Rotation (View.m_dv3LookForward, View.m_dv3LookUp);
+         Position.dv3Eye_Local      = dm33World_Local * View.m_dv3Position;
+         Position.dv3Forward_Local  = dm33World_Local * View.m_dv3LookForward;
+         Position.dq4Rotation_Local = Diag_Rotation (Position.dv3Forward_Local, dm33World_Local * View.m_dv3LookUp);
+         Position.bHalted           = View.m_bHalted;
+         Position.dv3Up             = View.m_dm33Frame.Column (2);
+         Position.dv3Up_Local       = dm33World_Local * Position.dv3Up;
 
          pViewport->Position (Position);
       }
@@ -5272,54 +5421,6 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
          pViewport->Camera_Deactivate ();
          bPlaced = true;
       }
-
-      // DISABLED -- camera-pose capture. Re-enable (uncomment the block below) to
-      // dump a paste-ready fabric "Camera" block (true-world Position + Rotation
-      // quaternion) while flying: rebuild, fly to the spot, copy the last CAMPOSE
-      // line from the log, paste it over the fabric's Camera block. Prints only when
-      // the pose changes, throttled to ~5x/sec, so the last line is the resting pose.
-      // %.17g is required -- 9 sig figs drops ~1e13 m off an astronomical-scale X.
-      /*
-      {
-         DPOINT3  dp3EyeTrue_Log = View.m_dp3Root + View.m_dv3Position;
-
-         // Inverse of the load-time pose seed: q = Rz(theta+pi) * Ry(phi), so
-         // q applied to identity-forward (+X) reproduces the look direction and
-         // the engine re-extracts the same theta/phi. Theta and phi here are
-         // the look's in world axes, not the view's (which are in its up frame).
-         DVECTOR3 dv3Look_Log = View.Forward ();
-         double       dHalfYaw    = (std::atan2 (-dv3Look_Log.dY, -dv3Look_Log.dX) + PI) * 0.5;
-         double       dHalfPitch  = std::asin (std::max (-1.0, std::min (1.0, -dv3Look_Log.dZ))) * 0.5;
-         double       dSinY       = std::sin (dHalfYaw),   dCosY = std::cos (dHalfYaw);
-         double       dSinP_Log   = std::sin (dHalfPitch), dCosP_Log = std::cos (dHalfPitch);
-         double       dQX         = -dSinY * dSinP_Log;
-         double       dQY         =  dCosY * dSinP_Log;
-         double       dQZ         =  dSinY * dCosP_Log;
-         double       dQW         =  dCosY * dCosP_Log;
-
-         static double                           s_dLogX = 1e300, s_dLogY = 0.0, s_dLogZ = 0.0, s_dLogT = 0.0, s_dLogP = 0.0;
-         static std::chrono::steady_clock::time_point s_tpLog;
-         auto                                    tpLog_Now = std::chrono::steady_clock::now ();
-         bool bMoved = std::abs (dp3EyeTrue_Log.dX - s_dLogX) > 1.0
-                    ||  std::abs (dp3EyeTrue_Log.dY - s_dLogY) > 1.0
-                    ||  std::abs (dp3EyeTrue_Log.dZ - s_dLogZ) > 1.0
-                    ||  std::abs ((double) View.m_dTheta - s_dLogT) > 1e-4
-                    ||  std::abs ((double) View.m_dPhi   - s_dLogP) > 1e-4;
-         bool bDue   = std::chrono::duration<double> (tpLog_Now - s_tpLog).count () >= 0.2;
-         if (bMoved  &&  bDue)
-         {
-            s_dLogX = dp3EyeTrue_Log.dX; s_dLogY = dp3EyeTrue_Log.dY; s_dLogZ = dp3EyeTrue_Log.dZ;
-            s_dLogT = View.m_dTheta;   s_dLogP = View.m_dPhi;
-            s_tpLog = tpLog_Now;
-
-            char szPose_Log[512];
-            std::snprintf (szPose_Log, sizeof (szPose_Log),
-               "\"Camera\":\n{\n   \"Position\": [%.17g, %.17g, %.17g],\n   \"Rotation\": [%.17g, %.17g, %.17g, %.17g]\n}",
-               dp3EyeTrue_Log.dX, dp3EyeTrue_Log.dY, dp3EyeTrue_Log.dZ, dQX, dQY, dQZ, dQW);
-            pViewport->Engine ()->Log (IENGINE::kLOGLEVEL_Info, "CAMPOSE", std::string (szPose_Log));
-         }
-      }
-      */
 
       // Each non-emissive body is pixel-gated on its drawn diameter. A star is
       // never hidden: it is drawn at least STAR_MIN_PX across. A camera inside
@@ -6088,9 +6189,9 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       // Native-swapchain Halogen no longer flushAndWait (that hung the
       // compositor after a large glTF upload / GPU TDR). Filament's frame
       // skipper then makes beginFrame return immediately while the GPU is
-      // busy, and this job would spin at tens of thousands of FPS - the FPS
-      // log shows 0.0 ms and a nonsense frame count. Cap to 60 Hz so camera
-      // dt and the trace line stay meaningful. When beginFrame does present,
+      // busy, and this job would spin at tens of thousands of FPS - the frame
+      // times read 0.0 ms and the frame count is nonsense. Cap to 60 Hz so
+      // camera dt and the frame timings stay meaningful. When beginFrame does present,
       // FIFO vsync still applies on top of this floor.
       auto   tpLoopEnd  = std::chrono::steady_clock::now ();
       double dElapsed   = std::chrono::duration<double> (tpLoopEnd - tpLoopStart).count ();

@@ -331,7 +331,8 @@ moves nodes, not the space inside them).
   engine never infers up from a radius. The root is the source, so the eye
   rides it: each frame the eye's offset is turned by how far the root has
   turned since the last (`m_pRide_Node`, `m_dm33Ride`), and so is the up when the
-  root gives it. Trails and guides are hidden.
+  root gives it, with the look rebuilt from the turned up (`VIEW::Update` built it
+  from the up before the turn). Trails and guides are hidden.
 - Outside every body, the region and the source are the smallest star system
   whose bound holds the eye, else the smallest such galaxy, else the universe,
   else nothing (the world's axes). Planet and moon systems never set up;
