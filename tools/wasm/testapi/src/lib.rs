@@ -294,13 +294,13 @@ impl INSTANCE for TESTAPI
    // The connection is finished either way. The handle is still readable here,
    // which is the point of splitting Close from Free; Free is the mirror of
    // Socket_Open and the guest owes it.
-   fn Socket_Closed (pHost: &HOST, pSocket: SOCKET, wCode: i32, bClean: bool)
+   fn Socket_Closed (pHost: &HOST, pSocket: SOCKET, nCode: i32, bClean: bool)
    {
       let pConsole = pHost.Console ();
 
       pConsole.Group (&format! ("Socket CLOSED id={} - {}", pSocket.Index (), Socket_Which (&pSocket)));
 
-      pConsole.Log (&format! ("wCode   = {} (1000 = normal, 1006 = no closing handshake)", wCode));
+      pConsole.Log (&format! ("nCode   = {} (1000 = normal, 1006 = no closing handshake)", nCode));
       pConsole.Log (&format! ("bClean  = {}", bClean));
       pConsole.Log (&format! ("State () = {} ({})", pSocket.State () as i32, Socket_State_Name (pSocket.State ())));
       pConsole.Log (&format! ("Error () = {}", Show_Empty (&pSocket.Error ())));
@@ -521,8 +521,8 @@ fn Test_Console (pHost: &HOST)
 }
 
 // ---------------------------------------------------------------------------
-// CHRONO - the wall clock and a MOMENT read out of Now (). Both calendar views
-// (local and UTC), the scalars, formatting, and a setter round-trip.
+// CHRONO - the clock and a MOMENT read out of Now (). The four scales, the
+// three calendar views (local, UTC and MTC), formatting, and a setter round-trip.
 // ---------------------------------------------------------------------------
 
 fn Test_Chrono (pHost: &HOST)
@@ -531,22 +531,26 @@ fn Test_Chrono (pHost: &HOST)
    let pChrono  = pHost.Chrono ();
 
    pConsole.Group ("----- Chrono () - clock + MOMENT -----");
-   pConsole.Log (&format! ("Time () = {} (1/64 s since 1601 UTC)", pChrono.Time ()));
-   pConsole.Log (&format! ("Date () = {} (Unix ms)", pChrono.Date ()));
+   pConsole.Log (&format! ("Ut () = {} (ms since 1970 UTC)", pChrono.Ut ()));
+   pConsole.Log (&format! ("Wt () = {} (1/64 s since 1601 UTC)", pChrono.Wt ()));
+   pConsole.Log (&format! ("Tt () = {} (1/64 s of TT since J2000.0)", pChrono.Tt ()));
+   pConsole.Log (&format! ("Mt () = {} (1/100 mv s since J2000.0)", pChrono.Mt ()));
 
-   let m = pChrono.Now ();
-   pConsole.Log (&format! ("Now ().IsValid () = {}", m.IsValid ()));
-   pConsole.Log (&format! ("local = {:04}-{:02}-{:02} {:02}:{:02}:{:02} (weekday {})", m.Year (),     m.Month (),     m.Day (),     m.Hour (),     m.Minute (),     m.Second (),     m.Weekday ()));
-   pConsole.Log (&format! ("utc   = {:04}-{:02}-{:02} {:02}:{:02}:{:02}",               m.Year_Utc (), m.Month_Utc (), m.Day_Utc (), m.Hour_Utc (), m.Minute_Utc (), m.Second_Utc ()));
-   pConsole.Log (&format! ("Zone_Offset () = {} min", m.Zone_Offset ()));
-   pConsole.Log (&format! ("String_Iso () = {}", m.String_Iso ()));
-   pConsole.Log (&format! ("String ()     = {}", m.String ()));
-   pConsole.Log (&format! ("Format (%A %B %d) = {}", m.Format (eSNEEZE_ABI_CHRONO_ZONE::kSNEEZE_ABI_CHRONO_ZONE_LOCAL, "%A %B %d")));
+   let pNow = pChrono.Now ();
+   pConsole.Log (&format! ("Now ().IsValid () = {}", pNow.IsValid ()));
+   pConsole.Log (&format! ("local = {:04}-{:02}-{:02} {:02}:{:02}:{:02} (weekday {})", pNow.Year (),     pNow.Month (),     pNow.Day (),     pNow.Hour (),     pNow.Minute (),     pNow.Second (),     pNow.Weekday ()));
+   pConsole.Log (&format! ("utc   = {:04}-{:02}-{:02} {:02}:{:02}:{:02}",               pNow.Year_Utc (), pNow.Month_Utc (), pNow.Day_Utc (), pNow.Hour_Utc (), pNow.Minute_Utc (), pNow.Second_Utc ()));
+   pConsole.Log (&format! ("mtc   = {}  Year_Mtc={} Month_Mtc={} Day_Mtc={}", pNow.String_Mtc (), pNow.Year_Mtc (), pNow.Month_Mtc (), pNow.Day_Mtc ()));
+   pConsole.Log (&format! ("Zone () = {} min", pNow.Zone ()));
+   pConsole.Log (&format! ("Ut={} Wt={} Tt={} Mt={}", pNow.Ut (), pNow.Wt (), pNow.Tt (), pNow.Mt ()));
+   pConsole.Log (&format! ("String_Iso () = {}", pNow.String_Iso ()));
+   pConsole.Log (&format! ("String ()     = {}", pNow.String ()));
+   pConsole.Log (&format! ("Format (%A %B %d) = {}", pNow.Format (eSNEEZE_ABI_CHRONO_ZONE::kSNEEZE_ABI_CHRONO_ZONE_LOCAL, "%A %B %d")));
 
-   let mut mEdit = MOMENT::From_Date (0);
-   pConsole.Log (&format! ("From_Date (0)      = {}", mEdit.String_Iso ()));
-   mEdit.Year_Utc_Set (2000);
-   pConsole.Log (&format! ("after Year_Utc_Set = {} (host renormalized)", mEdit.String_Iso ()));
+   let mut pEdit = MOMENT::From_Ut (0);
+   pConsole.Log (&format! ("From_Ut (0)        = {}", pEdit.String_Iso ()));
+   pEdit.Year_Utc_Set (2000);
+   pConsole.Log (&format! ("after Year_Utc_Set = {} (host renormalized)", pEdit.String_Iso ()));
 
    pConsole.Group_End ();
 }
@@ -566,49 +570,60 @@ fn Test_Moment (pHost: &HOST)
    pConsole.Group ("----- MOMENT - full value surface -----");
 
    // Constructors.
-   let mNull = MOMENT::Null ();
-   pConsole.Log (&format! ("Null ().IsValid () = {} (expect false)", mNull.IsValid ()));
+   let pNull = MOMENT::Null ();
+   pConsole.Log (&format! ("Null ().IsValid () = {} (expect false)", pNull.IsValid ()));
 
-   let mTime = MOMENT::From_Time (859519617528);
-   pConsole.Log (&format! ("From_Time (tm)  = {}  Time ()={} Date ()={}", mTime.String_Iso (), mTime.Time (), mTime.Date ()));
+   let pWt = MOMENT::From_Wt (859519617528);
+   pConsole.Log (&format! ("From_Wt (wt)    = {}  Wt ()={} Ut ()={}", pWt.String_Iso (), pWt.Wt (), pWt.Ut ()));
 
-   let mParts = MOMENT::From_Parts (2026, 7, 4, 12, 30, 15, eSNEEZE_ABI_CHRONO_ZONE::kSNEEZE_ABI_CHRONO_ZONE_UTC);
-   pConsole.Log (&format! ("From_Parts      = {}", mParts.String_Iso ()));
+   let pTt = MOMENT::From_Tt (0);
+   pConsole.Log (&format! ("From_Tt (0)     = {} (expect 2000-01-01T11:58:55.816Z)  Mt ()={}", pTt.String_Iso (), pTt.Mt ()));
 
-   let mParse = MOMENT::Parse ("2026-12-25T08:15:30.250Z", eSNEEZE_ABI_CHRONO_ZONE::kSNEEZE_ABI_CHRONO_ZONE_UTC);
-   pConsole.Log (&format! ("Parse           = {}  IsValid ()={}", mParse.String_Iso (), mParse.IsValid ()));
-   pConsole.Log (&format! ("  Milli={} Tick={}   Milli_Utc={} Tick_Utc={}", mParse.Milli (), mParse.Tick (), mParse.Milli_Utc (), mParse.Tick_Utc ()));
-   pConsole.Log (&format! ("  Weekday_Utc={} (Dec 25 2026 = Friday = 5)", mParse.Weekday_Utc ()));
+   let pMt = MOMENT::From_Mt (255100788000);
+   pConsole.Log (&format! ("From_Mt         = {} (expect 25.5.1 00:78:80.00)", pMt.String_Mtc ()));
+
+   let mut pMtc = MOMENT::Parse ("25.5.1 00:78:80.00", eSNEEZE_ABI_CHRONO_ZONE::kSNEEZE_ABI_CHRONO_ZONE_MTC);
+   pConsole.Log (&format! ("Parse (MTC)     = {}  Mt ()={} (expect 255100788000)", pMtc.String_Mtc (), pMtc.Mt ()));
+   pMtc.Minute_Mtc_Set (120);
+   pConsole.Log (&format! ("Minute_Mtc_Set (120) = {} (expect 25.5.1 01:20:80.00)", pMtc.String_Mtc ()));
+
+   let pParts = MOMENT::From_Parts (2026, 7, 4, 12, 30, 15, eSNEEZE_ABI_CHRONO_ZONE::kSNEEZE_ABI_CHRONO_ZONE_UTC);
+   pConsole.Log (&format! ("From_Parts      = {}", pParts.String_Iso ()));
+
+   let pParse = MOMENT::Parse ("2026-12-25T08:15:30.250Z", eSNEEZE_ABI_CHRONO_ZONE::kSNEEZE_ABI_CHRONO_ZONE_UTC);
+   pConsole.Log (&format! ("Parse           = {}  IsValid ()={}", pParse.String_Iso (), pParse.IsValid ()));
+   pConsole.Log (&format! ("  Milli={} Tick={}   Milli_Utc={} Tick_Utc={}", pParse.Milli (), pParse.Tick (), pParse.Milli_Utc (), pParse.Tick_Utc ()));
+   pConsole.Log (&format! ("  Weekday_Utc={} (Dec 25 2026 = Friday = 5)", pParse.Weekday_Utc ()));
 
    // Formatters.
-   pConsole.Log (&format! ("Json ()       = {}", mParse.Json ()));
-   pConsole.Log (&format! ("String_Utc () = {}", mParse.String_Utc ()));
+   pConsole.Log (&format! ("Json ()       = {}", pParse.Json ()));
+   pConsole.Log (&format! ("String_Utc () = {}", pParse.String_Utc ()));
 
    // Local component setters (each mutates in place; the host renormalizes).
-   let mut mEdit = MOMENT::From_Parts (2026, 1, 1, 0, 0, 0, eSNEEZE_ABI_CHRONO_ZONE::kSNEEZE_ABI_CHRONO_ZONE_LOCAL);
-   pConsole.Log (&format! ("base (local)      = {}", mEdit.String ()));
-   mEdit.Year_Set   (2030); pConsole.Log (&format! ("Year_Set (2030)   = {}", mEdit.String ()));
-   mEdit.Month_Set  (7);    pConsole.Log (&format! ("Month_Set (7)     = {}", mEdit.String ()));
-   mEdit.Day_Set    (30);   pConsole.Log (&format! ("Day_Set (30)      = {}", mEdit.String ()));
-   mEdit.Hour_Set   (13);   pConsole.Log (&format! ("Hour_Set (13)     = {}", mEdit.String ()));
-   mEdit.Minute_Set (45);   pConsole.Log (&format! ("Minute_Set (45)   = {}", mEdit.String ()));
-   mEdit.Second_Set (20);   pConsole.Log (&format! ("Second_Set (20)   = {}", mEdit.String ()));
-   mEdit.Milli_Set  (250);  pConsole.Log (&format! ("Milli_Set (250)   = {}", mEdit.String ()));
-   mEdit.Tick_Set   (32);   pConsole.Log (&format! ("Tick_Set (32)     = {} (32/64 s = .500)", mEdit.String ()));
+   let mut pEdit = MOMENT::From_Parts (2026, 1, 1, 0, 0, 0, eSNEEZE_ABI_CHRONO_ZONE::kSNEEZE_ABI_CHRONO_ZONE_LOCAL);
+   pConsole.Log (&format! ("base (local)      = {}", pEdit.String ()));
+   pEdit.Year_Set   (2030); pConsole.Log (&format! ("Year_Set (2030)   = {}", pEdit.String ()));
+   pEdit.Month_Set  (7);    pConsole.Log (&format! ("Month_Set (7)     = {}", pEdit.String ()));
+   pEdit.Day_Set    (30);   pConsole.Log (&format! ("Day_Set (30)      = {}", pEdit.String ()));
+   pEdit.Hour_Set   (13);   pConsole.Log (&format! ("Hour_Set (13)     = {}", pEdit.String ()));
+   pEdit.Minute_Set (45);   pConsole.Log (&format! ("Minute_Set (45)   = {}", pEdit.String ()));
+   pEdit.Second_Set (20);   pConsole.Log (&format! ("Second_Set (20)   = {}", pEdit.String ()));
+   pEdit.Milli_Set  (250);  pConsole.Log (&format! ("Milli_Set (250)   = {}", pEdit.String ()));
+   pEdit.Tick_Set   (32);   pConsole.Log (&format! ("Tick_Set (32)     = {} (32/64 s = .500)", pEdit.String ()));
 
    // JS-style month overflow: month 13 rolls into the next year.
-   let mut mRoll = MOMENT::From_Parts (2026, 11, 15, 0, 0, 0, eSNEEZE_ABI_CHRONO_ZONE::kSNEEZE_ABI_CHRONO_ZONE_UTC);
-   mRoll.Month_Set (13);
-   pConsole.Log (&format! ("Month_Set (13) rollover = {} (-> 2027-01)", mRoll.String_Iso ()));
+   let mut pRoll = MOMENT::From_Parts (2026, 11, 15, 0, 0, 0, eSNEEZE_ABI_CHRONO_ZONE::kSNEEZE_ABI_CHRONO_ZONE_UTC);
+   pRoll.Month_Set (13);
+   pConsole.Log (&format! ("Month_Set (13) rollover = {} (-> 2027-01)", pRoll.String_Iso ()));
 
    // setTime-style whole-instant reset, and a UTC-family setter sample.
-   let mut mReset = MOMENT::Null ();
-   mReset.Date_Set (0);
-   pConsole.Log (&format! ("Date_Set (0)      = {} (Unix epoch)", mReset.String_Iso ()));
+   let mut pReset = MOMENT::Null ();
+   pReset.Ut_Set (0);
+   pConsole.Log (&format! ("Ut_Set (0)        = {} (Unix epoch)", pReset.String_Iso ()));
 
-   let mut mUtc = MOMENT::From_Parts (2026, 6, 15, 10, 0, 0, eSNEEZE_ABI_CHRONO_ZONE::kSNEEZE_ABI_CHRONO_ZONE_UTC);
-   mUtc.Hour_Utc_Set (23);
-   pConsole.Log (&format! ("Hour_Utc_Set (23) = {}", mUtc.String_Iso ()));
+   let mut pUtc = MOMENT::From_Parts (2026, 6, 15, 10, 0, 0, eSNEEZE_ABI_CHRONO_ZONE::kSNEEZE_ABI_CHRONO_ZONE_UTC);
+   pUtc.Hour_Utc_Set (23);
+   pConsole.Log (&format! ("Hour_Utc_Set (23) = {}", pUtc.String_Iso ()));
 
    pConsole.Group_End ();
 }

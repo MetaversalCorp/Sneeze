@@ -194,6 +194,7 @@ jobs:
             "libs-${{ inputs.platform }}/${{ steps.dir.outputs.name }}/install"
 
       - name: Stage dep for upload
+        id: stage
         # Cache hit: upload restored install. Cache miss: only if Build succeeded
         # (do not publish/cache a half-built tree after a configure failure).
         if: steps.cache.outputs.cache-hit == 'true' || steps.build.outcome == 'success'
@@ -206,8 +207,9 @@ jobs:
           DEP_DIR="libs-${{ inputs.platform }}/$NAME"
           STAGE="_artifact"
           if [ ! -d "$DEP_DIR" ]; then
-            echo "Missing $DEP_DIR"
-            exit 1
+            echo "No install at $DEP_DIR — dep is disabled for this platform, skipping upload"
+            echo "skipped=true" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
           rm -rf "$STAGE"
           mkdir -p "$STAGE"
@@ -222,7 +224,7 @@ jobs:
           echo "Staged:" && ls -la "$STAGE" && ls -la "$STAGE/$NAME"
 
       - name: Upload dep artifact
-        if: steps.cache.outputs.cache-hit == 'true' || steps.build.outcome == 'success'
+        if: steps.stage.outputs.skipped != 'true' && (steps.cache.outputs.cache-hit == 'true' || steps.build.outcome == 'success')
         uses: actions/upload-artifact@v7
         with:
           name: ${{ inputs.platform }}-${{ matrix.dep }}
@@ -374,6 +376,7 @@ jobs:
             "libs-${{ inputs.platform }}/${{ steps.dir.outputs.name }}/install"
 
       - name: Stage dep for upload
+        id: stage
         # Cache hit: upload restored install. Cache miss: only if Build succeeded
         # (do not publish/cache a half-built tree after a configure failure).
         if: steps.cache.outputs.cache-hit == 'true' || steps.build.outcome == 'success'
@@ -386,8 +389,9 @@ jobs:
           DEP_DIR="libs-${{ inputs.platform }}/$NAME"
           STAGE="_artifact"
           if [ ! -d "$DEP_DIR" ]; then
-            echo "Missing $DEP_DIR"
-            exit 1
+            echo "No install at $DEP_DIR — dep is disabled for this platform, skipping upload"
+            echo "skipped=true" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
           rm -rf "$STAGE"
           mkdir -p "$STAGE"
@@ -402,7 +406,7 @@ jobs:
           echo "Staged:" && ls -la "$STAGE" && ls -la "$STAGE/$NAME"
 
       - name: Upload dep artifact
-        if: steps.cache.outputs.cache-hit == 'true' || steps.build.outcome == 'success'
+        if: steps.stage.outputs.skipped != 'true' && (steps.cache.outputs.cache-hit == 'true' || steps.build.outcome == 'success')
         uses: actions/upload-artifact@v7
         with:
           name: ${{ inputs.platform }}-${{ matrix.dep }}
@@ -534,6 +538,7 @@ jobs:
             "libs-${{ inputs.platform }}/${{ steps.dir.outputs.name }}/install"
 
       - name: Stage dep for upload
+        id: stage
         # Cache hit: upload restored install. Cache miss: only if Build succeeded
         # (do not publish/cache a half-built tree after a configure failure).
         if: steps.cache.outputs.cache-hit == 'true' || steps.build.outcome == 'success'
@@ -546,8 +551,9 @@ jobs:
           DEP_DIR="libs-${{ inputs.platform }}/$NAME"
           STAGE="_artifact"
           if [ ! -d "$DEP_DIR" ]; then
-            echo "Missing $DEP_DIR"
-            exit 1
+            echo "No install at $DEP_DIR — dep is disabled for this platform, skipping upload"
+            echo "skipped=true" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
           rm -rf "$STAGE"
           mkdir -p "$STAGE"
@@ -562,7 +568,7 @@ jobs:
           echo "Staged:" && ls -la "$STAGE" && ls -la "$STAGE/$NAME"
 
       - name: Upload dep artifact
-        if: steps.cache.outputs.cache-hit == 'true' || steps.build.outcome == 'success'
+        if: steps.stage.outputs.skipped != 'true' && (steps.cache.outputs.cache-hit == 'true' || steps.build.outcome == 'success')
         uses: actions/upload-artifact@v7
         with:
           name: ${{ inputs.platform }}-${{ matrix.dep }}
@@ -694,6 +700,7 @@ jobs:
             "libs-${{ inputs.platform }}/${{ steps.dir.outputs.name }}/install"
 
       - name: Stage dep for upload
+        id: stage
         # Cache hit: upload restored install. Cache miss: only if Build succeeded
         # (do not publish/cache a half-built tree after a configure failure).
         if: steps.cache.outputs.cache-hit == 'true' || steps.build.outcome == 'success'
@@ -706,8 +713,9 @@ jobs:
           DEP_DIR="libs-${{ inputs.platform }}/$NAME"
           STAGE="_artifact"
           if [ ! -d "$DEP_DIR" ]; then
-            echo "Missing $DEP_DIR"
-            exit 1
+            echo "No install at $DEP_DIR — dep is disabled for this platform, skipping upload"
+            echo "skipped=true" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
           rm -rf "$STAGE"
           mkdir -p "$STAGE"
@@ -722,7 +730,7 @@ jobs:
           echo "Staged:" && ls -la "$STAGE" && ls -la "$STAGE/$NAME"
 
       - name: Upload dep artifact
-        if: steps.cache.outputs.cache-hit == 'true' || steps.build.outcome == 'success'
+        if: steps.stage.outputs.skipped != 'true' && (steps.cache.outputs.cache-hit == 'true' || steps.build.outcome == 'success')
         uses: actions/upload-artifact@v7
         with:
           name: ${{ inputs.platform }}-${{ matrix.dep }}
@@ -854,6 +862,7 @@ jobs:
             "libs-${{ inputs.platform }}/${{ steps.dir.outputs.name }}/install"
 
       - name: Stage dep for upload
+        id: stage
         # Cache hit: upload restored install. Cache miss: only if Build succeeded
         # (do not publish/cache a half-built tree after a configure failure).
         if: steps.cache.outputs.cache-hit == 'true' || steps.build.outcome == 'success'
@@ -866,8 +875,9 @@ jobs:
           DEP_DIR="libs-${{ inputs.platform }}/$NAME"
           STAGE="_artifact"
           if [ ! -d "$DEP_DIR" ]; then
-            echo "Missing $DEP_DIR"
-            exit 1
+            echo "No install at $DEP_DIR — dep is disabled for this platform, skipping upload"
+            echo "skipped=true" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
           rm -rf "$STAGE"
           mkdir -p "$STAGE"
@@ -882,7 +892,7 @@ jobs:
           echo "Staged:" && ls -la "$STAGE" && ls -la "$STAGE/$NAME"
 
       - name: Upload dep artifact
-        if: steps.cache.outputs.cache-hit == 'true' || steps.build.outcome == 'success'
+        if: steps.stage.outputs.skipped != 'true' && (steps.cache.outputs.cache-hit == 'true' || steps.build.outcome == 'success')
         uses: actions/upload-artifact@v7
         with:
           name: ${{ inputs.platform }}-${{ matrix.dep }}

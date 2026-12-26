@@ -114,11 +114,11 @@ public:
       m_pMsf            (pMsf),
       m_pFabric_Parent  (pNode_Attach ? pNode_Attach->Fabric () : nullptr),
       m_pNode_Root      (nullptr),
-      m_tmPerfOrigin    (0),
-      m_ft100PerfOrigin (0)
+      m_dntxPerfOrigin  (0),
+      m_ntPerfOrigin    (0)
    {
       // Anchor the PERFORMANCE origin at the fabric's onset (its timeOrigin).
-      DEP::Performance_Origin_Capture (m_tmPerfOrigin, m_ft100PerfOrigin);
+      DEP::Performance_Origin_Capture (m_dntxPerfOrigin, m_ntPerfOrigin);
 
       if (m_pNode_Attach)
          m_pNode_Attach->Fabric_Add (m_pFabric);
@@ -165,7 +165,7 @@ public:
 
       if (m_pNode_Root)
       {
-         m_pContainer->Node_Close (m_pNode_Root->ObjectIx ());
+         m_pContainer->Node_Close (OBJECTIX_COMPOSE (m_pNode_Root->Map_Object ()->m_wClass, m_pNode_Root->ObjectIx ()));
          m_pNode_Root = nullptr;
       }
 
@@ -394,8 +394,8 @@ public:
    std::vector<WASM_FETCH*>                            m_apWasm_Fetch;
    std::vector<std::pair<std::string, std::string>>    m_aModule;
    mutable std::recursive_mutex                        m_mxFabric;
-   int64_t                                             m_tmPerfOrigin;
-   int64_t                                             m_ft100PerfOrigin;
+   int64_t                                             m_dntxPerfOrigin;
+   int64_t                                             m_ntPerfOrigin;
 };
 
 // ---------------------------------------------------------------------------
@@ -431,8 +431,8 @@ NODE*              FABRIC::Node_Root                 ()                         
 NODE*              FABRIC::Node_Attach               ()                              const { return m_pImpl->m_pNode_Attach; }
 const std::string& FABRIC::Url                       ()                              const { return m_pImpl->m_sUrl; }
 std::string        FABRIC::Resolve                   (const std::string& sReference) const { return ResolveUrl (m_pImpl->m_sUrl, sReference); }
-int64_t            FABRIC::Performance_Origin_Steady ()                              const { return m_pImpl->m_tmPerfOrigin; }
-int64_t            FABRIC::Performance_Origin_Wall   ()                              const { return m_pImpl->m_ft100PerfOrigin; }
+int64_t            FABRIC::Performance_Origin_Steady ()                              const { return m_pImpl->m_dntxPerfOrigin; }
+int64_t            FABRIC::Performance_Origin_Wall   ()                              const { return m_pImpl->m_ntPerfOrigin; }
 
 // -----------------------------------------------------------------------
 // Mutators

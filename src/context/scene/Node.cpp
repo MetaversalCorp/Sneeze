@@ -14,49 +14,128 @@
 
 #include "context/viewport/Viewport.h"
 #include "Context.h"
-#include "stb/stb_image.h"
 #include "ui/Ui_Panel.h"
+#include "control/Control.h"
+#include "Sneeze.h"
+
+#include "resource/Resource.h"
 
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <string>
+#include <vector>
 
 using namespace SNEEZE;
+using namespace ECLIPS3;
 
 using CONTAINER = SNEEZE::CONTAINER;
 
-// A fetched resource is identified by its content, not its URL: a binary GLB
-// begins with the ASCII magic "glTF", and a glTF JSON document begins (after any
-// leading whitespace) with '{'. Image textures are binary and match neither, so
-// anything else is decoded as a texture.
-static bool IsGltf (const std::vector<uint8_t>& aData)
+// One panel raster at a time. RmlUi is process-global, so overlapping rasters
+// only queue on the UI lock and stall the fabric that is still creating panels.
+static std::atomic<int> s_nPanelRaster { 0 };
+
+// One in-flight NODE::Model build. The node and the job share it, so a build
+// that finishes after the node is gone drops the model instead of touching it.
+struct NODE_MODEL_BUILD
 {
-   bool bGltf = false;
+   std::mutex               m_mutex;
+   std::condition_variable  m_cv;
+   void                   (*m_fnPublish) (void*, uint32_t, GLTF_RENDER_MODEL*, const std::string&, size_t) = nullptr;
+   void*                    m_pOwner  = nullptr;
+   uint32_t                 m_nSerial = 0;
+   int                      m_nJob    = 0;
+};
 
-   if (aData.size () >= 4  &&  aData[0] == 'g'  &&  aData[1] == 'l'  &&  aData[2] == 'T'  &&  aData[3] == 'F')
-      bGltf = true;
-   else
+class JOB_NODE_MODEL : public JOB_RESOURCE
+{
+public:
+   JOB_NODE_MODEL (std::shared_ptr<NODE_MODEL_BUILD> pBuild, uint32_t nSerial, std::vector<uint8_t> aData) :
+      m_pBuild  (std::move (pBuild)),
+      m_nSerial (nSerial),
+      m_aData   (std::move (aData))
    {
-      size_t nFirst = 0;
-      while (nFirst < aData.size ()  &&  std::isspace (static_cast<unsigned char> (aData[nFirst])))
-         nFirst++;
-
-      bGltf = (nFirst < aData.size ()  &&  aData[nFirst] == '{');
    }
 
-   return bGltf;
-}
+   ~JOB_NODE_MODEL ()
+   {
+      std::lock_guard<std::mutex> lock (m_pBuild->m_mutex);
 
-static MAT4 Mat4_Identity ()
+      m_pBuild->m_nJob--;
+      m_pBuild->m_cv.notify_all ();
+   }
+
+   void Execute () override;
+
+private:
+   std::shared_ptr<NODE_MODEL_BUILD>  m_pBuild;
+   uint32_t                           m_nSerial;
+   std::vector<uint8_t>               m_aData;
+};
+
+// One in-flight panel raster. The node and the job share it, so a raster that
+// finishes after the node is gone does not touch the panel.
+struct NODE_PANEL_BUILD
 {
-   MAT4 m = { { 1.0, 0.0, 0.0, 0.0,  0.0, 1.0, 0.0, 0.0,  0.0, 0.0, 1.0, 0.0,  0.0, 0.0, 0.0, 1.0, } };
-   return m;
+   std::mutex               m_mutex;
+   std::condition_variable  m_cv;
+   NODE*                    m_pOwner   = nullptr;
+   SNEEZE::ENGINE*          m_pEngine  = nullptr;
+   int                      m_nWidth   = 0;
+   int                      m_nHeight  = 0;
+   float                    m_dDensity = 1.0f;
+   int                      m_nJob     = 0;
+};
+
+class JOB_NODE_PANEL : public JOB_RESOURCE
+{
+public:
+   explicit JOB_NODE_PANEL (std::shared_ptr<NODE_PANEL_BUILD> pBuild) :
+      m_pBuild (std::move (pBuild))
+   {
+   }
+
+   ~JOB_NODE_PANEL ()
+   {
+      std::lock_guard<std::mutex> lock (m_pBuild->m_mutex);
+
+      m_pBuild->m_nJob--;
+      m_pBuild->m_cv.notify_all ();
+      s_nPanelRaster.store (0);
+   }
+
+   void Execute () override;
+
+private:
+   std::shared_ptr<NODE_PANEL_BUILD> m_pBuild;
+};
+
+// The node's resource, resolved against its fabric. An attachment point's
+// reference names a fabric (spawned instead), and action: references are
+// skipped for now.
+static std::string Resource_Url_Resolve (FABRIC* pFabric, RMAP::MAP::MAP_OBJECT* pMap_Object)
+{
+   std::string sUrl;
+
+   if (pMap_Object)
+   {
+      RMAP::MAP::MAP_OBJECT_POD Pod;
+
+      pMap_Object->GetPOD (Pod);
+
+      if (Pod.Resource.sReference[0] != '\0'  &&  Pod.Type.bSubtype != 255)
+if (strncmp (Pod.Resource.sReference, "action:", 7) != 0) // TODO: REMOVE THIS TEMPORARY!!!
+         sUrl = pFabric->Resolve (Pod.Resource.sReference);
+   }
+
+   return sUrl;
 }
 
 static const std::string sResource_Supplementary_None;
@@ -121,7 +200,7 @@ void SEQLOCK::EndWrite ()
 // NODE::Impl
 // ---------------------------------------------------------------------------
 
-class NODE::Impl : public IFILE
+class NODE::Impl
 {
 public:
    Impl (NODE* pNode, FABRIC* pFabric, NODE* pNode_Parent, RMAP::MAP::MAP_OBJECT* pMap_Object) :
@@ -130,23 +209,30 @@ public:
       m_pNode_Parent       (pNode_Parent),
       m_pMap_Object        (pMap_Object),
       m_pFabric_Attachment (nullptr),
-      m_pFile              (nullptr),
+      m_sUrl_Resource      (Resource_Url_Resolve (pFabric, pMap_Object)),
       m_bPrivate           (false),
-      m_pRenderModel       (nullptr),
-      m_bRenderModelReady  (false),
+      m_pModel_Own         (nullptr),
+      m_pModel             (nullptr),
+      m_pAnimation         (nullptr),
+      m_qwSerial_Model     (0),
+      m_qwSerial_Retarget  (0),
       m_dTime_Anim         (0.0),
       m_nClip_Anim         (0),
       m_bAnim_Clock        (false),
-      m_bVrma_Fetch        (false),
       m_bAnim_Vrma         (false),
       m_nVrma_Slot         (0),
       m_abAnim_Vrma_Slot   {},
-      m_pPanel             (nullptr)
+      m_pPanel             (nullptr),
+      m_pModel_Build       (std::make_shared<NODE_MODEL_BUILD> ()),
+      m_pPanel_Build       (std::make_shared<NODE_PANEL_BUILD> ())
    {
-      // C++17 atomics are not value-initialized. A peer VRM with ARKit
-      // mouth groups would otherwise apply garbage visemes on the first tick.
+      m_pModel_Build->m_fnPublish = Publish;
+      m_pModel_Build->m_pOwner    = this;
+      m_pPanel_Build->m_pOwner    = m_pNode;
+
       for (std::atomic<float>& w : m_aLip)
          w.store (0.0f, std::memory_order_relaxed);
+
       if (m_pNode_Parent)
          m_pNode_Parent->Node_Add (m_pNode);
       else m_pFabric->Node_Root (m_pNode);
@@ -166,19 +252,14 @@ public:
          if (m_pMap_Object->m_wClass == RMAP::MAP::MAP_OBJECT_CLASS_PANEL)
             EnsurePanel ();
 
-         if (Pod.Resource.sReference[0] != '\0')
+         if (Pod.Resource.sReference[0] != '\0'  &&  Pod.Type.bSubtype == 255)
          {
-            if (Pod.Type.bSubtype == 255)
-            {
-               std::string sUrl = m_pFabric->Resolve (Pod.Resource.sReference);
+            std::string sUrl = m_pFabric->Resolve (Pod.Resource.sReference);
 
-               if (!sUrl.empty ())
-               {
-                  m_pFabric->Scene ()->Fabric_Spawn (m_pNode, sUrl);
-               }
+            if (!sUrl.empty ())
+            {
+               m_pFabric->Scene ()->Fabric_Spawn (m_pNode, sUrl);
             }
-            else
-               Resource_Request ();
          }
       }
       else bResult = false;
@@ -188,8 +269,30 @@ public:
 
    ~Impl ()
    {
+      {
+         std::unique_lock<std::mutex> lock (m_pModel_Build->m_mutex);
+
+         m_pModel_Build->m_fnPublish = nullptr;
+         m_pModel_Build->m_pOwner    = nullptr;
+         m_pModel_Build->m_cv.wait (lock, [this] { return m_pModel_Build->m_nJob == 0; });
+      }
+
+      {
+         std::unique_lock<std::mutex> lock (m_pPanel_Build->m_mutex);
+
+         m_pPanel_Build->m_pOwner = nullptr;
+         m_pPanel_Build->m_cv.wait (lock, [this] { return m_pPanel_Build->m_nJob == 0; });
+      }
+
+      // A child the container cannot close is dropped from the list, or this
+      // loop would never end.
       while (!m_apNode.empty ())
-         m_pFabric->Container ()->Node_Close (m_apNode.back ()->ObjectIx ());
+      {
+         NODE* pChild = m_apNode.back ();
+
+         if (!m_pFabric->Container ()->Node_Close (OBJECTIX_COMPOSE (pChild->Map_Object ()->m_wClass, pChild->ObjectIx ())))
+            m_apNode.pop_back ();
+      }
 
       if (m_pFabric_Attachment)
       {
@@ -197,312 +300,12 @@ public:
          m_pFabric_Attachment = nullptr;
       }
 
-      Resource_Release ();
-
       if (m_pNode_Parent)
          m_pNode_Parent->Node_Remove (m_pNode);
       else m_pFabric->Node_Root (nullptr);
 
-      Gltf_Render_Model_Release (m_pRenderModel);
-      m_pRenderModel = nullptr;
+      Model_Own (nullptr);
       delete m_pPanel;
-   }
-
-// -----------------------------------------------------------------------
-// Resource management (fetch by URL, dispatch by content)
-// -----------------------------------------------------------------------
-
-   void Resource_Request ()
-   {
-      RMAP::MAP::MAP_OBJECT_POD Pod;
-
-      m_pMap_Object->GetPOD (Pod);
-      if (m_pMap_Object  && Pod.Resource.sReference[0] != '\0')
-if (strncmp (Pod.Resource.sReference, "action:", 7) != 0) // TODO: REMOVE THIS TEMPORARY!!!
-         m_pFile = m_pFabric->Container ()->Cache ()->File_Open (m_pFabric->Resolve (Pod.Resource.sReference), this);
-   }
-
-   void Resource_Release ()
-   {
-      if (m_pFile)
-      {
-         m_pFile->Close ();
-         m_pFile = nullptr;
-      }
-   }
-
-   // A fetched resource is sniffed by content: a glTF model (binary GLB or glTF
-   // JSON) becomes this node's render model; anything else is decoded as an
-   // image texture on the map object.
-   void Resource_Load (const std::vector<uint8_t>& aData, const std::string& sUrl)
-   {
-      if (IsGltf (aData))
-         Gltf_Load (aData, sUrl);
-      else Texture_Load (aData);
-   }
-
-   bool Gltf_Load (const std::vector<uint8_t>& aData, const std::string& sUrl)
-   {
-      bool bResult = false;
-      GLTF_RENDER_MODEL* pModel = nullptr;
-
-      if (Gltf_Render_Model_Acquire (sUrl, pModel))
-      {
-         Gltf_Render_Model (pModel);
-         Vrma_Request ();
-         bResult = true;
-      }
-      else
-      {
-         DEP::GLTF_MODEL model;
-         std::string     sError;
-
-         if (DEP::GLTF::Load (aData.data (), aData.size (), model, sError))
-         {
-            // Built in place -- MESH_DATA borrows into the model's own storage
-            // -- then published into the process-wide URL cache and stored on
-            // this node for the compositor.
-            pModel = new GLTF_RENDER_MODEL ();
-
-            if (Gltf_Render_Model_Build (std::move (model), Mat4_Identity (), *pModel))
-            {
-               Gltf_Render_Model_Publish (pModel, sUrl, pModel);
-               Gltf_Render_Model (pModel);
-
-               if (m_pFabric  &&  m_pFabric->Scene ()  &&  m_pFabric->Scene ()->Engine ())
-               {
-                  uint32_t nVertex = 0;
-                  uint32_t nTextured = 0;
-                  for (const MESH_DATA& mesh : pModel->aMesh)
-                  {
-                     nVertex += mesh.uCount_Vertex;
-                     if (mesh.pbTexturePixels  &&  mesh.dimTexture.nW > 0  &&  mesh.dimTexture.nH > 0)
-                     {
-                        nTextured++;
-                        if (nTextured == 1)
-                        {
-                           m_pFabric->Scene ()->Engine ()->Log (IENGINE::kLOGLEVEL_Info, "GLTF",
-                              "PBR draw metallic=" + std::to_string (mesh.fMetallic)
-                              + " roughness=" + std::to_string (mesh.fRoughness)
-                              + " albedo=" + std::to_string (mesh.dimTexture.nW) + "x" + std::to_string (mesh.dimTexture.nH)
-                              + " " + sUrl);
-                        }
-                     }
-                  }
-                  m_pFabric->Scene ()->Engine ()->Log (IENGINE::kLOGLEVEL_Info, "GLTF",
-                     "loaded " + std::to_string (pModel->aMesh.size ()) + " draws, "
-                     + std::to_string (nTextured) + " textured, "
-                     + std::to_string (nVertex) + " vertices (" + std::to_string (aData.size ()) + " bytes) " + sUrl);
-               }
-
-               Vrma_Request ();
-               bResult = true;
-            }
-            else
-            {
-               delete pModel;
-               if (m_pFabric  &&  m_pFabric->Scene ()  &&  m_pFabric->Scene ()->Engine ())
-                  m_pFabric->Scene ()->Engine ()->Log (IENGINE::kLOGLEVEL_Error, "GLTF",
-                     "glTF produced no drawable primitives (" + std::to_string (aData.size ()) + " bytes) " + sUrl);
-            }
-         }
-         else if (m_pFabric  &&  m_pFabric->Scene ()  &&  m_pFabric->Scene ()->Engine ())
-         {
-            m_pFabric->Scene ()->Engine ()->Log (IENGINE::kLOGLEVEL_Error, "GLTF",
-               "glTF load failed (" + std::to_string (aData.size ()) + " bytes): " + sError + " " + sUrl);
-         }
-      }
-
-      return bResult;
-   }
-
-   void Texture_Load (const std::vector<uint8_t>& aData)
-   {
-      int nW = 0, nH = 0, nChannels = 0;
-      unsigned char* pPixels = stbi_load_from_memory (aData.data (), static_cast<int> (aData.size ()), &nW, &nH, &nChannels, 4);
-
-      if (pPixels)
-      {
-         m_pMap_Object->SetTexture (pPixels, nW, nH);
-
-         stbi_image_free (pPixels);
-      }
-   }
-
-   void Vrma_Request ()
-   {
-      const std::string& sVrma = Resource_Supplementary ("vrma");
-      if (!sVrma.empty ()  &&  m_pFabric  &&  m_pFabric->Container ()  &&  m_pFabric->Container ()->Cache ())
-      {
-         m_bVrma_Fetch = true;
-         m_pFile = m_pFabric->Container ()->Cache ()->File_Open (m_pFabric->Resolve (sVrma), this);
-         if (!m_pFile)
-            m_bVrma_Fetch = false;
-      }
-   }
-
-   static void StripHipsTranslation (DEP::GLTF_ANIMATION& anim, const DEP::GLTF_MODEL& modelDst)
-   {
-      auto isHips = [&] (int nNode) -> bool
-      {
-         for (const DEP::GLTF_HUMANOID& bone : modelDst.aHumanoid)
-         {
-            if (bone.nNode == nNode  &&  bone.sName == "hips")
-               return true;
-         }
-         return false;
-      };
-      anim.aChannel.erase (
-         std::remove_if (anim.aChannel.begin (), anim.aChannel.end (),
-            [&] (const DEP::GLTF_CHANNEL& channel)
-            {
-               return channel.ePath == DEP::GLTF_CHANNEL::kTRANSLATION  &&  isHips (channel.nNode);
-            }),
-         anim.aChannel.end ());
-   }
-
-   void Vrma_Load (const std::vector<uint8_t>& aData, const std::string& sUrl)
-   {
-      const GLTF_RENDER_MODEL* pModel = Gltf_Render_Model ();
-      if (pModel)
-      {
-         DEP::GLTF_MODEL modelVrma;
-         std::string     sError;
-
-         if (DEP::GLTF::Load (aData.data (), aData.size (), modelVrma, sError))
-         {
-            DEP::GLTF_ANIMATION anim;
-            if (Gltf_Vrma_Retarget (modelVrma, pModel->model, anim))
-            {
-               StripHipsTranslation (anim, pModel->model);
-               m_Anim_Vrma = std::move (anim);
-               m_dTime_Anim  = 0.0;
-               m_bAnim_Clock = false;
-               m_bAnim_Vrma.store (true, std::memory_order_release);
-               if (m_pFabric  &&  m_pFabric->Scene ()  &&  m_pFabric->Scene ()->Engine ())
-                  m_pFabric->Scene ()->Engine ()->Log (IENGINE::kLOGLEVEL_Info, "GLTF",
-                     "VRMA retargeted " + std::to_string (m_Anim_Vrma.aChannel.size ()) + " channels (" + std::to_string (aData.size ()) + " bytes) " + sUrl);
-            }
-            else if (m_pFabric  &&  m_pFabric->Scene ()  &&  m_pFabric->Scene ()->Engine ())
-               m_pFabric->Scene ()->Engine ()->Log (IENGINE::kLOGLEVEL_Error, "GLTF",
-                  "VRMA retarget produced no humanoid channels " + sUrl);
-         }
-         else if (m_pFabric  &&  m_pFabric->Scene ()  &&  m_pFabric->Scene ()->Engine ())
-            m_pFabric->Scene ()->Engine ()->Log (IENGINE::kLOGLEVEL_Error, "GLTF",
-               "VRMA load failed (" + std::to_string (aData.size ()) + " bytes): " + sError + " " + sUrl);
-      }
-   }
-
-   bool LoadVrmaBytes (const uint8_t* pData, size_t nLen, uint32_t nSlot)
-   {
-      if (!pData  ||  nLen == 0  ||  nSlot >= NODE::kVrmaSlotCount)
-         return false;
-      const GLTF_RENDER_MODEL* pModel = Gltf_Render_Model ();
-      if (!pModel)
-         return false;
-
-      DEP::GLTF_MODEL modelVrma;
-      std::string     sError;
-      if (!DEP::GLTF::Load (pData, nLen, modelVrma, sError))
-         return false;
-
-      DEP::GLTF_ANIMATION anim;
-      if (!Gltf_Vrma_Retarget (modelVrma, pModel->model, anim))
-         return false;
-
-      StripHipsTranslation (anim, pModel->model);
-      m_aAnim_Vrma_Bank[nSlot] = std::move (anim);
-      m_abAnim_Vrma_Slot[nSlot] = true;
-      if (m_pFabric  &&  m_pFabric->Scene ()  &&  m_pFabric->Scene ()->Engine ())
-         m_pFabric->Scene ()->Engine ()->Log (IENGINE::kLOGLEVEL_Info, "GLTF",
-            "VRMA bank slot " + std::to_string (nSlot) + " retargeted "
-            + std::to_string (m_aAnim_Vrma_Bank[nSlot].aChannel.size ()) + " channels ("
-            + std::to_string (nLen) + " bytes)");
-      return true;
-   }
-
-   bool SetVrmaClip (uint32_t nSlot)
-   {
-      if (nSlot >= NODE::kVrmaSlotCount  ||  !m_abAnim_Vrma_Slot[nSlot])
-         return false;
-      if (m_nVrma_Slot != nSlot  ||  !m_bAnim_Vrma.load (std::memory_order_acquire))
-      {
-         m_nVrma_Slot = nSlot;
-         m_dTime_Anim  = 0.0;
-         m_bAnim_Clock = false;
-         m_bAnim_Vrma.store (true, std::memory_order_release);
-      }
-      return true;
-   }
-
-   void SetVrmaTime (double dTime)
-   {
-      if (dTime < 0.0)
-         dTime = 0.0;
-      m_dTime_Anim = dTime;
-   }
-
-   bool HasVrmaClip (uint32_t nSlot) const
-   {
-      return nSlot < NODE::kVrmaSlotCount  &&  m_abAnim_Vrma_Slot[nSlot];
-   }
-
-   double VrmaClipDuration (uint32_t nSlot) const
-   {
-      if (!HasVrmaClip (nSlot))
-         return 0.0;
-      return m_aAnim_Vrma_Bank[nSlot].dDuration;
-   }
-
-   void ClearVrmaBank ()
-   {
-      for (uint32_t i = 0; i < NODE::kVrmaSlotCount; ++i)
-      {
-         m_aAnim_Vrma_Bank[i] = DEP::GLTF_ANIMATION ();
-         m_abAnim_Vrma_Slot[i] = false;
-      }
-      m_nVrma_Slot = 0;
-   }
-
-   void OnFileReady (FILE* pFile) override
-   {
-      std::vector<uint8_t> aData;
-      std::string          sUrl;
-      const bool           bVrma = m_bVrma_Fetch;
-
-      // Load the resource BEFORE relinquishing the file handle. m_pFile is the
-      // barrier a concurrent teardown uses to synchronize -- while it is
-      // non-null and the fetch-completion lock is held, ~Impl blocks in
-      // Resource_Release (FILE::Close) until this callback returns. Nulling it
-      // before the load would let the node be freed out from under
-      // Resource_Load / Vrma_Load (use-after-free).
-      if (m_pMap_Object)
-      {
-         pFile->ReadData (aData);
-         sUrl = pFile->Url ();
-
-         if (!aData.empty ())
-         {
-            if (bVrma)
-               Vrma_Load (aData, sUrl);
-            else
-               Resource_Load (aData, sUrl);
-         }
-      }
-
-      pFile->Close ();
-      m_pFile = nullptr;
-      m_bVrma_Fetch = false;
-   }
-
-   void OnFileFailed (FILE* pFile) override
-   {
-      const bool bVrma = m_bVrma_Fetch;
-      pFile->Close ();
-      m_pFile = nullptr;
-      m_bVrma_Fetch = false;
-      if (bVrma  &&  m_pFabric  &&  m_pFabric->Scene ()  &&  m_pFabric->Scene ()->Engine ())
-         m_pFabric->Scene ()->Engine ()->Log (IENGINE::kLOGLEVEL_Error, "GLTF", "VRMA fetch failed");
    }
 
 // -----------------------------------------------------------------------
@@ -563,42 +366,73 @@ if (strncmp (Pod.Resource.sReference, "action:", 7) != 0) // TODO: REMOVE THIS T
       }
    }
 
-   // glTF/GLB model: built on the network thread, published via
-   // m_bRenderModelReady, and read on the compositor thread. Cached models are
-   // refcounted by URL (Acquire/Release); the pointer is immutable once
-   // published, so the acquire/release pair alone makes it safe to read
-   // without a lock.
-   const GLTF_RENDER_MODEL* Gltf_Render_Model () const
+   // Compositor thread. Bindings are compared by serial, which is never
+   // reused, so a model freed while the node was not drawn can never be
+   // mistaken for the one that replaced it; the pointers are only read after
+   // a bind in the same frame.
+   bool Model_Bind (const RESOURCE* pModel, const RESOURCE* pRetarget)
    {
-      const GLTF_RENDER_MODEL* pResult = nullptr;
+      uint64_t qwSerial_Model    = pModel    ? pModel->qwSerial    : 0;
+      uint64_t qwSerial_Retarget = pRetarget ? pRetarget->qwSerial : 0;
+      bool     bChanged          = (qwSerial_Model != m_qwSerial_Model);
 
-      if (m_bRenderModelReady.load (std::memory_order_acquire))
-         pResult = m_pRenderModel;
+      m_pModel     = pModel    ? pModel->pModel        : nullptr;
+      m_pAnimation = pRetarget ? pRetarget->pAnimation : nullptr;
 
-      return pResult;
-   }
-
-   void Gltf_Render_Model (GLTF_RENDER_MODEL* pModel)
-   {
-      if (m_pRenderModel != pModel)
+      if (bChanged)
       {
-         Gltf_Render_Model_Release (m_pRenderModel);
-         m_pRenderModel = pModel;
+         m_qwSerial_Model = qwSerial_Model;
          m_aBonePalette.clear ();
          m_aNode_Pose.clear ();
          m_aMeshWorld.clear ();
-         if (pModel)
-            m_aBonePalette = pModel->aBonePalette;
-         m_dTime_Anim  = 0.0;
+         if (m_pModel)
+            m_aBonePalette = m_pModel->aBonePalette;
          m_nClip_Anim  = 0;
-         m_bAnim_Clock = false;
-         m_Anim_Vrma   = DEP::GLTF_ANIMATION ();
          m_bAnim_Vrma.store (false, std::memory_order_release);
          ClearVrmaBank ();
-         m_bRenderModelReady.store (pModel != nullptr, std::memory_order_release);
-         if (pModel  &&  m_pFabric  &&  m_pFabric->Scene ()  &&  m_pFabric->Scene ()->Context ()  &&  m_pFabric->Scene ()->Context ()->Viewport ())
-            m_pFabric->Scene ()->Context ()->Viewport ()->Mesh_Notify ();
       }
+
+      if (bChanged  ||  qwSerial_Retarget != m_qwSerial_Retarget)
+      {
+         m_qwSerial_Retarget = qwSerial_Retarget;
+         m_dTime_Anim  = 0.0;
+         m_bAnim_Clock = false;
+      }
+
+      return bChanged;
+   }
+
+   const RESOURCE* Model_Own () const
+   {
+      return m_pModel_Own.load (std::memory_order_acquire);
+   }
+
+   void Model_Own (GLTF_RENDER_MODEL* pModel)
+   {
+      RESOURCE_MANAGER* pResource_Manager = m_pFabric->Scene ()->Engine ()->Resource_Manager ();
+      const RESOURCE*   pModel_Own        = pModel ? pResource_Manager->Own (pModel) : nullptr;
+
+      pResource_Manager->Own_Release (m_pModel_Own.exchange (pModel_Own, std::memory_order_acq_rel));
+   }
+
+   // Publishes a model built on a RESOURCE agent, if this node still wants
+   // that build. A newer NODE::Model, or the node's close, drops it.
+   void Model_Built (uint32_t nSerial, GLTF_RENDER_MODEL* pModel)
+   {
+      if (pModel  &&  nSerial == m_pModel_Build->m_nSerial)
+         Model_Own (pModel);
+      else
+         delete pModel;
+   }
+
+   static void Publish (void* pOwner, uint32_t nSerial, GLTF_RENDER_MODEL* pModel, const std::string& sError, size_t nSize)
+   {
+      Impl* pImpl = static_cast<Impl*> (pOwner);
+
+      if (pModel)
+         pImpl->Model_Built (nSerial, pModel);
+      else
+         pImpl->m_pFabric->Scene ()->Engine ()->Log (IENGINE::kLOGLEVEL_Error, "GLTF", sError.empty () ? ("glTF produced no drawable primitives (" + std::to_string (nSize) + " bytes)") : ("glTF load failed (" + std::to_string (nSize) + " bytes): " + sError));
    }
 
    const std::string& Resource_Supplementary (const std::string& sKey) const
@@ -623,6 +457,16 @@ if (strncmp (Pod.Resource.sReference, "action:", 7) != 0) // TODO: REMOVE THIS T
       }
    }
 
+   const NODE_CUT& Cut () const
+   {
+      return m_Cut;
+   }
+
+   void Cut (const NODE_CUT& Cut)
+   {
+      m_Cut = Cut;
+   }
+
    const float* BonePalette (uint32_t nSkin, uint32_t& nBone) const
    {
       const float* pfMatrix = nullptr;
@@ -637,15 +481,14 @@ if (strncmp (Pod.Resource.sReference, "action:", 7) != 0) // TODO: REMOVE THIS T
       return pfMatrix;
    }
 
-   bool MeshWorld (uint32_t nDrawIx, MAT4& mWorld) const
+   bool MeshWorld (uint32_t nDrawIx, DMATRIX44& mWorld) const
    {
       bool bOk = false;
 
       if (nDrawIx < m_aMeshWorld.size ())
       {
-         const MAT4F& mSrc = m_aMeshWorld[nDrawIx];
-         for (int n = 0; n < 16; n++)
-            mWorld.d[n] = mSrc.f[n];
+         const FMATRIX44& mSrc = m_aMeshWorld[nDrawIx];
+         mWorld = mSrc.Double ();
          bOk = true;
       }
 
@@ -667,25 +510,18 @@ if (strncmp (Pod.Resource.sReference, "action:", 7) != 0) // TODO: REMOVE THIS T
          m_aBonePalette[nSkin].clear ();
    }
 
-   void SetLipSync (float fAa, float fIh, float fEe, float fOh, float fOu)
+   const GLTF_RENDER_MODEL* Current_Model () const
    {
-      m_aLip[52 + 8].store (fAa, std::memory_order_relaxed);
-      m_aLip[52 + 4].store (fIh, std::memory_order_relaxed);
-      m_aLip[52 + 17].store (fEe, std::memory_order_relaxed);
-      m_aLip[52 + 3].store (fOh, std::memory_order_relaxed);
-      m_aLip[52 + 11].store (fOu, std::memory_order_relaxed);
-   }
-
-   void SetFaceWeights (const float* pWeight, int nWeight)
-   {
-      const int nCopy = nWeight < static_cast<int> (m_aLip.size ()) ? nWeight : static_cast<int> (m_aLip.size ());
-      for (int nI = 0; nI < nCopy; nI++)
-         m_aLip[static_cast<size_t> (nI)].store (pWeight ? pWeight[nI] : 0.0f, std::memory_order_relaxed);
+      if (m_pModel)
+         return m_pModel;
+      const RESOURCE* pOwn = m_pModel_Own.load (std::memory_order_acquire);
+      return pOwn ? pOwn->pModel : nullptr;
    }
 
    void Animation_Tick ()
    {
-      if (m_pRenderModel)
+      GLTF_RENDER_MODEL* pMutable = const_cast<GLTF_RENDER_MODEL*> (Current_Model ());
+      if (pMutable)
       {
          float aW[72];
          bool bChanged = !m_bLipLogged;
@@ -697,7 +533,7 @@ if (strncmp (Pod.Resource.sReference, "action:", 7) != 0) // TODO: REMOVE THIS T
          }
          if (bChanged)
          {
-            const int nDraw = Gltf_Render_ApplyLipSync (*m_pRenderModel, aW, 72);
+            const int nDraw = Gltf_Render_ApplyLipSync (*pMutable, aW, 72);
             for (int nI = 0; nI < 72; nI++)
                m_aLipApplied[nI] = aW[nI];
             if (!m_bLipLogged && m_pFabric && m_pFabric->Scene () && m_pFabric->Scene ()->Engine ())
@@ -709,7 +545,7 @@ if (strncmp (Pod.Resource.sReference, "action:", 7) != 0) // TODO: REMOVE THIS T
          }
       }
 
-      const GLTF_RENDER_MODEL* pModel = Gltf_Render_Model ();
+      const GLTF_RENDER_MODEL* pModel = Current_Model ();
       if (pModel)
       {
          const DEP::GLTF_MODEL& model = pModel->model;
@@ -718,8 +554,8 @@ if (strncmp (Pod.Resource.sReference, "action:", 7) != 0) // TODO: REMOVE THIS T
           &&  m_nVrma_Slot < NODE::kVrmaSlotCount
           &&  m_abAnim_Vrma_Slot[m_nVrma_Slot])
             pAnim = &m_aAnim_Vrma_Bank[m_nVrma_Slot];
-         else if (m_bAnim_Vrma.load (std::memory_order_acquire))
-            pAnim = &m_Anim_Vrma;
+         else if (m_pAnimation)
+            pAnim = m_pAnimation;
          else if (m_nClip_Anim < model.aAnimation.size ())
             pAnim = &model.aAnimation[m_nClip_Anim];
 
@@ -768,8 +604,130 @@ if (strncmp (Pod.Resource.sReference, "action:", 7) != 0) // TODO: REMOVE THIS T
             nRot++;
          }
       }
-      if (nRot > 0  &&  m_pRenderModel)
-         Gltf_Render_ApplyHumanoidRotations (*m_pRenderModel, m_aNode_Pose, m_aBonePalette, &m_aMeshWorld, aRot, nRot);
+      if (nRot > 0  &&  pModel)
+         Gltf_Render_ApplyHumanoidRotations (*pModel, m_aNode_Pose, m_aBonePalette, &m_aMeshWorld, aRot, nRot);
+   }
+
+
+   static void StripHipsTranslation (DEP::GLTF_ANIMATION& anim, const DEP::GLTF_MODEL& modelDst)
+   {
+      auto isHips = [&] (int nNode) -> bool
+      {
+         for (const DEP::GLTF_HUMANOID& bone : modelDst.aHumanoid)
+         {
+            if (bone.nNode == nNode  &&  bone.sName == "hips")
+               return true;
+         }
+         return false;
+      };
+      anim.aChannel.erase (
+         std::remove_if (anim.aChannel.begin (), anim.aChannel.end (),
+            [&] (const DEP::GLTF_CHANNEL& channel)
+            {
+               return channel.ePath == DEP::GLTF_CHANNEL::kTRANSLATION  &&  isHips (channel.nNode);
+            }),
+         anim.aChannel.end ());
+   }
+
+   bool LoadGltfBytes (const uint8_t* pData, size_t nLen)
+   {
+      DEP::GLTF_MODEL model;
+      std::string     sError;
+      if (!DEP::GLTF::Load (pData, nLen, model, sError))
+         return false;
+      GLTF_RENDER_MODEL* pBuilt = new GLTF_RENDER_MODEL ();
+      if (!Gltf_Render_Model_Build (std::move (model), DMATRIX44::Identity (), *pBuilt))
+      {
+         delete pBuilt;
+         return false;
+      }
+      Model_Own (pBuilt);
+      m_pModel = pBuilt;
+      return true;
+   }
+
+   bool LoadVrmaBytes (const uint8_t* pData, size_t nLen, uint32_t nSlot)
+   {
+      if (!pData  ||  nLen == 0  ||  nSlot >= NODE::kVrmaSlotCount)
+         return false;
+      const GLTF_RENDER_MODEL* pModel = Current_Model ();
+      if (!pModel)
+         return false;
+      DEP::GLTF_MODEL modelVrma;
+      std::string     sError;
+      if (!DEP::GLTF::Load (pData, nLen, modelVrma, sError))
+         return false;
+      DEP::GLTF_ANIMATION anim;
+      if (!Gltf_Vrma_Retarget (modelVrma, pModel->model, anim))
+         return false;
+      StripHipsTranslation (anim, pModel->model);
+      m_aAnim_Vrma_Bank[nSlot] = std::move (anim);
+      m_abAnim_Vrma_Slot[nSlot] = true;
+      if (m_pFabric  &&  m_pFabric->Scene ()  &&  m_pFabric->Scene ()->Engine ())
+         m_pFabric->Scene ()->Engine ()->Log (IENGINE::kLOGLEVEL_Info, "GLTF",
+            "VRMA bank slot " + std::to_string (nSlot) + " retargeted "
+            + std::to_string (m_aAnim_Vrma_Bank[nSlot].aChannel.size ()) + " channels ("
+            + std::to_string (nLen) + " bytes)");
+      return true;
+   }
+
+   bool SetVrmaClip (uint32_t nSlot)
+   {
+      if (nSlot >= NODE::kVrmaSlotCount  ||  !m_abAnim_Vrma_Slot[nSlot])
+         return false;
+      if (m_nVrma_Slot != nSlot  ||  !m_bAnim_Vrma.load (std::memory_order_acquire))
+      {
+         m_nVrma_Slot = nSlot;
+         m_dTime_Anim  = 0.0;
+         m_bAnim_Clock = false;
+         m_bAnim_Vrma.store (true, std::memory_order_release);
+      }
+      return true;
+   }
+
+   void SetVrmaTime (double dTime)
+   {
+      if (dTime < 0.0)
+         dTime = 0.0;
+      m_dTime_Anim = dTime;
+   }
+
+   bool HasVrmaClip (uint32_t nSlot) const
+   {
+      return nSlot < NODE::kVrmaSlotCount  &&  m_abAnim_Vrma_Slot[nSlot];
+   }
+
+   double VrmaClipDuration (uint32_t nSlot) const
+   {
+      if (!HasVrmaClip (nSlot))
+         return 0.0;
+      return m_aAnim_Vrma_Bank[nSlot].dDuration;
+   }
+
+   void ClearVrmaBank ()
+   {
+      for (uint32_t i = 0; i < NODE::kVrmaSlotCount; ++i)
+      {
+         m_aAnim_Vrma_Bank[i] = DEP::GLTF_ANIMATION ();
+         m_abAnim_Vrma_Slot[i] = false;
+      }
+      m_nVrma_Slot = 0;
+   }
+
+   void SetLipSync (float fAa, float fIh, float fEe, float fOh, float fOu)
+   {
+      m_aLip[52 + 8].store (fAa, std::memory_order_relaxed);
+      m_aLip[52 + 4].store (fIh, std::memory_order_relaxed);
+      m_aLip[52 + 17].store (fEe, std::memory_order_relaxed);
+      m_aLip[52 + 3].store (fOh, std::memory_order_relaxed);
+      m_aLip[52 + 11].store (fOu, std::memory_order_relaxed);
+   }
+
+   void SetFaceWeights (const float* pWeight, int nWeight)
+   {
+      const int nCopy = nWeight < static_cast<int> (m_aLip.size ()) ? nWeight : static_cast<int> (m_aLip.size ());
+      for (int nI = 0; nI < nCopy; nI++)
+         m_aLip[static_cast<size_t> (nI)].store (pWeight ? pWeight[nI] : 0.0f, std::memory_order_relaxed);
    }
 
    void EnsurePanel ()
@@ -785,6 +743,16 @@ if (strncmp (Pod.Resource.sReference, "action:", 7) != 0) // TODO: REMOVE THIS T
          m_pPanel->Source (sSource);
    }
 
+   std::string Source () const
+   {
+      std::string sResult;
+
+      if (m_pPanel)
+         sResult = m_pPanel->Source ();
+
+      return sResult;
+   }
+
    bool Render (ENGINE* pEngine, int nWidth, int nHeight, float dDensity)
    {
       bool bResult = false;
@@ -794,6 +762,45 @@ if (strncmp (Pod.Resource.sReference, "action:", 7) != 0) // TODO: REMOVE THIS T
          bResult = m_pPanel->Render (pEngine, nWidth, nHeight, dDensity);
 
       return bResult;
+   }
+
+   void Panel_Want (SNEEZE::ENGINE* pEngine, int nWidth, int nHeight, float dDensity)
+   {
+      bool bPost = false;
+
+      EnsurePanel ();
+      if (m_pPanel  &&  pEngine  &&  nWidth > 0  &&  nHeight > 0)
+      {
+         std::lock_guard<std::mutex> lock (m_pPanel_Build->m_mutex);
+
+         m_pPanel_Build->m_pEngine  = pEngine;
+         m_pPanel_Build->m_nWidth   = nWidth;
+         m_pPanel_Build->m_nHeight  = nHeight;
+         m_pPanel_Build->m_dDensity = dDensity;
+         if (m_pPanel_Build->m_nJob == 0)
+         {
+            int nIdle = 0;
+            if (s_nPanelRaster.compare_exchange_strong (nIdle, 1))
+            {
+               m_pPanel_Build->m_nJob++;
+               bPost = true;
+            }
+         }
+      }
+
+      if (bPost)
+         m_pFabric->Scene ()->Engine ()->Queue_Post_Resource (new JOB_NODE_PANEL (m_pPanel_Build));
+   }
+
+   void Panel_Snapshot (const uint8_t*& pbPixels, int& nWidth, int& nHeight, uint32_t& nSerial) const
+   {
+      pbPixels = nullptr;
+      nWidth   = 0;
+      nHeight  = 0;
+      nSerial  = 0;
+
+      if (m_pPanel)
+         m_pPanel->Snapshot (pbPixels, nWidth, nHeight, nSerial);
    }
 
    std::string Pointer (int nX, int nY, bool bDown, bool bUp)
@@ -814,6 +821,16 @@ if (strncmp (Pod.Resource.sReference, "action:", 7) != 0) // TODO: REMOVE THIS T
          pPixels = m_pPanel->Pixels ();
 
       return pPixels;
+   }
+
+   bool Panel_Stale (int nWidth, int nHeight) const
+   {
+      bool bStale = true;
+
+      if (m_pPanel  &&  m_pPanel->Pixels ()  &&  !m_pPanel->Dirty ()  &&  m_pPanel->Width () == nWidth  &&  m_pPanel->Height () == nHeight)
+         bStale = false;
+
+      return bStale;
    }
 
    int Width () const
@@ -852,7 +869,7 @@ public:
    NODE*                               m_pNode_Parent;
    RMAP::MAP::MAP_OBJECT*              m_pMap_Object;
    FABRIC*                             m_pFabric_Attachment;
-   FILE*                               m_pFile;
+   const std::string                   m_sUrl_Resource;
    SEQLOCK                             m_Seqlock;
 
    bool                                m_bPrivate;
@@ -860,18 +877,20 @@ public:
    std::vector<NODE*>                  m_apNode;
    mutable std::mutex                  m_mutex_pNode;
 
-   GLTF_RENDER_MODEL*                  m_pRenderModel;
-   std::atomic<bool>                   m_bRenderModelReady;
+   std::atomic<const RESOURCE*>        m_pModel_Own;
+   const GLTF_RENDER_MODEL*            m_pModel;                 // bound by the compositor (Model_Bind)
+   const DEP::GLTF_ANIMATION*          m_pAnimation;
+   uint64_t                            m_qwSerial_Model;
+   uint64_t                            m_qwSerial_Retarget;
    std::vector<std::vector<float>>     m_aBonePalette;
    std::vector<DEP::GLTF_NODE>         m_aNode_Pose;
-   std::vector<MAT4F>                  m_aMeshWorld;
+   std::vector<FMATRIX44>              m_aMeshWorld;
    std::unordered_map<std::string, std::string> m_umpResource_Supplementary;
+   NODE_CUT                            m_Cut;
    double                              m_dTime_Anim;
    uint32_t                            m_nClip_Anim;
    std::chrono::steady_clock::time_point m_tpAnim;
    bool                                m_bAnim_Clock;
-   bool                                m_bVrma_Fetch;
-   DEP::GLTF_ANIMATION                 m_Anim_Vrma;
    std::atomic<bool>                   m_bAnim_Vrma;
    uint32_t                            m_nVrma_Slot;
    std::array<DEP::GLTF_ANIMATION, NODE::kVrmaSlotCount> m_aAnim_Vrma_Bank;
@@ -890,7 +909,58 @@ public:
    std::mutex                                            m_mutexOverride;
 
    DEP::UI_PANEL*                      m_pPanel;
+   std::shared_ptr<NODE_MODEL_BUILD>   m_pModel_Build;
+   std::shared_ptr<NODE_PANEL_BUILD>   m_pPanel_Build;
 };
+
+void JOB_NODE_PANEL::Execute ()
+{
+   NODE*   pOwner   = nullptr;
+   SNEEZE::ENGINE* pEngine  = nullptr;
+   int     nWidth   = 0;
+   int     nHeight  = 0;
+   float   dDensity = 1.0f;
+
+   {
+      std::lock_guard<std::mutex> lock (m_pBuild->m_mutex);
+
+      pOwner   = m_pBuild->m_pOwner;
+      pEngine  = m_pBuild->m_pEngine;
+      nWidth   = m_pBuild->m_nWidth;
+      nHeight  = m_pBuild->m_nHeight;
+      dDensity = m_pBuild->m_dDensity;
+   }
+
+   if (pOwner)
+      pOwner->Render (pEngine, nWidth, nHeight, dDensity);
+}
+
+void JOB_NODE_MODEL::Execute ()
+{
+   DEP::GLTF_MODEL     model;
+   std::string         sError;
+   GLTF_RENDER_MODEL*  pModel = nullptr;
+
+   if (DEP::GLTF::Load (m_aData.data (), m_aData.size (), model, sError))
+   {
+      pModel = new GLTF_RENDER_MODEL ();
+
+      if (!Gltf_Render_Model_Build (std::move (model), DMATRIX44::Identity (), *pModel))
+      {
+         delete pModel;
+         pModel = nullptr;
+      }
+   }
+
+   {
+      std::lock_guard<std::mutex> lock (m_pBuild->m_mutex);
+
+      if (m_pBuild->m_fnPublish)
+         m_pBuild->m_fnPublish (m_pBuild->m_pOwner, m_nSerial, pModel, sError, m_aData.size ());
+      else
+         delete pModel;
+   }
+}
 
 // ---------------------------------------------------------------------------
 // NODE
@@ -1030,23 +1100,58 @@ void        NODE::Fabric_Remove     (FABRIC* pFabric_Child)
 void        NODE::Node_Add          (NODE* pNode_Child)         {        m_pImpl->Node_Add    (pNode_Child); }
 void        NODE::Node_Remove       (NODE* pNode_Child)         {        m_pImpl->Node_Remove (pNode_Child); }
 
-const GLTF_RENDER_MODEL* NODE::Gltf_Render_Model () const                     { return m_pImpl->Gltf_Render_Model (); }
-void                     NODE::Gltf_Render_Model (GLTF_RENDER_MODEL* pModel)  { m_pImpl->Gltf_Render_Model (pModel);  }
+const std::string& NODE::Resource_Url () const                                          { return m_pImpl->m_sUrl_Resource; }
+bool               NODE::Model_Bind   (const RESOURCE* pModel, const RESOURCE* pRetarget) { return m_pImpl->Model_Bind (pModel, pRetarget); }
+const RESOURCE*    NODE::Model_Own    () const                                          { return m_pImpl->Model_Own (); }
+void               NODE::Model_Own    (GLTF_RENDER_MODEL* pModel)                       {        m_pImpl->Model_Own (pModel); }
+
+const std::string& NODE::Resource_Supplementary (const std::string& sKey) const
+{
+   return m_pImpl->Resource_Supplementary (sKey);
+}
+
+void NODE::Resource_Supplementary (const std::string& sKey, const std::string& sReference)
+{
+   m_pImpl->Resource_Supplementary (sKey, sReference);
+}
+
+const NODE_CUT& NODE::Cut () const
+{
+   return m_pImpl->Cut ();
+}
+
+void NODE::Cut (const NODE_CUT& Cut)
+{
+   m_pImpl->Cut (Cut);
+}
+
+const float* NODE::BonePalette (uint32_t nSkin, uint32_t& nBone) const
+{
+   return m_pImpl->BonePalette (nSkin, nBone);
+}
+
+void NODE::BonePalette (uint32_t nSkin, const float* pfMatrix, uint32_t nBone)
+{
+   m_pImpl->BonePalette (nSkin, pfMatrix, nBone);
+}
+
+bool NODE::MeshWorld (uint32_t nDrawIx, DMATRIX44& mWorld) const
+{
+   return m_pImpl->MeshWorld (nDrawIx, mWorld);
+}
+
 
 bool NODE::LoadGltfBytes (const uint8_t* pData, size_t nLen, double& outScale)
 {
    outScale = 1.0;
    if (!m_pImpl || !pData || nLen == 0) return false;
-   std::vector<uint8_t> aData (pData, pData + nLen);
-   static int nPick = 0;
-   const std::string sKey = "walker-picked-" + std::to_string (++nPick);
-   m_pImpl->Gltf_Load (aData, sKey);
-   const GLTF_RENDER_MODEL* pModel = m_pImpl->Gltf_Render_Model ();
+   if (!m_pImpl->LoadGltfBytes (pData, nLen))
+      return false;
    double dFoot = 0.0;
    double dHeight = 0.0;
    if (WalkStandMetrics (dFoot, dHeight) && dHeight > 1e-3)
       outScale = 1.8 / dHeight;
-   return pModel != nullptr;
+   return true;
 }
 
 bool NODE::LoadVrmaBytes (const uint8_t* pData, size_t nLen, uint32_t nSlot)
@@ -1083,7 +1188,7 @@ bool NODE::WalkStandMetrics (double& footZ, double& height) const
 {
    footZ = 0.0;
    height = 0.0;
-   const GLTF_RENDER_MODEL* pModel = Gltf_Render_Model ();
+   const GLTF_RENDER_MODEL* pModel = m_pImpl ? m_pImpl->Current_Model () : nullptr;
    if (!pModel) return false;
    double yMin = std::numeric_limits<double>::max ();
    double yMax = -std::numeric_limits<double>::max ();
@@ -1110,9 +1215,6 @@ bool NODE::WalkStandMetrics (double& footZ, double& height) const
    if (!bAny) return false;
    const double ySpan = yMax - yMin;
    const double zSpan = zMax - zMin;
-   // Standing height is the long vertical axis. After Y-up to Z-up that is Z.
-   // If the box is still Y-up, height is Y. Scaling by the short thickness
-   // (the other axis) is what made the walker several times too tall.
    if (zSpan >= ySpan) {
       if (zSpan < 0.02) return false;
       footZ = zMin;
@@ -1127,11 +1229,8 @@ bool NODE::WalkStandMetrics (double& footZ, double& height) const
 
 size_t NODE::AppendWalkTriangles (std::vector<float>& xyz) const
 {
-   const GLTF_RENDER_MODEL* pModel = Gltf_Render_Model ();
+   const GLTF_RENDER_MODEL* pModel = m_pImpl ? m_pImpl->Current_Model () : nullptr;
    if (!pModel) return 0;
-   // Floors, capsule decks, and rock tops are the contact the feet need.
-   // Taking triangles in file order filled the old 80k cap with the first
-   // meshes and dropped those surfaces, so the walker slid on the ground plane.
    std::vector<float> aFloor;
    std::vector<float> aWall;
    constexpr size_t kFloorCap = 250000;
@@ -1140,7 +1239,7 @@ size_t NODE::AppendWalkTriangles (std::vector<float>& xyz) const
    {
       if (mesh.nSkin >= 0) continue;
       if (!mesh.pfPosition || !mesh.puIndex || mesh.uCount_Index < 3) continue;
-      const MAT4F& m = mesh.mWorld;
+      const FMATRIX44& m = mesh.mWorld;
       auto world = [&] (uint32_t v, float& x, float& y, float& z) {
          const float px = mesh.pfPosition[v * 3 + 0];
          const float py = mesh.pfPosition[v * 3 + 1];
@@ -1152,11 +1251,11 @@ size_t NODE::AppendWalkTriangles (std::vector<float>& xyz) const
       const uint32_t nTri = mesh.uCount_Index / 3;
       for (uint32_t t = 0; t < nTri; ++t)
       {
-         float p[3][3];
+         float pt[3][3];
          for (int k = 0; k < 3; ++k)
-            world (mesh.puIndex[t * 3 + k], p[k][0], p[k][1], p[k][2]);
-         const float e1x = p[1][0] - p[0][0], e1y = p[1][1] - p[0][1], e1z = p[1][2] - p[0][2];
-         const float e2x = p[2][0] - p[0][0], e2y = p[2][1] - p[0][1], e2z = p[2][2] - p[0][2];
+            world (mesh.puIndex[t * 3 + k], pt[k][0], pt[k][1], pt[k][2]);
+         const float e1x = pt[1][0] - pt[0][0], e1y = pt[1][1] - pt[0][1], e1z = pt[1][2] - pt[0][2];
+         const float e2x = pt[2][0] - pt[0][0], e2y = pt[2][1] - pt[0][1], e2z = pt[2][2] - pt[0][2];
          const float nx = e1y * e2z - e1z * e2y;
          const float ny = e1z * e2x - e1x * e2z;
          const float nz = e1x * e2y - e1y * e2x;
@@ -1168,40 +1267,15 @@ size_t NODE::AppendWalkTriangles (std::vector<float>& xyz) const
          if (dest.size () / 9 >= nCap) continue;
          for (int k = 0; k < 3; ++k)
          {
-            dest.push_back (p[k][0]);
-            dest.push_back (p[k][1]);
-            dest.push_back (p[k][2]);
+            dest.push_back (pt[k][0]);
+            dest.push_back (pt[k][1]);
+            dest.push_back (pt[k][2]);
          }
       }
    }
    xyz.insert (xyz.end (), aFloor.begin (), aFloor.end ());
    xyz.insert (xyz.end (), aWall.begin (), aWall.end ());
    return (aFloor.size () + aWall.size ()) / 9;
-}
-
-const std::string& NODE::Resource_Supplementary (const std::string& sKey) const
-{
-   return m_pImpl->Resource_Supplementary (sKey);
-}
-
-void NODE::Resource_Supplementary (const std::string& sKey, const std::string& sReference)
-{
-   m_pImpl->Resource_Supplementary (sKey, sReference);
-}
-
-const float* NODE::BonePalette (uint32_t nSkin, uint32_t& nBone) const
-{
-   return m_pImpl->BonePalette (nSkin, nBone);
-}
-
-void NODE::BonePalette (uint32_t nSkin, const float* pfMatrix, uint32_t nBone)
-{
-   m_pImpl->BonePalette (nSkin, pfMatrix, nBone);
-}
-
-bool NODE::MeshWorld (uint32_t nDrawIx, MAT4& mWorld) const
-{
-   return m_pImpl->MeshWorld (nDrawIx, mWorld);
 }
 
 void NODE::SetLipSync (float fAa, float fIh, float fEe, float fOh, float fOu)
@@ -1260,12 +1334,18 @@ bool NODE::Model (const uint8_t* pData, size_t nSize)
 
    if (pData != nullptr  &&  nSize > 0)
    {
-      // Every load needs its own cache key; stores on different threads can
-      // call this at once.
-      static std::atomic<uint32_t> s_nModel (0);
       std::vector<uint8_t> aData (pData, pData + nSize);
+      uint32_t             nSerial = 0;
 
-      bResult = m_pImpl->Gltf_Load (aData, "memory:model/" + std::to_string (++s_nModel));
+      {
+         std::lock_guard<std::mutex> lock (m_pImpl->m_pModel_Build->m_mutex);
+
+         nSerial = ++m_pImpl->m_pModel_Build->m_nSerial;
+         m_pImpl->m_pModel_Build->m_nJob++;
+      }
+
+      m_pImpl->m_pFabric->Scene ()->Engine ()->Queue_Post_Resource (new JOB_NODE_MODEL (m_pImpl->m_pModel_Build, nSerial, std::move (aData)));
+      bResult = true;
    }
 
    return bResult;
@@ -1276,9 +1356,24 @@ void NODE::Source (const std::string& sSource)
    m_pImpl->Source (sSource);
 }
 
+std::string NODE::Source () const
+{
+   return m_pImpl->Source ();
+}
+
 bool NODE::Render (ENGINE* pEngine, int nWidth, int nHeight, float dDensity)
 {
    return m_pImpl->Render (pEngine, nWidth, nHeight, dDensity);
+}
+
+void NODE::Panel_Want (SNEEZE::ENGINE* pEngine, int nWidth, int nHeight, float dDensity)
+{
+   m_pImpl->Panel_Want (pEngine, nWidth, nHeight, dDensity);
+}
+
+void NODE::Panel_Snapshot (const uint8_t*& pbPixels, int& nWidth, int& nHeight, uint32_t& nSerial) const
+{
+   m_pImpl->Panel_Snapshot (pbPixels, nWidth, nHeight, nSerial);
 }
 
 std::string NODE::Pointer (int nX, int nY, bool bDown, bool bUp)
@@ -1289,6 +1384,11 @@ std::string NODE::Pointer (int nX, int nY, bool bDown, bool bUp)
 const uint8_t* NODE::Pixels () const
 {
    return m_pImpl->Pixels ();
+}
+
+bool NODE::Panel_Stale (int nWidth, int nHeight) const
+{
+   return m_pImpl->Panel_Stale (nWidth, nHeight);
 }
 
 int NODE::Width () const

@@ -168,15 +168,10 @@ void WASM_TIMERS::Store_Close (WASM_STORE* pStore)
 // marking it in-flight. Picks the earliest-due candidate so a backlog fires
 // in order. Returns false when nothing is due.
 //
-// TODO(perf): per-store single-flight. This picks the earliest-due entry
-// regardless of store, so two due timers of the SAME store can be claimed by
-// two agents; since Notify_Timer serializes on the store lock, the second agent
-// parks behind the first (committed to its claimed fire, unable to help other
-// stores) until the first delivery completes. With 4 agents that is ~25% of
-// drain capacity per blocked agent (up to ~75% if three pile on one store).
-// Perf only - transient, same-store only, never a correctness bug. Fix: skip any
-// store that already has an in-flight entry, so a second agent finds other work
-// instead of blocking. No lock-side change needed. See src/deps/wasm/Wasm.md.
+// Single-flight per store: an entry whose store already has a fire in flight is
+// skipped. Notify_Timer serializes on the store lock, so a second agent claiming
+// that store would only park behind the first; skipping it leaves the agent free
+// for other stores, and the skipped entry is claimed once the first completes.
 // ---------------------------------------------------------------------------
 
 bool WASM_TIMERS::Claim (FIRE& fire)
@@ -187,13 +182,21 @@ bool WASM_TIMERS::Claim (FIRE& fire)
 
    std::chrono::steady_clock::time_point tpNow = std::chrono::steady_clock::now ();
 
+   std::vector<WASM_STORE*> apStore_Busy;
+
+   for (const ENTRY& Entry : m_aEntry)
+   {
+      if (Entry.bInFlight)
+         apStore_Busy.push_back (Entry.pStore);
+   }
+
    size_t nBest  = m_aEntry.size ();
 
    for (size_t i = 0; i < m_aEntry.size (); i++)
    {
       ENTRY& Entry = m_aEntry[i];
 
-      if (!Entry.bInFlight  &&  !Entry.bCancel  &&  Entry.tpDue <= tpNow)
+      if (!Entry.bInFlight  &&  !Entry.bCancel  &&  Entry.tpDue <= tpNow  &&  std::find (apStore_Busy.begin (), apStore_Busy.end (), Entry.pStore) == apStore_Busy.end ())
       {
          if (nBest == m_aEntry.size ()  ||  Entry.tpDue < m_aEntry[nBest].tpDue)
             nBest = i;

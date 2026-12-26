@@ -18,13 +18,16 @@
 #include <nlohmann/json.hpp>
 #include <vector>
 #include <string>
+#include <mutex>
 
 namespace SNEEZE
 {
    class ENGINE;
    class CONTEXT;
    class JOB_FETCH;
+   class JOB_RESOURCE;
    class JOB_COMPOSITOR;
+   class RESOURCE_MANAGER;
    class ICONTEXT;
    class IVIEWPORT;
 
@@ -111,7 +114,7 @@ namespace SNEEZE
 
    // ------------------------------------------------------------------------
    // IVIEWPORT -- per-viewport rendering interface.
-   // Passed to VIEWPORT::Activate(). Rendering callbacks only.
+   // Passed to VIEWPORT::Activate(). Rendering and camera callbacks.
    // ------------------------------------------------------------------------
 
    class IVIEWPORT
@@ -130,6 +133,14 @@ namespace SNEEZE
 
       // Frustum width / height. Return false to use the framebuffer pixel aspect.
       virtual bool  FrameAspect (float& fAspect) { (void) fAspect; return false; }
+
+      // The eye crossed a boundary into a region whose up differs (bHalted
+      // true): movement has stopped, and the host tells the user their
+      // orientation will change from sFrom to sTo, then calls
+      // VIEWPORT::Reorient on their click. bHalted false means the halt ended
+      // without a click (the eye is back in the region it came from), so any
+      // message still waiting can be dropped. Compositor thread.
+      virtual void  OnReorient (bool bHalted, const std::string& sFrom, const std::string& sTo) {}
    };
 
    // ------------------------------------------------------------------------
@@ -139,9 +150,27 @@ namespace SNEEZE
    class ENGINE
    {
    public:
+      // The user's preferred presentation values, used when a primary fabric
+      // does not author its own. A value whose flag is false falls back to the
+      // engine's built-in default.
+      struct USER_DEFAULT
+      {
+         bool                          bAmbient     = false;
+         float                         fAmbient     = 0.0f;
+         bool                          bSpread      = false;
+         float                         fSpread      = 0.0f;
+         bool                          bTimeScale   = false;
+         float                         fTimeScale   = 0.0f;
+         bool                          bTrailLength = false;
+         float                         fTrailLength = 0.0f;
+      };
+
       struct CONFIG
       {
-         bool                          bBoundingBox;   // True = Show Bounding Boxes for Nodes, False = Hides them
+         bool                          bGuides_Body;   // True = Draw body guides (axes, equator, meridians, barycenter line) around bodies, False = Hides them
+         bool                          bGuides_Orbit;  // True = Draw orbit guides (major and minor axes, focus +Y, normal) for a star system's children, False = Hides them
+         bool                          bLabels_Body;   // True = Draw each body's name over a short tick above it, False = Hides them
+         USER_DEFAULT                  Default;
       };
 
    public:
@@ -182,7 +211,8 @@ namespace SNEEZE
 
       IENGINE* Host () const;
 
-      bool Initialize (const CONFIG& Config = CONFIG {});
+      bool Initialize ();
+      bool Initialize (const CONFIG& Config);
 
       void SetConfig (const CONFIG& Config);
       void GetConfig (CONFIG& Config);
@@ -240,7 +270,9 @@ namespace SNEEZE
       NETWORK*                 Network () const;
       STORAGE*                 Storage () const;
       CONSOLE*                 Console () const;
+      RESOURCE_MANAGER*        Resource_Manager () const;
       void                     Queue_Post_Fetch      (JOB_FETCH* pJob_Fetch);
+      void                     Queue_Post_Resource   (JOB_RESOURCE* pJob_Resource);
       void                     Queue_Post_Compositor (JOB_COMPOSITOR* pJob_Compositor);
 
    private:

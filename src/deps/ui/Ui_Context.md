@@ -51,8 +51,10 @@ a straight-alpha output buffer it owns. A scene may hold many; the owning
   the engine's `UI_CONTEXT` and shared `UI_RENDER`, creates the context lazily
   **bound to the shared `UI_RENDER`** (`Rml::CreateContext(name, dims, pUi_Render)`), then on the dirty
   path resizes the shared canvas to this panel, `Update()`s, clears, `Render()`s,
-  and `Straighten()`s the result into its own buffer. Cheap when unchanged. Must
-  run on the render (compositor) thread.
+  and `Straighten()`s the result into a back buffer that is published for the
+  compositor. Cheap when unchanged. Runs on a RESOURCE agent. Replaced buffers
+  stay alive for a few frames after `EndFrame` so a deferred GPU read cannot
+  hit freed memory.
 - `Pixels()/Width()/Height()/Serial()` expose the cached **straight-alpha** RGBA8 (row-major,
   top-down) and a raster generation taken from a process-wide counter (`s_nSerialSeq`) on each
   rewrite, by both `Straighten()` and the live-stamp fast path. The counter is engine-wide rather
@@ -109,7 +111,9 @@ Ownership contract with the host:
 
 `MAP_OBJECT_PANEL` (scene) owns a `UI_PANEL`. The compositor rasterizes it during
 traversal and flattens it to a `PANEL_DATA` (transform + pixel buffer); the ANARI
-renderer draws it as an unlit, alpha-blended textured quad. See `Scene.md`
+renderer draws it as an unlit, alpha-blended textured quad. Full panel rasters
+run on a RESOURCE agent (`NODE::Panel_Want`) so a large set of new or dirty
+panels does not stall the walk. See `Scene.md`
 (`MAP_OBJECT_PANEL`), `Control.md` (compositor panel build), and `Viewport.md`
 (renderer panel path).
 

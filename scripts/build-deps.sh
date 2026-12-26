@@ -13,7 +13,9 @@
 # --verify: read-only. Report every dependency's status against the manifest
 #   (deps/dependencies.json) in FRESHNESS mode -- branch refs are checked over
 #   the network (git ls-remote) so you learn if you are behind upstream.
-#   Statuses: OK / BEHIND / MISMATCH / STALE. STALE means the checkout is fine
+#   Statuses: OK / AHEAD / BEHIND / MISMATCH / STALE. AHEAD is a branch checkout
+#   holding local commits not yet pushed (reported, never fails, never reset).
+#   STALE means the checkout is fine
 #   but the built lib is out of date, for either reason (read from git state +
 #   the graph + build stamps): a dependency is out of date, OR the dep is "not
 #   built" in a config (no build stamp -- e.g. a --sync that failed partway, or
@@ -25,8 +27,9 @@
 #   moves a checkout. A tag/SHA ref is fetched and checked out; a branch ref is
 #   fetched and fast-forwarded ONLY (never a hard reset, so local commits worked
 #   ahead of the branch are preserved; a diverged branch is left as-is with a
-#   warning). With --only <dep>, scope is that dep + its transitive dependents
-#   (not its dependencies). The rebuild set is scrubbed in both configs up front,
+#   warning). A shallow clone is reset to the remote tip: a depth-1 history
+#   cannot prove the fast-forward. With --only <dep>, scope is that dep + its transitive dependents
+#   (not its dependencies), and no checkout outside it moves. The rebuild set is scrubbed in both configs up front,
 #   so a build that fails partway leaves honest "not built" state -- fix the
 #   error and re-run --sync to RESUME (rebuilds only what is still unbuilt).
 #   Without --sync, a checkout that does not match the manifest is a hard error.
@@ -217,13 +220,12 @@ invoke_dep_verify() {
 
 # --sync: bring one dep's clone into line with the manifest -- the ONLY code
 # that moves a checkout. A tag/SHA ref is fetched and checked out detached. A
-# branch ref is fetched and fast-forwarded when possible. If the clone is ahead
-# of the remote (e.g. after a force-push rewrote main), it is reset --hard to
-# FETCH_HEAD so the checkout matches the manifest. True divergence (unique commits
-# on both sides) is left untouched with a warning. This ONLY moves the
-# (config-independent) checkout and
-# appends moved deps to SYNC_MOVED -- the per-config rebuild (both Debug and
-# Release) is driven separately from the recorded set + dependents.
+# branch ref is fetched and fast-forwarded. A clone ahead of the remote (local
+# commits not yet pushed) is left as-is with a warning, and so is a diverged
+# one; a shallow clone is reset to the remote tip, since a depth-1 history
+# cannot prove the fast-forward. This ONLY moves the (config-independent)
+# checkout and appends moved deps to SYNC_MOVED -- the per-config rebuild (both
+# Debug and Release) is driven separately from the recorded set + dependents.
 sync_dep() {
    local dep="$1"
    local pin folder ref url repo head resolved new short
@@ -258,6 +260,8 @@ sync_dep() {
       # `git fetch <url> <ref>` alone updates only FETCH_HEAD, leaving
       # refs/remotes/origin/<ref> stale and a detached-HEAD checkout unverifiable.
       # FETCH_HEAD is still set, so the ff-merge below is unchanged.
+      local tracked own count
+      tracked="$(git -C "$repo" rev-parse --verify --quiet "refs/remotes/origin/$ref" 2>/dev/null || true)"
       if ! git -c fetch.recurseSubmodules=false -C "$repo" fetch "$remote" "+refs/heads/$ref:refs/remotes/origin/$ref"; then
          echo "WARNING: $dep: could not fetch branch '$ref' from $remote; left as-is" >&2
          return 0
@@ -270,13 +274,26 @@ sync_dep() {
       if [[ "$head" == "$remote_tip" ]]; then
          return 0
       fi
-      # Align the checkout to the remote-tracking tip. Deps clones should not
-      # keep local-only commits on a branch pin; checkout -B updates HEAD and the
-      # local branch together so OFFLINE verify (origin/<ref> vs HEAD) passes.
-      if git -C "$repo" merge-base --is-ancestor "$head" "$remote_tip" 2>/dev/null \
-         || git -C "$repo" merge-base --is-ancestor "$remote_tip" "$head" 2>/dev/null; then
+      own=0
+      if [[ -n "$tracked" ]]; then
+         own="$(git -C "$repo" rev-list --count "$tracked..$head" 2>/dev/null || echo 0)"
+      fi
+      # Fast-forward: checkout -B updates HEAD and the local branch together so
+      # OFFLINE verify (origin/<ref> vs HEAD) passes.
+      if git -C "$repo" merge-base --is-ancestor "$head" "$remote_tip" 2>/dev/null; then
          git -C "$repo" checkout -B "$ref" "origin/$ref" >/dev/null 2>&1
          echo "  [sync] $dep branch '$ref' -> ${remote_tip:0:10}"
+         SYNC_MOVED+=("$dep")
+      elif git -C "$repo" merge-base --is-ancestor "$remote_tip" "$head" 2>/dev/null; then
+         count="$(git -C "$repo" rev-list --count "$remote_tip..$head" 2>/dev/null || true)"
+         echo "WARNING: $dep: $count local commit(s) on branch '$ref' not on origin/$ref; left as-is. Push them (or, if upstream was rewound, git -C $repo checkout -B $ref origin/$ref)." >&2
+      elif [[ "$own" == "0" ]] \
+         && [[ "$(git -C "$repo" rev-parse --is-shallow-repository 2>/dev/null || true)" == "true" ]]; then
+         # A depth-1 clone does not contain the commits between the old tip and
+         # the new one, so both ancestor checks fail on a fast-forward. Commits
+         # made in the clone (beyond the tip it last fetched) are never reset away.
+         git -C "$repo" checkout -B "$ref" "origin/$ref" >/dev/null 2>&1
+         echo "  [sync] $dep shallow clone; resetting '$ref' -> ${remote_tip:0:10}"
          SYNC_MOVED+=("$dep")
       else
          echo "WARNING: $dep: branch '$ref' cannot fast-forward (diverged); left as-is." >&2
@@ -314,19 +331,20 @@ invoke_sync() {
    local targets=()
    if [[ -n "$ONLY" ]]; then targets=("$ONLY"); else targets=("${DEPS_ORDERED[@]}"); fi
 
-   echo "==> Sync: bringing checkouts into line with the manifest (deps/dependencies.json)"
-   SYNC_MOVED=()
-   local dep d o
-   # Move every clone, not just --only targets. Deps configure runs
-   # sneeze_verify_all (OFFLINE) over the whole manifest; a scoped sync must not
-   # leave an unrelated MISMATCH (e.g. halogen) blocking boringssl's rebuild.
-   for dep in "${DEPS_ORDERED[@]}"; do sync_dep "$dep"; done
-
+   local dep d o c
    # candidates = the blast radius of the scope: targets + their dependents.
    local candidates=()
    for dep in "${targets[@]}"; do
       candidates+=("$dep")
       while IFS= read -r d; do [[ -n "$d" ]] && candidates+=("$d"); done < <(dep_dependents "$dep")
+   done
+
+   echo "==> Sync: bringing checkouts into line with the manifest (deps/dependencies.json)"
+   SYNC_MOVED=()
+   for dep in "${DEPS_ORDERED[@]}"; do
+      for c in "${candidates[@]}"; do
+         if [[ "$c" == "$dep" ]]; then sync_dep "$dep"; break; fi
+      done
    done
 
    # moved_closure = everything downstream of (and including) what moved this run.
@@ -343,7 +361,7 @@ invoke_sync() {
    # A candidate needs rebuilding if --rebuild forces it, it/an ancestor moved,
    # or it is missing a build stamp in either config (resume signal).
    local wanted=()
-   local c m
+   local m
    for c in "${candidates[@]}"; do
       local need=0
       if [[ $REBUILD -eq 1 ]]; then
@@ -358,12 +376,6 @@ invoke_sync() {
          fi
       fi
       [[ $need -eq 1 ]] && wanted+=("$c")
-   done
-
-   # Anything whose checkout moved this run must rebuild (even outside --only
-   # scope), or installed libs would not match HEAD.
-   for m in "${SYNC_MOVED[@]:-}"; do
-      [[ -n "$m" ]] && wanted+=("$m")
    done
 
    # Cascade: rebuilding ANY dep invalidates the cached libs of everything that
@@ -394,6 +406,14 @@ invoke_sync() {
    fi
    echo "  Rebuild set (Debug + Release): ${rebuild[*]}"
 
+   # A scoped sync gates only the rebuild set and what it builds against.
+   local scope_args=()
+   if [[ -n "$ONLY" ]]; then
+      local scope
+      scope="$(IFS=';'; echo "${rebuild[*]}")"
+      scope_args=(-DSNEEZE_VERIFY_SCOPE="$scope")
+   fi
+
    # Scrub the rebuild set in BOTH configs up front. If a build fails partway, the
    # not-yet-built deps stay unstamped in both configs -> --verify shows them STALE
    # (not built) and the next --sync resumes them (missing-stamp clause above).
@@ -423,6 +443,7 @@ invoke_sync() {
          -DSNEEZE_PLATFORM="$PLATFORM" \
          -DSNEEZE_DEP_REPO="$DEP_REPO" \
          -DLIBS_DIR="$cfg_libs" \
+         "${scope_args[@]+"${scope_args[@]}"}" \
          "${CMAKE_EXTRA_ARGS[@]+"${CMAKE_EXTRA_ARGS[@]}"}" \
          2>&1 | tail -5
 

@@ -31,7 +31,8 @@
 #        gate, so a normal build is never blocked by a not-yet-built dep.
 #
 # Reports the status of every dep, then exits non-zero if any is out of date or
-# stale. Never modifies a clone.
+# stale. AHEAD (local commits not yet pushed) is reported but does not fail.
+# Never modifies a clone.
 # ---------------------------------------------------------------------------
 
 cmake_minimum_required (VERSION 3.20)
@@ -74,6 +75,7 @@ endforeach ()
 # the "-Sync failed/never finished" signal: correct checkouts but missing builds.
 set (_bad "")
 set (_stale "")
+set (_ahead "")
 foreach (_d IN LISTS _deps)
    set (_st "${_st_${_d}}")
    set (_ms "${_ms_${_d}}")
@@ -119,9 +121,21 @@ foreach (_d IN LISTS _deps)
    message (STATUS "[${_st}] ${_ms}")
    if (_st STREQUAL "MISMATCH" OR _st STREQUAL "BEHIND" OR _st STREQUAL "UNKNOWN")
       list (APPEND _bad "${_d}")
+   elseif (_st STREQUAL "AHEAD")
+      list (APPEND _ahead "${_d}")
+   elseif (_st STREQUAL "SKIP" AND _ms MATCHES "not cloned yet")
+      # The offline build gate leaves this as SKIP so a deps configure can still
+      # clone through ExternalProject. -Verify must fail, or CI skips -Sync and
+      # the Sneeze configure then cannot find the install.
+      list (APPEND _bad "${_d}")
    endif ()
 endforeach ()
 
+if (_ahead)
+   list (JOIN _ahead ", " _aheadjoin)
+   message (STATUS "")
+   message (STATUS "Local commits not yet pushed: ${_aheadjoin}. -Sync leaves them as they are.")
+endif ()
 if (_bad OR _stale)
    # Emit the summary as individual report lines (a single multi-line
    # FATAL_ERROR renders as noisy per-line error records under PowerShell); keep

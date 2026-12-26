@@ -15,6 +15,8 @@
 #include "Viewport.h"
 #include <cmath>
 
+using namespace ECLIPS3;
+
 void GenerateUVSphere (UV_SPHERE& sphere, float dRadius,
                        int nStacks, int nSlices,
                        float dCenterX, float dCenterY, float dCenterZ)
@@ -32,7 +34,11 @@ void GenerateUVSphere (UV_SPHERE& sphere, float dRadius,
 
       for (int nSlice = 0; nSlice <= nSlices; nSlice++)
       {
-         float dTheta = 2.0f * PI * static_cast<float> (nSlice) / static_cast<float> (nSlices);
+         // + PI starts theta on -X so the texture seam (u = 0/1, the +/-180
+         // meridian) lands on the duplicated slice-0 / slice-N vertices there,
+         // which puts the equirectangular map's centre (u = 0.5, longitude 0 /
+         // Greenwich) on +X -- aligned with the body's prime-meridian guide.
+         float dTheta = 2.0f * PI * static_cast<float> (nSlice) / static_cast<float> (nSlices) + PI;
          float dSinTheta = std::sin (dTheta);
          float dCosTheta = std::cos (dTheta);
 
@@ -134,6 +140,56 @@ void GenerateUnitBox (UV_SPHERE& box)
       box.aIndices.push_back (nBase);
       box.aIndices.push_back (nBase + 2);
       box.aIndices.push_back (nBase + 3);
+   }
+}
+
+void GenerateUnitRing (UV_SPHERE& ring, float fInner, int nSlices)
+{
+   ring.aPositions.clear ();
+   ring.aNormals.clear ();
+   ring.aTexCoords.clear ();
+   ring.aIndices.clear ();
+
+   // One inner and one outer vertex per slice edge. The seam repeats the first
+   // edge so u never wraps.
+   for (int nSlice = 0; nSlice <= nSlices; nSlice++)
+   {
+      float fTheta = static_cast<float> (TWO_PI * nSlice / nSlices);
+      float fCos   = std::cos (fTheta);
+      float fSin   = std::sin (fTheta);
+
+      ring.aPositions.push_back (fInner * fCos);
+      ring.aPositions.push_back (fInner * fSin);
+      ring.aPositions.push_back (0.0f);
+      ring.aPositions.push_back (fCos);
+      ring.aPositions.push_back (fSin);
+      ring.aPositions.push_back (0.0f);
+
+      for (int nEdge = 0; nEdge < 2; nEdge++)
+      {
+         ring.aNormals.push_back (0.0f);
+         ring.aNormals.push_back (0.0f);
+         ring.aNormals.push_back (1.0f);
+      }
+
+      ring.aTexCoords.push_back (0.0f);
+      ring.aTexCoords.push_back (0.5f);
+      ring.aTexCoords.push_back (1.0f);
+      ring.aTexCoords.push_back (0.5f);
+   }
+
+   // Counter-clockwise seen from +Z.
+   for (int nSlice = 0; nSlice < nSlices; nSlice++)
+   {
+      uint32_t nInner = static_cast<uint32_t> (nSlice * 2);
+
+      ring.aIndices.push_back (nInner);
+      ring.aIndices.push_back (nInner + 1);
+      ring.aIndices.push_back (nInner + 3);
+
+      ring.aIndices.push_back (nInner);
+      ring.aIndices.push_back (nInner + 3);
+      ring.aIndices.push_back (nInner + 2);
    }
 }
 

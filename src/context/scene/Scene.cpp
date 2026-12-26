@@ -17,47 +17,62 @@
 #include "context/viewport/Viewport.h"
 
 using namespace SNEEZE;
+using namespace ECLIPS3;
 
-// Default brightness for the primary fabric's scene-global lights: used for the
-// per-block fallback when an authored "Ambient"/"Directional" omits fBrightness,
-// and for the whole-scene fallback when a fabric authors no global light at all
-// (so a scene is never dark by accident).
+// Default brightness for an authored "Directional" that omits fBrightness.
 #define SCENE_DEFAULT_BRIGHTNESS 0.5f
 
-// Default colour ("RRGGBB" hex) for a scene-global light whose "fColor" is
+// Default ambient intensity, on the viewport's [AMBIENT_MIN, AMBIENT_MAX] scale:
+// used when an authored "Ambient" omits fBrightness, and for the whole-scene
+// fallback when a fabric authors no global light at all (so a scene is never
+// dark by accident).
+#define SCENE_DEFAULT_AMBIENT 1.0f
+
+// Defaults for the "Celestial" presentation values a fabric omits.
+#define SCENE_DEFAULT_SPREAD       1.0f
+#define SCENE_DEFAULT_TIMESCALE    1.0f
+#define SCENE_DEFAULT_TRAILLENGTH  (1.0f / 3.0f)
+
+// Default colour ("RRGGBB" hex) for a scene-global light whose "rgbColor" is
 // omitted -- neutral white, so an unlit-colour light does not tint the scene.
 #define SCENE_DEFAULT_LIGHT_COLOR "FFFFFF"
 
 // JSON keys for the primary fabric's "Primary" presentation block. Keys that
-// share a spelling across sub-objects (Rotation, fBrightness, fColor) are kept
+// share a spelling across sub-objects (dq4Rotation, fBrightness, rgbColor) are kept
 // as separate constants per context, so each can change independently later.
 #define PRIMARY_KEY_BLOCK                            "Primary"
 #define PRIMARY_KEY_CAMERA                           "Camera"
-#define PRIMARY_KEY_CAMERA_POSITION                  "Position"
-#define PRIMARY_KEY_CAMERA_ROTATION                  "Rotation"
+#define PRIMARY_KEY_CAMERA_POSITION                  "dp3Position"
+#define PRIMARY_KEY_CAMERA_ROTATION                  "dq4Rotation"
 #define PRIMARY_KEY_BACKGROUND                       "rgbBackground"
 #define PRIMARY_KEY_AMBIENT                          "Ambient"
 #define PRIMARY_KEY_AMBIENT_BRIGHTNESS               "fBrightness"
-#define PRIMARY_KEY_AMBIENT_COLOR                    "fColor"
+#define PRIMARY_KEY_AMBIENT_COLOR                    "rgbColor"
 #define PRIMARY_KEY_DIRECTIONAL                      "Directional"
 #define PRIMARY_KEY_DIRECTIONAL_BRIGHTNESS           "fBrightness"
-#define PRIMARY_KEY_DIRECTIONAL_COLOR                "fColor"
-#define PRIMARY_KEY_DIRECTIONAL_ROTATION             "Rotation"
+#define PRIMARY_KEY_DIRECTIONAL_COLOR                "rgbColor"
+#define PRIMARY_KEY_DIRECTIONAL_ROTATION             "dq4Rotation"
+#define PRIMARY_KEY_CELESTIAL                        "Celestial"
+#define PRIMARY_KEY_CELESTIAL_SPREAD                 "fSpread"
+#define PRIMARY_KEY_CELESTIAL_TIMESCALE              "fTimeScale"
+#define PRIMARY_KEY_CELESTIAL_TRAILLENGTH            "fTrailLength"
+#define PRIMARY_KEY_CELESTIAL_TTNOW                  "ttNow"
+#define PRIMARY_KEY_CELESTIAL_SNOW                   "sNow"
 
 // The "fabric couldn't load" error page: a single panel node injected via
 // Branch_Add when a PRIMARY fabric fails to fetch/parse/open. The node JSON
 // keys mirror the SOM node schema (kept as their own constants per the
-// per-context key convention); the page is sized by aspect only (Bound.Max)
-// and carries a constant RML document.
-#define ERROR_KEY_HEAD          "Head"
-#define ERROR_KEY_HEAD_SELF     "Self"
-#define ERROR_KEY_NAME          "Name"
-#define ERROR_KEY_BOUND         "Bound"
-#define ERROR_KEY_BOUND_MAX     "Max"
+// per-context key convention); the page is sized in metres (Bound.yz),
+// viewed from ERROR_PAGE_DISTANCE metres, and carries a constant RML document.
+#define ERROR_KEY_TYPE          "sType"
+#define ERROR_KEY_NAME          "wsName"
+#define ERROR_KEY_BOUND         "dd3Bound"
 
+#define ERROR_PAGE_TYPE         "panel"
 #define ERROR_PAGE_NAME         "Error"
-#define ERROR_PAGE_ASPECT_W     1.6
-#define ERROR_PAGE_ASPECT_H     0.9
+#define ERROR_PAGE_WIDTH        1.6
+#define ERROR_PAGE_HEIGHT       0.9
+#define ERROR_PAGE_DISTANCE     1.6
 #define ERROR_PAGE_BG_R         0.06f
 #define ERROR_PAGE_BG_G         0.07f
 #define ERROR_PAGE_BG_B         0.09f
@@ -108,15 +123,15 @@ static void HexColor (const std::string& sHex, RGB& rgb)
 // (+X, per the Z-up identity contract) rotated by q -- i.e. column 0 of q's
 // rotation matrix. A directional light is aimed exactly like a spot node, so its
 // travel vector is derived from an authored quaternion the same way.
-static RMAP::MAP::MAP_OBJECT::VEC3 ForwardFromQuat (const RMAP::MAP::MAP_OBJECT::QUAT& q)
+static DVECTOR3 ForwardFromQuat (const DQUAT4& dq4Rotation)
 {
-   RMAP::MAP::MAP_OBJECT::VEC3 vForward;
+   DVECTOR3 dv3Forward;
 
-   vForward.dX = 1.0 - 2.0 * (q.dY * q.dY + q.dZ * q.dZ);
-   vForward.dY =       2.0 * (q.dX * q.dY + q.dW * q.dZ);
-   vForward.dZ =       2.0 * (q.dX * q.dZ - q.dW * q.dY);
+   dv3Forward.dX = 1.0 - 2.0 * (dq4Rotation.dY * dq4Rotation.dY + dq4Rotation.dZ * dq4Rotation.dZ);
+   dv3Forward.dY =       2.0 * (dq4Rotation.dX * dq4Rotation.dY + dq4Rotation.dW * dq4Rotation.dZ);
+   dv3Forward.dZ =       2.0 * (dq4Rotation.dX * dq4Rotation.dZ - dq4Rotation.dW * dq4Rotation.dY);
 
-   return vForward;
+   return dv3Forward;
 }
 
 // ---------------------------------------------------------------------------
@@ -287,22 +302,44 @@ public:
 
    // Applies the primary fabric's "Primary" presentation block: the initial
    // camera pose (absolute world position metres + orientation quaternion), the
-   // background colour ("RRGGBB" hex), and the two scene-global lights (ambient
-   // and the directional "sun"). Every key is optional. Global lighting always
-   // resolves, even absent a "Primary" block: with ambient and directional now
-   // scene properties rather than nodes, a fabric commonly carries no lights and
-   // leans on this setup, so if neither is authored the scene is seeded with a
-   // full white ambient and is never dark by accident. A fabric that authors
-   // either (even to zero brightness) takes full ownership of its lighting.
+   // background colour ("RRGGBB" hex), the two scene-global lights (ambient
+   // and the directional "sun"), and the celestial presentation values (spread,
+   // time scale, trail length, start time). Every key is optional. Global
+   // lighting always resolves, even absent a "Primary" block: with ambient and
+   // directional now scene properties rather than nodes, a fabric commonly
+   // carries no lights and leans on this setup, so if neither is authored the
+   // scene is seeded with the default white ambient and is never dark by
+   // accident. A fabric that authors either (even to zero brightness) takes
+   // full ownership of its lighting.
+   // The tab's viewport is re-seeded with the ambient intensity, spread, time
+   // scale and trail length on every load, and its clock restarts at the wall
+   // clock (or the fabric's start time). Each value comes from the fabric, else
+   // the user's saved default (ENGINE::CONFIG::Default), else the built-in
+   // SCENE_DEFAULT_*.
    void Primary_Apply (MSF* pMsf, const std::string& sUrl)
    {
       const nlohmann::json& jPayload = pMsf->Payload ();
 
+      ENGINE::CONFIG Config;
+
+      m_pContext->Engine ()->GetConfig (Config);
+
+      float fAmbient_Default     = Config.Default.bAmbient     ? Config.Default.fAmbient     : SCENE_DEFAULT_AMBIENT;
+      float fSpread_Default      = Config.Default.bSpread      ? Config.Default.fSpread      : SCENE_DEFAULT_SPREAD;
+      float fTimeScale_Default   = Config.Default.bTimeScale   ? Config.Default.fTimeScale   : SCENE_DEFAULT_TIMESCALE;
+      float fTrailLength_Default = Config.Default.bTrailLength ? Config.Default.fTrailLength : SCENE_DEFAULT_TRAILLENGTH;
+
       SCENE_LIGHT Scene_Light_Ambient;         // struct default: white, brightness 0
       SCENE_LIGHT Scene_Light_Directional;     // struct default: white, brightness 0, +X (identity forward)
 
-      bool bAmbient     = false;
-      bool bDirectional = false;
+      bool  bAmbient     = false;
+      bool  bDirectional = false;
+      float fSpread      = fSpread_Default;
+      float fTimeScale   = fTimeScale_Default;
+      float fTrailLength = fTrailLength_Default;
+
+      bool    bNow  = false;
+      int64_t ttNow = 0;
 
       if (jPayload.is_object ()  &&  jPayload.contains (PRIMARY_KEY_BLOCK)  &&  jPayload[PRIMARY_KEY_BLOCK].is_object ())
       {
@@ -314,12 +351,20 @@ public:
             VIEWPORT::CAMERA Camera;
 
             if (jCamera.contains (PRIMARY_KEY_CAMERA_POSITION)  &&  jCamera[PRIMARY_KEY_CAMERA_POSITION].is_array ())
+            {
+               double* apdPosition[3] = { &Camera.dp3Position.dX, &Camera.dp3Position.dY, &Camera.dp3Position.dZ };
+
                for (int i = 0; i < 3  &&  i < static_cast<int> (jCamera[PRIMARY_KEY_CAMERA_POSITION].size ()); ++i)
-                  Camera.aPosition[i] = jCamera[PRIMARY_KEY_CAMERA_POSITION][i].get<double> ();
+                  *apdPosition[i] = jCamera[PRIMARY_KEY_CAMERA_POSITION][i].get<double> ();
+            }
 
             if (jCamera.contains (PRIMARY_KEY_CAMERA_ROTATION)  &&  jCamera[PRIMARY_KEY_CAMERA_ROTATION].is_array ())
+            {
+               double* apdRotation[4] = { &Camera.dq4Rotation.dX, &Camera.dq4Rotation.dY, &Camera.dq4Rotation.dZ, &Camera.dq4Rotation.dW };
+
                for (int i = 0; i < 4  &&  i < static_cast<int> (jCamera[PRIMARY_KEY_CAMERA_ROTATION].size ()); ++i)
-                  Camera.aRotation[i] = jCamera[PRIMARY_KEY_CAMERA_ROTATION][i].get<double> ();
+                  *apdRotation[i] = jCamera[PRIMARY_KEY_CAMERA_ROTATION][i].get<double> ();
+            }
 
             m_pContext->Viewport ()->Camera (Camera);
          }
@@ -340,7 +385,7 @@ public:
          {
             const nlohmann::json& jAmbient = jPrimary[PRIMARY_KEY_AMBIENT];
 
-            Scene_Light_Ambient.fIntensity = jAmbient.value (PRIMARY_KEY_AMBIENT_BRIGHTNESS, SCENE_DEFAULT_BRIGHTNESS);
+            Scene_Light_Ambient.fIntensity = jAmbient.value (PRIMARY_KEY_AMBIENT_BRIGHTNESS, fAmbient_Default);
             HexColor (jAmbient.value (PRIMARY_KEY_AMBIENT_COLOR, std::string (SCENE_DEFAULT_LIGHT_COLOR)), Scene_Light_Ambient.rgbColor);
 
             bAmbient = true;
@@ -361,59 +406,69 @@ public:
                const nlohmann::json& jRotation = jDirectional[PRIMARY_KEY_DIRECTIONAL_ROTATION];
                if (jRotation.size () >= 4)
                {
-                  RMAP::MAP::MAP_OBJECT::QUAT qRotation = { jRotation[0].get<double> (), jRotation[1].get<double> (), jRotation[2].get<double> (), jRotation[3].get<double> () };
-                  Scene_Light_Directional.vDirection = ForwardFromQuat (qRotation);
+                  DQUAT4 dq4Rotation = { jRotation[0].get<double> (), jRotation[1].get<double> (), jRotation[2].get<double> (), jRotation[3].get<double> () };
+                  Scene_Light_Directional.dv3Direction = ForwardFromQuat (dq4Rotation);
                }
             }
 
             bDirectional = true;
          }
+
+         if (jPrimary.contains (PRIMARY_KEY_CELESTIAL)  &&  jPrimary[PRIMARY_KEY_CELESTIAL].is_object ())
+         {
+            const nlohmann::json& jCelestial = jPrimary[PRIMARY_KEY_CELESTIAL];
+
+            fSpread      = jCelestial.value (PRIMARY_KEY_CELESTIAL_SPREAD,      fSpread_Default);
+            fTimeScale   = jCelestial.value (PRIMARY_KEY_CELESTIAL_TIMESCALE,   fTimeScale_Default);
+            fTrailLength = jCelestial.value (PRIMARY_KEY_CELESTIAL_TRAILLENGTH, fTrailLength_Default);
+
+            // The clock's start: ttNow (an integer, ticks since J2000.0 TT) or
+            // sNow (an ISO-8601 UTC string); ttNow wins if both are given, and
+            // with neither the clock starts at the wall clock.
+            if (jCelestial.contains (PRIMARY_KEY_CELESTIAL_TTNOW)  &&  jCelestial[PRIMARY_KEY_CELESTIAL_TTNOW].is_number_integer ())
+            {
+               ttNow = jCelestial[PRIMARY_KEY_CELESTIAL_TTNOW].get<int64_t> ();
+               bNow  = true;
+            }
+            else if (jCelestial.contains (PRIMARY_KEY_CELESTIAL_SNOW)  &&  jCelestial[PRIMARY_KEY_CELESTIAL_SNOW].is_string ())
+            {
+               bNow = VIEWPORT::Time_Parse (jCelestial[PRIMARY_KEY_CELESTIAL_SNOW].get<std::string> (), ttNow);
+
+               if (!bNow)
+                  m_pContext->Engine ()->Log (IENGINE::kLOGLEVEL_Warning, "SCENE", "Primary.Celestial.sNow is not an ISO-8601 UTC time (e.g. 2027-01-01T00:00:00Z); using the wall clock");
+            }
+         }
       }
 
       if (!bAmbient  &&  !bDirectional)
-      {
-         Scene_Light_Ambient.fIntensity     = 0.58f;
-         Scene_Light_Ambient.rgbColor         = { 1.0f, 1.0f, 1.0f };
-         Scene_Light_Directional.fIntensity   = 4.2f;
-         Scene_Light_Directional.rgbColor     = { 1.0f, 1.0f, 1.0f };
-         Scene_Light_Directional.vDirection   = { -0.5, -0.5, -0.707 };
-      }
-      else if (!bDirectional)
-      {
-         Scene_Light_Directional.fIntensity = 4.0f;
-         Scene_Light_Directional.rgbColor   = { 1.0f, 1.0f, 1.0f };
-         Scene_Light_Directional.vDirection = { -0.5, -0.5, -0.707 };
-      }
-      else if (!bAmbient)
-         Scene_Light_Ambient.fIntensity = 0.58f;
+         Scene_Light_Ambient.fIntensity = fAmbient_Default;
 
       Ambient     (Scene_Light_Ambient);
       Directional (Scene_Light_Directional);
 
-      // Data.Camera and the opening URL's query. A query key wins over the
-      // same Data key. Position / Rotation overlay the Primary camera when
-      // either was authored. The tree walk is not involved.
-      CAMERA_FRAME Frame;
-
-      CameraFrame_Read (Frame, jPayload.dump (), sUrl);
-
       {
-         std::lock_guard<std::recursive_mutex> Lock (m_mxScene);
-         m_CameraFrame = Frame;
+         VIEWPORT* pViewport = m_pContext->Viewport ();
+
+         pViewport->Ambient     (Scene_Light_Ambient.fIntensity);
+         pViewport->Spread      (fSpread);
+         pViewport->TimeScale   (fTimeScale);
+         pViewport->TrailLength (fTrailLength);
+
+         if (bNow)
+            pViewport->Time (ttNow);
+         else
+            pViewport->Time_Reset ();
       }
 
-      if (!Frame.bBounds  ||  !Frame.bScale  ||  Frame.bScaleSet  ||  Frame.bPosition  ||  Frame.bRotation)
+      // The opening URL's query: Position / Rotation overlay the Primary
+      // camera when either was given. The tree walk is not involved.
+      CAMERA_FRAME Frame;
+
+      CameraFrame_Read (Frame, sUrl);
+
+      if (Frame.bPosition  ||  Frame.bRotation)
       {
          std::string sMsg = "Camera frame";
-
-         sMsg += Frame.bBounds ? " bounds=dynamic" : " bounds=held";
-
-         if (Frame.bScaleSet)
-            sMsg += " scale=" + std::to_string (Frame.dScale);
-         else if (Frame.bScale)
-            sMsg += " scale=dynamic";
-         else
-            sMsg += " scale=1";
 
          if (Frame.bPosition)
             sMsg += " position";
@@ -427,7 +482,13 @@ public:
       if (VIEWPORT* pViewport = m_pContext->Viewport ())
       {
          CameraFrame_Bind (Frame, pViewport);
+         m_CameraFrame = Frame;
          pViewport->Scene_Invalidate ();
+
+         // Open the camera-placement gate: the primary presentation block has
+         // been applied (a pose was set above iff the fabric authored one), so
+         // the compositor may now place or frame the camera for this scene.
+         pViewport->Primary_Resolved ();
       }
    }
 
@@ -450,14 +511,26 @@ public:
 
          if (pMsf->Parse (sMsf, sUrl))
          {
+            // SCHEDULED FOR DELETION ON OR AFTER MARCH 31, 2027 (see the top of
+            // msf/MsfConvert.cpp): Report, jPayload, the Msf_Convert call and its warning below.
+            MSF_CONVERT_REPORT     Report = {};
+            nlohmann::ordered_json jPayload;
+            bool                   bOlder;
+
             pMsf->Signature_Verify ();
             pMsf->Chain_Verify ();
+
+            if ((bOlder = Msf_Convert (nlohmann::ordered_json (pMsf->Payload ()), jPayload, Report)))
+               pMsf->Payload (nlohmann::json (jPayload));
 
             if ((pFabric = Fabric_Open (pNode_Attach, pMsf, sUrl)) != nullptr)
             {
                std::string sMsg = "Loaded MSF: " + pFabric->Container ()->Identity ()->DisplayName () + " (trust: " + std::to_string (pFabric->Container ()->Identity ()->eTrust) + ")";
                m_pContext->Engine ()->Log (IENGINE::kLOGLEVEL_Info, "SCENE", sMsg);
                m_pFabric_Root->Container ()->Stream ()->Info (sMsg, true);
+
+               if (bOlder)
+                  pFabric->Container ()->Stream ()->Warn ("This fabric is in an older format (" + std::to_string (Report.nNode) + " nodes, " + std::to_string (Report.nKey) + " other keys, " + std::to_string (Report.aNote.size ()) + " conversion notes). Rewrite it with --convert-msf.");
 
                // Only the primary fabric drives page-wide presentation (initial camera pose, background colour).
                if (pNode_Attach == m_pNode_Primary)
@@ -523,13 +596,13 @@ public:
 
          if (pFabric_Error)
          {
-            // make a json tree: one PANEL node at the origin, sized to a 16:9
-            // aspect (Bound.Max carries only the quad's aspect). Head.Self is the
-            // composed PANEL objectix with the "assign me an index" sentinel.
+            // make a json tree: one 16:9 panel node, the fabric's root, standing
+            // on the origin. With no twObjectIx, the container assigns the next
+            // free index.
             nlohmann::json jBranch;
-            jBranch[ERROR_KEY_HEAD][ERROR_KEY_HEAD_SELF] = OBJECTIX_COMPOSE (RMAP::MAP::MAP_OBJECT_CLASS_PANEL, OBJECTIX_IDENTITY);
-            jBranch[ERROR_KEY_NAME]                      = ERROR_PAGE_NAME;
-            jBranch[ERROR_KEY_BOUND][ERROR_KEY_BOUND_MAX] = { ERROR_PAGE_ASPECT_W, ERROR_PAGE_ASPECT_H, 0.0 };
+            jBranch[ERROR_KEY_TYPE]  = ERROR_PAGE_TYPE;
+            jBranch[ERROR_KEY_NAME]  = ERROR_PAGE_NAME;
+            jBranch[ERROR_KEY_BOUND] = { 0.0, ERROR_PAGE_WIDTH, ERROR_PAGE_HEIGHT };
 
             uint64_t twPanelIx = pFabric_Error->Container ()->Branch_Add (pFabric_Error->FabricIx (), jBranch);
 
@@ -540,6 +613,20 @@ public:
             pNode->Source (ERROR_PAGE_DOCUMENT);
 
          //   Background ({ ERROR_PAGE_BG_R, ERROR_PAGE_BG_G, ERROR_PAGE_BG_B, 1.0f });
+
+            // No fabric resolved, so no Primary_Apply: seat the eye level with
+            // the page's centre, looking at its front, and open the camera
+            // placement gate as Primary_Apply would.
+            if (VIEWPORT* pViewport = m_pContext->Viewport ())
+            {
+               VIEWPORT::CAMERA Camera;
+
+               Camera.dp3Position = { -ERROR_PAGE_DISTANCE, 0.0, 0.5 * ERROR_PAGE_HEIGHT };
+
+               pViewport->Camera (Camera);
+               pViewport->Scene_Invalidate ();
+               pViewport->Primary_Resolved ();
+            }
          }
       }
    }
@@ -583,19 +670,22 @@ public:
       CONTAINER* pContainer = pFabric->Container ();
       uint64_t   twFabricIx = pFabric->FabricIx  ();
 
+      // Erase under the lock, then delete outside it. The destructor closes
+      // this fabric's WASM instances, and that takes the store lock. A timer
+      // or network delivery holds the store lock across the guest call, and
+      // the guest re-enters Fabric_Find, which takes m_mxScene. Deleting
+      // while m_mxScene is held inverts those two locks and hangs navigation.
       {
          std::lock_guard<std::recursive_mutex> guard (m_mxScene);
-
-         delete pFabric;
 
          m_umpFabric.erase (twFabricIx);
       }
 
+      delete pFabric;
+
       m_pContext->Container_Close (pContainer);
 
       delete pMsf;
-
-      Gltf_Render_Model_ClearCache ();
 
       return nullptr;
    }
@@ -709,13 +799,12 @@ public:
 // -----------------------------------------------------------------------
 // Standalone glTF/GLB preview
 //
-// Builds a render model straight from raw bytes (same pipeline the node
-// resource loader uses -- DEP::GLTF::Load + Gltf_Render_Model_Build) and
-// hangs it off the primary node, which the compositor already renders for
-// any node carrying a model. Preview models are uncached (empty URL key)
-// and deleted on Release. Meant for a context opened with an empty URL: the primary node has no resource reference, so it never spawns a
+// Builds a render model straight from raw bytes (same pipeline the resource
+// manager uses -- DEP::GLTF::Load + Gltf_Render_Model_Build) and hands it to
+// the primary node as its own model, which the compositor draws like any
+// other. Meant for a context opened with an empty URL: the primary node has no resource reference, so it never spawns a
 // fabric and this model is the only thing in the scene. The compositor
-// auto-frames the scene's bounding sphere to TARGET_EXTENT, so the default
+// auto-frames the scene's real metre bounding sphere, so the default
 // orbit frames a single centred model. Seeds a soft ambient fill plus a
 // directional key light (a fabric-less scene authors none) so the PBR model
 // is not black, and a neutral dark backdrop.
@@ -734,15 +823,14 @@ public:
 
          if (DEP::GLTF::Load (pData, nLen, model, sError))
          {
-            MAT4 matPlacement = { { 1.0, 0.0, 0.0, 0.0,  0.0, 1.0, 0.0, 0.0,  0.0, 0.0, 1.0, 0.0,  0.0, 0.0, 0.0, 1.0 } };
+            DMATRIX44 matPlacement = { { 1.0, 0.0, 0.0, 0.0,  0.0, 1.0, 0.0, 0.0,  0.0, 0.0, 1.0, 0.0,  0.0, 0.0, 0.0, 1.0 } };
 
             GLTF_RENDER_MODEL* pModel = new GLTF_RENDER_MODEL ();
 
             if (Gltf_Render_Model_Build (std::move (model), matPlacement, *pModel))
             {
-               // Takes a ref; a previously-set model (a prior preview) is
-               // released by the setter.
-               m_pNode_Primary->Gltf_Render_Model (pModel);
+               // The node takes it; a prior preview is released.
+               m_pNode_Primary->Model_Own (pModel);
 
                // Low ambient fill so the model's shadowed faces (legs,
                // underside) fall darker, giving a near-white asset enough
@@ -757,7 +845,7 @@ public:
                Directional_Light.rgbColor   = { 1.0f, 1.0f, 1.0f };
                // Travels down-forward toward the origin from the default orbit
                // eye's octant (+X,+Y,+Z), lighting the camera-facing side.
-               Directional_Light.vDirection = { -0.5, -0.5, -0.707 };
+               Directional_Light.dv3Direction = { -0.5, -0.5, -0.707 };
 
                Ambient     (Ambient_Light);
                Directional (Directional_Light);
@@ -773,8 +861,8 @@ public:
 
                // Re-frame the orbit camera to fit this model on the next pass.
                // The default orbit distance suits a sparse origin-centred scene
-               // (e.g. the solar system), but a solid model fills the whole
-               // TARGET_EXTENT sphere, so the camera must pull back to frame it.
+               // (e.g. the solar system), but a solid model fills its whole
+               // metre bounding sphere, so the camera must pull back to frame it.
                Frame_Request ();
 
                // Force the renderer to rebuild its scene on the next compositor

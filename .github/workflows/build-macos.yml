@@ -1,24 +1,46 @@
 name: Build macOS
 
 on:
+  # Push and pull request builds run from build-all.yml, which calls this
+  # workflow. A manual run here is only for a one-off macOS rebuild.
+  workflow_dispatch:
+    inputs:
+      runs-on:
+        description: "Runner label"
+        required: false
+        default: macos-15
+        type: string
+      rust-targets:
+        description: "Rust targets to install (comma-separated, empty = no rust)"
+        required: false
+        default: "aarch64-apple-darwin,x86_64-apple-darwin"
+        type: string
   workflow_call:
     inputs:
       runs-on:
-        required: true
+        required: false
         type: string
+        default: macos-15
         description: "Runner label"
       rust-targets:
         required: false
         type: string
-        default: ""
+        default: "aarch64-apple-darwin,x86_64-apple-darwin"
         description: "Rust targets to install (comma-separated, empty = no rust)"
     secrets:
       DEP_GIT_TOKEN:
         required: false
 
+# Called workflows inherit the caller's github.workflow name. Using that
+# name here would share the caller's concurrency group, and GitHub cancels
+# the macOS job as a deadlock. Keep this group distinct from the caller.
+concurrency:
+  group: Build macOS-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   macos:
-    runs-on: ${{ inputs.runs-on }}
+    runs-on: ${{ inputs.runs-on || 'macos-15' }}
     steps:
       - uses: actions/checkout@v7
 
@@ -42,10 +64,10 @@ jobs:
           echo "Configured DEP_GIT_TOKEN for private github.com clones (len=${#DEP_GIT_TOKEN})"
 
       - name: Install Rust
-        if: inputs.rust-targets != ''
+        if: github.event_name != 'workflow_dispatch' || inputs.rust-targets != ''
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ inputs.rust-targets }}
+          targets: ${{ inputs.rust-targets || 'aarch64-apple-darwin,x86_64-apple-darwin' }}
 
       - name: Restore or build dependencies
         env:

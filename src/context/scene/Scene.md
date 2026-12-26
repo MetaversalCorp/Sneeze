@@ -110,23 +110,52 @@ Only the **primary** fabric drives page-wide presentation. When
 (`pNode_Attach == m_pNode_Primary`), SCENE calls `Primary_Apply(pMsf)`, which
 reads an optional `"Primary"` block from the MSF payload:
 
-- `Primary.Camera.Position` (3-element array) and `Primary.Camera.Rotation`
-  (4-element quaternion) set the viewport's initial camera pose via
-  `VIEWPORT::Camera`.
+- `Primary.Camera.dp3Position` (3-element array) and
+  `Primary.Camera.dq4Rotation` (4-element quaternion) set the viewport's
+  initial camera pose via `VIEWPORT::Camera`. The opening URL's query
+  (`Position`/`Rotation`, see `CameraFrame.h`) overrides them. The browser
+  never reads a camera from `Data`, which belongs to the fabric's modules.
 - `Primary.rgbBackground` (an `"RRGGBB"` hex string) sets the backdrop via
   `Background()`.
 - `Primary.Ambient` and `Primary.Directional` (objects with `fBrightness` and
-  `fColor`, and — for the directional — a `Rotation` 4-element quaternion) set the
+  `rgbColor` (`"RRGGBB"`), and, for the directional, a `dq4Rotation` 4-element
+  quaternion) set the
   scene-global ambient and directional ("sun") light via `Ambient()` /
   `Directional()`. The directional is aimed exactly like a spot node: its
-  `Rotation` rotates the identity forward (+X) to give the direction the light
+  `dq4Rotation` rotates the identity forward (+X) to give the direction the light
   travels (absent a rotation it defaults to +X). These are scene properties, not
   nodes, so a local object cannot alter global illumination. When neither is
-  authored the scene defaults the ambient to full-intensity white.
+  authored the scene defaults the ambient to white at the default ambient
+  intensity (below); an authored ambient without `fBrightness` gets the same
+  default, and an authored directional without one gets
+  `SCENE_DEFAULT_BRIGHTNESS = 0.5`.
+- `Primary.Celestial.fSpread`, `Primary.Celestial.fTimeScale` and
+  `Primary.Celestial.fTrailLength` (floats) seed the tab's celestial spread,
+  time scale and orbit-trail length.
+
+A value the fabric does not author takes the user's saved default
+(`ENGINE::CONFIG::Default`, an `ENGINE::USER_DEFAULT` the host app fills from
+its Settings "Save as my defaults" button), and failing that the built-in
+default: ambient `SCENE_DEFAULT_AMBIENT = 1.0` (the top of the viewport's
+ambient scale), spread and time scale 1, trail length 1/3. Each of the four
+values has its own flag in `USER_DEFAULT`, so a value the user never saved
+uses the built-in default.
+- `Primary.Celestial.ttNow` (integer, ticks since J2000.0 TT) or
+  `Primary.Celestial.sNow` (ISO-8601 UTC string, e.g. `"2027-01-01T00:00:00Z"`)
+  is the instant the simulation clock starts at. `ttNow` wins if both are
+  given; a malformed `sNow` logs a warning. With neither, the clock starts at
+  the wall clock.
+
+After reading the block, `Primary_Apply` seeds the tab's viewport with the
+resolved ambient intensity, the spread, the time scale and the trail length, and restarts its
+simulation clock at the fabric's start time or the wall clock (`Viewport.md`
+"Presentation values"), so every load starts from the fabric's values whatever
+the sliders were left at.
 
 All keys are optional; a fabric with no `"Primary"` block keeps the default
-camera, the black backdrop, and the default white ambient. Non-primary (attached
-child) fabrics never touch presentation.
+camera, the black backdrop, the default white ambient, and the default spread,
+time scale and trail length. Non-primary (attached child) fabrics never touch
+presentation.
 
 ### Object Identity — OBJECTIX
 
@@ -220,21 +249,18 @@ attachment point holds the orbit data and renders an orbit trail, while also
 spawning the child fabric. This lets the same system be either an attachment
 (orbiting its parent) or a standalone primary fabric (at the origin).
 
-When a MAP_OBJECT carries a non-empty `Resource.sReference`, NODE::Impl (which
-inherits `SNEEZE::IFILE`) fetches it **by URL** and decides what it is **by
-content** on completion — there is one fetch path, not one per resource type.
-`Resource_Request()` opens the file; `OnFileReady` reads the bytes (and captures
-the file URL before `Close`) and calls `Resource_Load`, which sniffs them: a
-binary GLB or VRM 1.0 `.vrm` (ASCII `glTF` magic; VRM is a GLB) or glTF JSON (leading `{`) is parsed via
-`DEP::GLTF::Load` and built into a `GLTF_RENDER_MODEL` stored on the **NODE**
-(`Gltf_Load` / `Gltf_Render_Model`); anything else is decoded as an image
-texture via stb_image (`Texture_Load` / `MAP_OBJECT::SetTexture`). Parse and
-build failures are logged (`GLTF` module). Models for the same resolved URL
-share one CPU `GLTF_RENDER_MODEL` through a process-wide refcounted cache
-(`Gltf_Render_Model_Acquire` / `Publish` / `Release`); the node destructor
-releases rather than uniquely deleting. (A `bSubtype == 255` resource is the
-exception — it is an attachment-point URL routed to `SCENE::Fabric_Spawn`, not
-a fetched asset.)
+A node never opens its resource. When its MAP_OBJECT carries a non-empty
+`Resource.sReference`, the node records it resolved against its fabric
+(`Resource_Url`, fixed at construction) and nothing more. The compositor asks
+the engine's `RESOURCE_MANAGER` for it once the node is big enough to draw,
+through the node's container cache, and the manager decides what it is **by
+content** (a 3D Tiles tileset JSON becomes a tileset the compositor walks by
+camera distance, a GLB, VRM, glTF JSON, or b3dm becomes a `GLTF_RENDER_MODEL`,
+anything else an RGBA8 texture). See `src/sneeze/resource/Resource.md`. A
+`bSubtype == 255` resource is the exception: it is an attachment-point URL
+routed to `SCENE::Fabric_Spawn` at `Initialize`, and `Resource_Url` is empty.
+An `action:` reference is a logic volume and also leaves `Resource_Url`
+empty.
 
 `LoadGltfBytes` replaces that node’s glTF/VRM from memory and returns the scale
 that makes the Z-up bounds about **1.8 m** tall. `WalkStandMetrics` reports the
@@ -242,13 +268,16 @@ model-space feet (`min Z`) and that standing height, before the node scale.
 
 Optional extra files sit in fabric JSON as `Resource.aSupplementary`, an array
 of key/value pairs that do **not** enter the 128-byte `sReference` wire field.
-Each element is either `{ "sKey": "vrma", "sReference": "idle.vrma" }` or a
-single-key object `{ "vrma": "idle.vrma" }`. `CONTAINER::Branch_Add` stores
+Each element is `{ "sKey": "vrma", "sReference": "idle.vrma" }` (an older
+fabric's single-key `{ "vrma": "idle.vrma" }` is converted to this form when it
+is loaded). `CONTAINER::Branch_Add` stores
 them on the NODE (`Resource_Supplementary(sKey)` / setter). Values are fabric-
-relative URLs, same rules as `sReference`. After the primary resource is loaded
-as a glTF/VRM, a `"vrma"` entry is fetched and retargeted onto that model's
-humanoid (`Gltf_Vrma_Retarget`); `Animation_Tick` then loops the retargeted
-clip instead of embedded clip 0. Expressions and lookAt tracks are not applied.
+relative URLs, same rules as `sReference`. Once the primary resource has been
+built as a glTF/VRM model, the compositor asks the resource manager for a
+`"vrma"` entry and for its retarget onto that model's humanoid
+(`Gltf_Vrma_Retarget`), and binds both to the node (`Model_Bind`);
+`Animation_Tick` then loops the retargeted clip instead of embedded clip 0.
+Expressions and lookAt tracks are not applied.
 
 ```cpp
 NODE* pNode = new NODE (pFabric, pParentNode, qwComposed);
@@ -273,11 +302,15 @@ for (int i = 0; i < pParent->Node_Count (); ++i)
 | `Fabric_Attachment()` | Child FABRIC attached at this node (getter) |
 | `Fabric_Add(pFabric)` | Attach a child fabric and relay to owning fabric |
 | `Fabric_Remove(pFabric)` | Detach a child fabric and relay to owning fabric |
-| `Gltf_Render_Model()` | Built glTF/GLB model (null until loaded); setter takes a cache ref |
+| `Resource_Url()` | `Resource.sReference` resolved against the fabric; empty for an attachment point, an `action:` reference, or none |
+| `Model_Own()` | A model the node holds itself (WASM `Model` bytes or a preview), drawn instead of its resource; setter takes a `GLTF_RENDER_MODEL*` (null clears) and hands it to the resource manager |
+| `Model_Bind(pModel, pRetarget)` | Compositor only: the model resource drawn this frame and its VRMA retarget (or null). Compared by resource serial; a change resets palettes, pose and clock. True when the model changed. |
+| `Model(pData, nSize)` | Parse a glTF/GLB held in memory into the node's own model; false when it yields nothing drawable |
 | `Resource_Supplementary(sKey)` | Extra resource URL from fabric `Resource.aSupplementary` (empty if that key was not authored); setter records one pair |
-| `BonePalette(nSkin, nBone)` | Per-instance bone palette (16 floats/bone, column-major). Copied from the shared model at attach so two nodes can pose independently. Setter drives GPU skinning without rewriting rest-pose vertices. |
-| `MeshWorld(nDrawIx, mWorld)` | Per-instance rigid draw world (column-major, same space as `MESH_DATA::mWorld`). Filled by `Animation_Tick` so two nodes sharing a cached URL can tick independently. False when that draw has not been posed yet. |
-| `Animation_Tick()` | Loop clip 0 of the attached model, or a retargeted VRMA clip when `Resource.aSupplementary` `"vrma"` is loaded, into the node's palettes and rigid worlds using a persistent node-tree workspace. No-op when the model has no clip. The compositor skips this while unique GPU meshes are still uploading. |
+| `Cut()` | Fabric `Cut` block stored on the node (`bCut` false when none); setter records one |
+| `BonePalette(nSkin, nBone)` | Per-instance bone palette (16 floats/bone, column-major). Copied from the shared model at bind so two nodes can pose independently. Setter drives GPU skinning without rewriting rest-pose vertices. |
+| `MeshWorld(nDrawIx, mWorld)` | Per-instance rigid draw world (column-major, same space as `MESH_DATA::mWorld`). Filled by `Animation_Tick` so two nodes sharing a model can tick independently. False when that draw has not been posed yet. |
+| `Animation_Tick()` | Loop clip 0 of the bound model, or the bound retargeted VRMA clip, into the node's palettes and rigid worlds using a persistent node-tree workspace. No-op when the model has no clip. The compositor skips this while unique GPU meshes are still uploading. |
 
 ## CONTAINER
 
@@ -304,8 +337,8 @@ wire-format sub-structs byte-for-byte.
 UTF-8 text — RMCOBJECT deserialization from JSON (`RmcObject.cpp`) and the
 `NODE.Name` ABI mutator (`HostFunctions.cpp`) — route through the shared free
 function `SNEEZE::Name_Set (MAP_OBJECT_NAME&, const std::string&)`
-(`Map_Object.cpp`), which decodes UTF-8, keeps BMP code points (non-BMP become
-U+FFFD), clamps to 47 units, and always NUL-terminates.
+(`RmcObject.cpp`), which decodes UTF-8, keeps BMP code points (non-BMP and
+malformed bytes become U+FFFD), clamps to 47 units, and always NUL-terminates.
 
 The object's **class is derived, never stored as its own field**:
 `MAP_OBJECT::Class()` returns `m_Head.Self.Class()` (the upper 16 bits of the
@@ -333,30 +366,30 @@ with orbit data).
 
 ### Visual Appearance (texture + render model)
 
-A MAP_OBJECT owns the object's **base-color texture**, fetched by its NODE (see
-NODE above) and published here for the compositor to read:
+Neither a MAP_OBJECT nor a NODE holds its resource's texture or model. The
+compositor asks the `RESOURCE_MANAGER` for them each frame it draws the node
+and uses what comes back for that frame only (see `Control.md`). A ring takes
+its resource as a texture. A body's surface draws whatever its resource is: an
+image wraps its sphere, a model or a 3D Tiles tileset draws in its frame. Any
+other node takes its resource as a model or a tileset. `NODE::Model` copies
+the glTF/GLB bytes and builds the render model on a RESOURCE agent, so the
+wasm thread is not held for the parse. It returns once the build is posted.
+A parse failure is logged then, and the node keeps the model it already had.
+The compositor draws the new model only after the build publishes it. A
+node's own model (`Model_Own`) is wrapped as a manager resource too,
+so it is drawn and animated the same way.
 
-- **Base-color texture** — `SetTexture(pTex, w, h)` / `GetTexture(pTex, w, h)`.
-  Decoded RGBA8 pixels held under a mutex; `GetTexture` returns false until ready.
-
-The **glTF/GLB render model** lives on the **NODE**, not the map object:
-
-- **glTF/GLB render model** — `NODE::Gltf_Render_Model(GLTF_RENDER_MODEL*)`
-  (setter, takes a cache ref) / `Gltf_Render_Model()` (getter, returns null
-  until built). The pointer is published via an atomic acquire/release flag
-  (the built model is immutable, so no lock is needed to read it). Cached
-  models are freed when the last node's `Gltf_Render_Model_Release` drops the
-  ref to zero; uncached preview models are deleted immediately. `GLTF_RENDER_MODEL`
-  is defined in `Viewport.h` (see `Viewport.md`). Skinned models also copy
-  `aBonePalette` onto the NODE (`BonePalette` get/set) and keep a working node
-  tree for pose. Rigid clips write per-draw worlds onto the NODE (`MeshWorld`).
-  A pose change updates that copy and the compositor overlays it
-  onto the submitted draw so Halogen can `setBones` or patch instance transforms
-  without rebuilding vertex buffers. `NODE::Animation_Tick` (called by the
-  compositor before emit, except while unique GPU meshes are still uploading)
-  loops clip 0 of a glTF/VRM model, or a retargeted VRMA clip when
-  `Resource.aSupplementary` `"vrma"` is present, into that copy from an internal
-  clock.
+The animation state lives on the **NODE**. `Model_Bind` names the model drawn
+this frame and its retargeted VRMA clip; when the model changes, skinned models
+copy `aBonePalette` onto the NODE (`BonePalette` get/set) and keep a working
+node tree for pose, and rigid clips write per-draw worlds onto the NODE
+(`MeshWorld`). A pose change updates that copy and the compositor overlays it
+onto the submitted draw so Halogen can `setBones` or patch instance transforms
+without rebuilding vertex buffers. `NODE::Animation_Tick` (called by the
+compositor after `Model_Bind`, except while unique GPU meshes are still
+uploading) loops clip 0 of a glTF/VRM model, or the retargeted VRMA clip, into
+that copy from an internal clock. `GLTF_RENDER_MODEL` is defined in
+`Viewport.h` (see `Viewport.md`).
 
 A model can sit at **any** class level — celestial, terrestrial, or physical —
 because the compositor reads it from the node, independent of class (see
@@ -380,15 +413,111 @@ Every derived constructor takes an `OBJECT_HEAD` and forwards it to the base.
 
 ### MAP_OBJECT_CELESTIAL
 
-Contains orbital mechanics data via the `ORBIT_POSITION` struct (defined in
-`Map_Object.h`). File-local static functions `SolveKepler`, `QuatMultiply`, and
-`RotateByQuat` in `Map_Object.cpp` compute orbital positions from `m_Orbit` and
-`m_Transform`. The compositor calls `PositionAtTick()` for animation.
+A celestial object computes its own transform at a tick (`Position` / `Rotation`,
+ticks of 1/64 s of TT since J2000.0), following the exported data's contract.
+Map's geometry is Eclips3's: `Position` returns a `DPOINT3`, `Rotation` and
+`OrbitOrientation` a `DQUAT4`, `Scale` a `DDIAGONAL3`; the POD's raw arrays
+stay raw, since their meaning depends on the class.
+As a local transform (world = parent * local):
 
-The celestial type is stored in `m_Type.bType`, valued from the
-`MAP_OBJECT_TYPE_TYPE_CELESTIAL_*` enum (NONE, UNIVERSE, ... STARSYSTEM=9,
-STAR=10, PLANETSYSTEM=11, PLANET=12, MOON=13, DEBRIS=14, SURFACE=17, etc.). The
-compositor and `Rotation()` branch on this value.
+| Kind | Types | Position | Rotation |
+|---|---|---|---|
+| System | `PLANETSYSTEM`, `MOONSYSTEM`, `DEBRISSYSTEM`, `SATELLITESYSTEM` | its orbit at the tick, `O (t) * ellipse`; with a spin (`dttxPeriod` set, `dA` = `dB` = 0), `Transform.Position` turned by the spin; `Transform.Position` as a plain offset when `dttxPeriod` is 0 | identity: the orbit's turning is not passed to the children; with a spin, the spin, as a surface's, so the children turn with it |
+| Body | `STAR`, `PLANET`, `MOON`, `DEBRIS`, `SATELLITE` | none (the body sits at its system's origin) | `P (w, t) * Q0`: `Transform.Rotation` turned about the rate vector `w` in `Transform.Position` |
+| Surface | `SURFACE` | none | the spin, `2 pi frac ((dttxOrigin + t) / dttxPeriod)` about +Z (negative period = retrograde) |
+| Anything else | up to `STARSYSTEM`, `TRANSPORT` | `Transform.Position`, or an orbit in the `Transform.Rotation` plane when `dA` and `dttxPeriod` are set | `Transform.Rotation` |
+
+`OrbitOrientation (t)` is the orbit plane `O (t) = F * Rz (node) * Rx (inc) *
+Rz (arg)`: F turns +Z onto the node axis (`fBrightness`, `fReflectivity`, or +Z
+when both are 0), the three angles start at the Z-X-Z split of `conj (F) * Q0`
+and advance by a system's element rates (`Transform.Position`, rad/tick).
+`PositionAtTick` solves Kepler's equation in whole ticks, so the phase stays
+exact at any date. `OrbitTrailPoint (E, dq4Orbit)` gives a trail point at
+eccentric anomaly E. `HasOrbit` is true for a non-body, non-surface with `dA`
+and `dttxPeriod` set; `HasSpin` for a system with `dttxPeriod` set and `dA` and
+`dB` 0 (Elysium System spins with Earth Surface to stay above Los Angeles).
+
+`Counterweight (t, nChild, fnChild, dv3Shift)` puts a system's origin at its
+barycentre (star systems and the four system types; `IsCounterweight`): orbital
+elements are primary-centric, so every child is shifted by `-sum (m_i r_i) / M`
+over the massive child systems (unspread positions), with M the system's own
+`fMass` or else its children's sum. The compositor reaches the children through
+`fnChild`; the result is cached per (tick, child count) under a mutex.
+
+`Ring (dInner, dOuter)` is true for a `DEBRIS` body whose subtype is ring (1),
+whatever its parent: a flat annulus in its own XY plane from `Orbit.dB` (inner)
+to `Orbit.dA` (outer), in metres, textured by its own resource, a radial strip
+with u = 0 at the inner edge.
+
+A fabric's node tree is read by `MOCelestial_FromJson` (`RmcObject.cpp`). The
+node format and every key are defined by the MSF node-tree spec (SneezeDoc
+`spec/msf-node-tree.md`). The fields that mean different things by type are
+written under keys that say what they hold, and the reader packs them into the
+shared Map fields above:
+
+| Fabric key | Written for | Map field |
+|---|---|---|
+| `dp3Position` `[x, y, z]` | a real offset: a system without an orbit, a spin, a star system, anything not celestial | `Transform.Position` |
+| `dq4Rotation` `[x, y, z, w]` | the object's fixed rotation in its parent's axes: an orbit's orientation at J2000.0, a body's natural tilt | `Transform.Rotation` |
+| `Orbit` `{ dA, dB, dttxPeriod, dttxOrigin }` | a system's orbit | `Orbit` |
+| `Orbit.d3Precession` `[x, y, z]` | the orbit's node, inclination and argument-of-periapsis rates, rad/tick | `Transform.Position` |
+| `Orbit.dv3Axis` `[x, y, z]` | the pole the orbit precesses about; omitted for +Z | `fBrightness`, `fReflectivity` (x, y) |
+| `dv3Precession` `[x, y, z]` | a body's axial precession, an angular velocity in rad/tick | `Transform.Position` |
+| `Spin` `{ dttxPeriod, dttxOrigin }` | a spin (a surface, or anything else that turns in place) | `Orbit.dttxPeriod`, `Orbit.dttxOrigin` |
+| `Ring` `{ dInner, dOuter }` | a ring, metres | `Orbit.dB`, `Orbit.dA` |
+| `dd3Bound` `[x, y, z]` | any node | `Bound.d3Max` |
+| `Cut` `{ aRing, aRing_Inner, dMin, dMax }` | the node that carries the replacement mesh | stored on the NODE, not in the map object |
+| `fTemperature` | a star, kelvin | `fColor` (the integer in its bits) |
+| `rgbColor` `"RRGGBB"` | anything but a star | `fColor` (the integer in its bits) |
+
+The type decides which keys are read, so nothing is overwritten by accident:
+- `Transform.Position` takes `dv3Precession` on a body (star, planet, moon,
+  debris, satellite), `Orbit.d3Precession` on a node whose `Orbit` is read, and
+  `dp3Position` on anything else.
+- `Orbit` is read unless the node is a surface that also has a `Spin`; `Spin` is
+  read only when `Orbit` is not. `Ring` is read after both and replaces `dA` and
+  `dB`.
+- `fTemperature` is read only on a star, `rgbColor` only on anything else.
+- `Orbit.dv3Axis` is taken only if it is a unit vector (within 1e-6) with z of 0
+  or more, and it replaces `fBrightness` and `fReflectivity`.
+- Every array must have exactly its count of numbers, or it is ignored.
+
+A bound means one of two things. A **celestial** bound is three semi-axes about
+the node's origin (a body's is its atmosphere). A **terrestrial or physical**
+bound is a box standing on the node's origin: the origin sits at the bottom of
+the box, in the middle of X and Y, so the box reaches from -x/2 to +x/2,
+-y/2 to +y/2, and 0 to z in the node's own frame. x and y are full widths and
+z is the full height.
+
+The type is `sType` (a name, spec section 4.1) and the subtype `sSubtype` (a
+name, section 4.4). A nestable type whose subtype is not written takes its depth
+in a run of nodes of the same class and type (the parent's subtype plus one);
+debris types are not nested. `sAttachment` (a fabric's URL) makes the node an
+attachment point: subtype 255, with the URL as `Resource.sReference`.
+`twObjectIx`, when absent, asks the container for the next index
+(`OBJECTIX_IDENTITY`). The children are in `aChild`.
+
+`Cut` is optional and lives on the node that owns the replacement mesh. `aRing`
+is three or more `[x, y]` points in that node's local frame, metres, and the
+clip treats the ring as convex. `aRing_Inner` is an optional array of rings that
+stay uncut. `dMin` and `dMax` are the local +Z band. `CONTAINER::Branch_Add`
+reads the block with `Cut_FromJson` and stores it on the NODE (`Cut()` /
+setter). The compositor clips overlapping 3D Tiles draws against that prism;
+the node's own mesh is not clipped. An older fabric converted on load drops
+`Cut`, so a cut is authored in the current node format.
+
+**Older fabrics.** A fabric in an older format (node trees whose nodes have a
+`Head`, `Services` as an array, or the older `Primary` keys) is still read:
+`OnMsfReady` converts the whole payload with `Msf_Convert`
+(`../msf/MsfConvert.cpp`, declared in `Msf.h`) before the fabric opens, and
+posts one warning to the fabric's System Console asking for the file to be
+rewritten with the apps' `--convert-msf`, which calls the same function.
+`Msf_Convert` is temporary, removed once older fabrics are gone.
+
+The celestial type is `m_POD.Type.bType`, valued from
+`MAP_OBJECT_CELESTIAL::eTYPE` (STARSYSTEM 9, STAR 10, PLANETSYSTEM 11, PLANET 12,
+MOONSYSTEM 13, MOON 14, DEBRISSYSTEM 15, DEBRIS 16, SATELLITESYSTEM 17,
+SATELLITE 18, TRANSPORT 19, SURFACE 20).
 
 ### MAP_OBJECT_LIGHT
 
@@ -398,12 +527,14 @@ the class-tagged `Properties.Light` member (see the class-tagged Properties note
 below): the **colour** is packed into `Properties.Light.fColor` as `0xRRGGBB`, the
 **intensity** into `Properties.Light.fBrightness`, and — for a spot — the cone into
 `fOpeningAngle` / `fFalloffAngle` (degrees). The **kind** is the node's
-`Type.bType`, valued from `MAP_OBJECT_TYPE_TYPE_LIGHT_*`:
+`Type.bType`, valued from `MAP_OBJECT_TYPE_TYPE_LIGHT_*`. In a fabric's node
+tree, `sType` `"point-light"` or `"spot-light"` gives 1 or 2, and the light's
+keys are `rgbColor`, `fBrightness`, `fAngleOpening` and `fAngleFalloff`.
 
 A light node is a **placed** light only — point or spot. Ambient and directional
 lighting are scene-global properties set via the primary fabric, never nodes. The
-values mirror `LIGHT_DATA::eTYPE`; `3`/`4` remain accepted because existing fabrics
-authored point/spot there.
+values mirror `LIGHT_DATA::eTYPE`; `3`/`4` remain accepted because older content
+(the wire, older fabrics before conversion) carries point/spot there.
 
 | Subtype | Value | ANARI light | Uses |
 |---------|-------|-------------|------|
@@ -424,10 +555,11 @@ unscaled. Author a light once at unit scale and drop it in anywhere.
 An in-scene UI panel: an RmlUi RML+CSS document rasterized to a textured quad.
 It owns a `DEP::UI_PANEL` (see `Ui_Context.md`) and exposes
 `Source(const std::string&)` (sets the panel's RML+CSS document; if never set, a
-built-in default document is used), `Render(ENGINE*, w, h, dDensity)`, plus
-`Pixels()/Width()/Height()/Serial()`. The compositor calls `Render` during traversal (on
-the render thread; cheap when unchanged) and hands the pixels to the renderer as
-an unlit, alpha-blended quad. `Serial()` returns an engine-wide unique raster
+built-in default document is used; an identical source is ignored),
+`Panel_Want(ENGINE*, w, h, dDensity)` (posts a RESOURCE job that calls
+`Render`), plus `Pixels()/Width()/Height()/Serial()`. The compositor asks for a
+raster when the panel is stale and draws the pixels already published, then
+hands those pixels to the renderer as an unlit, alpha-blended quad. `Serial()` returns an engine-wide unique raster
 generation, taken afresh each time the pixel buffer is rewritten, so the renderer
 can re-upload a live canvas whose pointer stays put. It is unique across *all*
 panels, not just within one: tearing down and rebuilding a panel node builds a
@@ -439,21 +571,37 @@ WASM modules create a panel node in one call via the `Scene` host function
 an `RMCOBJECT` (forcing its class to `MAP_OBJECT_CLASS_PANEL`), creates the child
 node under `twParentIx`, then sets the panel's source from the second
 pointer/length pair. The source string is passed separately because RML+CSS far
-exceeds the 128-byte `Resource.sReference` wire field. JSON authors the class as
-`Head.Self` `"N-?"` (the letter `N`; `?` asks the container for the next index).
+exceeds the 128-byte `Resource.sReference` wire field. In a fabric's node tree a
+panel is `sType` `"panel"`, usually with no `twObjectIx` (the container assigns
+the next index).
+
+A panel follows the bounds rule. Its front faces local `+X` (an unrotated panel
+is read from its `+X` side), its right is local `+Y` and its up local `+Z`. It
+is `Bound.y` wide and `Bound.z` tall, in metres times the accumulated
+world-matrix column lengths (this node's scale composed with its ancestors), and
+`Bound.x` is its thickness, which may be `0`. The quad lies in the plane `X = 0`
+and stands on the node's origin: the origin is the middle of its bottom edge.
+`Bound.y` and `Bound.z` must be > 0, and so must the scale on those axes. Like
+any bounded node, a panel extends the scene reach (`dMaxReach`, see
+`Control.md`).
 
 The 32-byte `Properties` region is `PANEL_PROPERTIES`. Zero is the default for
-every field. JSON `Properties` on a panel writes these keys (numbers, not strings):
+every field. In a fabric's node tree the panel's keys sit on the node:
+`nWidth`, `nHeight` and `bDensity` are numbers; `sBillboard` (`"world"` 0,
+`"camera"` 1, `"off"` 2) and `sFilter` (`"mipmap"` 0, `"nearest"` 1,
+`"linear"` 2) are names. Byte 4 is reserved and ignored. The fields:
 
 | Field | Meaning |
 |-------|---------|
 | `nWidth`, `nHeight` | Raster size in CSS pixels. `0` on an axis follows the quad aspect. Both `0` uses a reference height of 512 and a width of `512 * aspect`. One axis set: the other follows aspect. Both set is exact, and the image stretches when that aspect differs from the quad. Each axis is capped at 4096, and `bDensity` is lowered until the raster (CSS size times density) also fits in 4096 on each axis. |
 | `bDensity` | `0` or `1` is 1x. `2`..`4` multiplies the raster and sets RmlUi's dp ratio. CSS `dp` keeps its layout and gains texels. CSS `px` is one texture pixel, so a `px` document does not get larger type from density; raise `nHeight` and the font size together, or author fonts in `dp`. |
-| `bScale` | `0` (default) is FOV size: height is `0.26 * TARGET_EXTENT` render units, width follows `Bound.Max.x / Bound.Max.y`. `Transform.Scale` is ignored. `1` is node size: metres are `Bound.Max.xy` times the accumulated world-matrix column lengths (this node's scale composed with its ancestors) times `dRenderScale`. `Bound` stays the intrinsic size; scale multiplies it. Scale defaults to 1, so `bScale: 1` makes the panel `Bound` metres. Both modes need `Bound.Max.x` and `Bound.Max.y` > 0. |
-| `bBillboard` | `0` (default) looks at the eye with world up `(0,0,1)`. `1` looks at the eye and rolls so panel up matches the camera's screen up (the view-plane up, not world up). A look direction parallel to that up hint falls back to world up. `2` turns billboarding off and honors the node's world rotation. Position is always the world translation times `dRenderScale`. |
+| `bBillboard` | `0` (default) stays upright: its up is held along the current up (the same up the camera uses: a body's surface or nearest terrestrial object inside its atmosphere, otherwise the star system, galaxy, or universe), and it turns only about that up, front toward the eye. With the eye straight above or below, it faces against the camera's level look. `1` turns about its origin until the normal from its centre meets the eye, with its up along the camera's screen up (the view-plane up, not the current up). `2` turns billboarding off and honors the node's world rotation. |
 | `bFilter` | `0` (default) samples linearly across a mip chain, so a panel drawn smaller than its raster reads from a lower mip (steady glyphs while moving and at a distance). `1` is nearest, with no mips (texel-exact, blocky when enlarged, aliased when small). `2` samples linearly from the full-size level only (crisp at about one texel per screen pixel, swims when small); it uses Halogen's `mipmap` sampler extension, and other devices keep mipmaps. Other values are treated as `0`. A change on a live node rebuilds the panel's renderer entry. |
 
-The unit quad is `[-0.5, 0.5]` in XY with `+Z` as the normal, so the X column length is the full width. Panels do not contribute to `dMaxReach` (see `Control.md`).
+The compositor draws the renderer's unit quad (`[-0.5, 0.5]` in its XY, `+Z`
+its normal) with its X column the panel's right times the width, its Y column
+the panel's up times the height, and its centre half the height above the
+origin, submit-relative with the rest of the scene.
 
 ## Fabric Ownership Modes
 
@@ -475,7 +623,9 @@ connection info from the MSF payload) and delegates scene population to
 the browser. The browser manages the root node and all map objects on the
 fabric's behalf. The WASM code does not directly create or modify nodes
 in the branch — if it wants something changed, it sends a request to the
-map service, which pushes the change back through the browser.
+map service, which pushes the change back through the browser. The root object
+keeps its place in its parent from the database, but a fabric's root is drawn
+at the fabric's origin with no rotation (see "Fabric roots" in `Control.md`).
 
 **Proximity-driven lazy loading.** `MAPSVC` (`MapSvc.cpp`) does not load the
 whole map tree up front. The root's first tier always loads (so the view is
@@ -566,8 +716,12 @@ the WASM code is the driver.
 ## Threading
 
 SCENE uses `m_mxScene` (recursive_mutex) to protect the fabric map
-(`m_umpFabric` / `m_twFabricIx_Next`). The guard is held during `Fabric_Open`,
-`Fabric_Close`, `Fabric_Find`, and the fabric-creation block in `OnMsfReady`.
+(`m_umpFabric` / `m_twFabricIx_Next`). The guard is held for the map insert
+in `Fabric_Open`, the map erase in `Fabric_Close`, `Fabric_Find`, and the
+fabric-creation block in `OnMsfReady`. `Fabric_Close` drops the guard before
+deleting the fabric. The destructor closes the fabric's WASM instances and
+takes the store lock, while a timer or network delivery holds that lock
+across a guest call that re-enters `Fabric_Find`.
 
 CONTAINER uses `m_mxContainer` (recursive_mutex) to protect its node handle
 table (`m_umpNode` / `m_apMap_Object` / `m_twObjectIx_Next`). The guard is held
@@ -626,9 +780,9 @@ their caller.
 |------|----------|
 | `Scene.cpp` | SCENE + Impl (pimpl, fabric map, root fabric + primary node, MSF_FETCH, Fabric_Spawn/Open/Close/Find, Url/Reload). `Fabric_Root_Create` drives the root node/primary attach node through `m_pFabric_Root->Container()`. |
 | `Fabric.cpp` | FABRIC + Impl (WASM module lifecycle, node linkage, child fabrics; closes its root node via `Container()->Node_Close`) |
-| `Node.cpp` | NODE + Impl (tree ops; resource fetch via IFILE with content-sniff dispatch to texture/glTF load; delegates fabric ops to SCENE; closes child nodes via `Container()->Node_Close`) |
-| `../Container.cpp` | CONTAINER + Impl — owns the per-container node handle table and the `Node_Root/Open/Close/Find` + private `Node_Create` operations |
-| `RmcObject.h/cpp` | JSON fabric node -> RMCOBJECT POD (`MOCelestial_FromJson`); optional `Resource.aSupplementary` pairs |
+| `Node.cpp` | NODE + Impl (tree ops; records the resolved `Resource_Url` and binds models the compositor hands it, never opening a file; delegates fabric ops to SCENE; closes child nodes via `Container()->Node_Close`) |
+| `../Container.cpp` | CONTAINER + Impl - owns the per-container node handle table and the `Node_Root/Open/Close/Find` + private `Node_Create` operations; `Branch_Add` walks a fabric's node tree (`aChild`) |
+| `RmcObject.h/cpp` | Fabric node (MSF node-tree format) -> RMCOBJECT POD (`MOCelestial_FromJson`), with the type, subtype and panel-choice name tables (`Node_Type`, `Node_Subtype`, `Node_Type_Name`, `Node_Subtype_Name`, `Node_IsBody`, `Node_IsNestable`); optional `Resource.aSupplementary` pairs; optional `Cut` (`Cut_FromJson`) |
 | `Map_Object.h` | MAP_OBJECT hierarchy, ORBIT_POSITION struct, MAP_OBJECT_CLASS enum, celestial type enum, OBJECTIX (+ OBJECTIX_COMPOSE), RMCOBJECT wire structs |
 | `Map_Object.cpp` | MAP_OBJECT methods (incl. texture accessors), SolveKepler, QuatMultiply, RotateByQuat |
 | `MapSvc.h/cpp` | MAPSVC + Impl — map-managed fabric driver: connects to the map service, opens the root model, and streams node tiers via `Node_Open`. Proximity-driven lazy loading (`Expand`, registry `m_mpRMObject` keyed by composed handle + `RMX -> handle` reverse index, `onReadyState` deferred expansion). Load-only. Registry guarded by `m_mxRegistry`. |

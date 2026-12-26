@@ -218,6 +218,7 @@ set (SNEEZE_DEPS
    filament
    halogen
    vox
+   eclips3
 )
 if (SNEEZE_ENABLE_WASM)
    list (APPEND SNEEZE_DEPS wasmtime)
@@ -255,7 +256,15 @@ if (DEP)
    include ("${CMAKE_CURRENT_SOURCE_DIR}/${DEP}.cmake")
 else ()
    # Building all deps: gate the whole set once, up front (OFFLINE; read-only).
-   sneeze_verify_all (OFFLINE)
+   # A scoped -Sync passes the deps it rebuilds as SNEEZE_VERIFY_SCOPE, and only
+   # they and what they build against are gated. It is dropped from the cache so
+   # the next configure gates the whole set again.
+   if (SNEEZE_VERIFY_SCOPE)
+      sneeze_verify_scope ("${SNEEZE_VERIFY_SCOPE}" OFFLINE)
+   else ()
+      sneeze_verify_all (OFFLINE)
+   endif ()
+   unset (SNEEZE_VERIFY_SCOPE CACHE)
 
    foreach (dep IN LISTS SNEEZE_DEPS)
       include ("${CMAKE_CURRENT_SOURCE_DIR}/${dep}.cmake")

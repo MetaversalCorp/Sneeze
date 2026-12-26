@@ -124,7 +124,7 @@ sudo apt-get update
 sudo apt-get install -y clang lld libc++-dev libc++abi-dev libvulkan-dev libgl-dev libx11-dev ninja-build
 ```
 
-This is the same package set that CI installs (`.github/workflows/build.yml`, the `linux` job's `system-deps`). On Fedora or other distributions, translate the package names — the names above (`libvulkan-dev`, `libgl-dev`, etc.) are Debian-flavor.
+This is the same package set that CI installs (`.github/workflows/build-linux.yml`, the `linux` job's `system-deps`). On Fedora or other distributions, translate the package names — the names above (`libvulkan-dev`, `libgl-dev`, etc.) are Debian-flavor.
 
 Optional — silences a few "Could NOT find" status messages during configure. The deps fall back to bundled or unused paths, so the build still succeeds without these:
 
@@ -297,7 +297,7 @@ Full-scrub rebuild that one dep — every other dep stays cached. `-Rebuild` wip
 
 ### Halogen -- moving an existing clone onto the pinned tag
 
-Halogen is pinned in the manifest to an immutable release tag (`v1.1.22`). That pin only governs the **first** clone: if `deps/repos/Halogen` already exists on a different commit -- e.g. a full `main` checkout left over from an earlier setup -- a normal build reports it as a `MISMATCH` and halts (it never silently builds the wrong Halogen, and it never moves a clone on its own). `-Sync` / `--sync` reconciles it: fetch the pinned tag, check it out detached, and rebuild.
+Halogen is pinned in the manifest to an immutable release tag (`v1.1.31`). That pin only governs the **first** clone: if `deps/repos/Halogen` already exists on a different commit -- e.g. a full `main` checkout left over from an earlier setup -- a normal build reports it as a `MISMATCH` and halts (it never silently builds the wrong Halogen, and it never moves a clone on its own). `-Sync` / `--sync` reconciles it: fetch the pinned tag, check it out detached, and rebuild.
 
 ```bash
 # First build from the pinned tag (fresh clone) — one config
@@ -371,7 +371,7 @@ Default (no flag) builds Sneeze only. Mode flags and the convenience flags that 
 | `-Only <dep>` | `--only <dep>` | Build one dep if not cached (implies deps mode) |
 | `-List` | `--list` | Show dep order + cached/pending status (implies deps mode) |
 | `-Rebuild` | `--rebuild` | **Modifier.** Force a full rebuild of whichever target(s) the other flags select, regardless of prior state. Alone → Sneeze. With `-Deps` / `-Only` / `-All` → scrubs + rebuilds the matching deps. NEVER touches deps unless a deps flag is explicitly present. Source clones preserved. |
-| `-Verify` | `--verify` | **Read-only.** Report every dependency's status against the manifest and exit non-zero if any is out of date. Reaches the network for branch refs (`git ls-remote`) to detect being behind upstream. Modifies nothing. Statuses: `OK` / `BEHIND` / `MISMATCH` / `STALE` (see [Keeping dependencies in sync](#keeping-dependencies-in-sync)). |
+| `-Verify` | `--verify` | **Read-only.** Report every dependency's status against the manifest and exit non-zero if any is out of date. Reaches the network for branch refs (`git ls-remote`) to detect being behind upstream. Modifies nothing. Statuses: `OK` / `AHEAD` / `BEHIND` / `MISMATCH` / `STALE` (see [Keeping dependencies in sync](#keeping-dependencies-in-sync)). |
 | `-Sync` | `--sync` | **Modifier** (implies deps-targeting). The only path that moves a checkout. Brings the dep(s) in scope onto the manifest ref (tag/SHA → fetch + detached checkout; branch → fetch + **fast-forward**, never a hard reset), then rebuilds in **both Debug and Release** everything that needs it: what moved, what's missing a build stamp, and anything transitively depending on a dep being rebuilt. Resumable — a run that fails partway resumes on the next `-Sync`. With `-Only <dep>`, scope is that dep + its transitive dependents (not its dependencies). |
 
 `-Deps`, `-Fresh`, and `-All` are mutually exclusive. `-Rebuild`, `-Verify`, and `-Sync` are modifiers, not modes.
@@ -401,24 +401,25 @@ Sneeze depends on many repos, several of which depend on each other, and a few t
 
 ### What `-Verify` reports
 
-`-Verify` checks each dep's on-disk checkout against the manifest and reaches the network (`git ls-remote`) for branch refs so it can tell you when a branch has advanced upstream. It reports one status per dep and exits non-zero if any is not `OK`:
+`-Verify` checks each dep's on-disk checkout against the manifest and reaches the network (`git ls-remote`) for branch refs so it can tell you when a branch has advanced upstream. It reports one status per dep and exits non-zero if any is not `OK` or `AHEAD`:
 
 | Status | Meaning |
 |--------|---------|
 | `OK` | Checkout matches the manifest and the built lib is current. |
+| `AHEAD` | A branch-tracking dep holds commits made in the clone and not yet pushed. Push them; `-Sync` never resets them away, and the build only warns. |
 | `MISMATCH` | The clone is not on the pinned tag/SHA (or a branch is on a different commit). Fix with `-Sync`. |
-| `BEHIND` | A branch-tracking dep is behind its upstream tip. Fix with `-Sync` (fast-forward). |
+| `BEHIND` | A branch-tracking dep is behind its upstream tip. Fix with `-Sync` (fast-forward). If it also holds local commits, merge or rebase by hand. |
 | `STALE` | The checkout is fine but the **built** lib is out of date, for either of two reasons: (a) a dependency of this dep moved, so this dep must relink against it; or (b) it is "not built" in a config (no build stamp — e.g. a `-Sync` that failed partway, or a config you never built). |
 
 `STALE` is derived purely from git state, the dependency graph, and the per-config build stamps — nothing extra is recorded on disk. Because a dep whose checkout is correct is assumed to have been built (that is what `-Sync` guarantees), the whole system stays inspectable from git alone.
 
-The build itself runs the same gate in **offline** mode (no network): configuring the deps tree halts if any clone is off its pinned ref, naming the offending dep. This is how "just building" can never silently use the wrong version — and never modifies anything to fix it.
+The build itself runs the same gate in **offline** mode (no network): configuring the deps tree halts if any clone is off its pinned ref, naming the offending dep (local commits not yet pushed only warn). This is how "just building" can never silently use the wrong version — and never modifies anything to fix it.
 
 ### What `-Sync` does
 
 `-Sync` is the one command that moves a checkout. For every dep in scope it:
 
-1. **Reconciles the checkout** to the manifest ref — a tag or SHA is fetched and checked out detached; a branch is fetched and **fast-forwarded** (never a hard reset, so local commits worked ahead of a branch are preserved; a genuinely diverged branch is left alone with a warning).
+1. **Reconciles the checkout** to the manifest ref — a tag or SHA is fetched and checked out detached; a branch is fetched and **fast-forwarded** (never a hard reset, so local commits worked ahead of a branch are preserved; a genuinely diverged branch is left alone with a warning). A shallow clone that cannot fast-forward and holds no local commits is reset to the remote tip, because a depth-1 history cannot prove the fast-forward.
 2. **Rebuilds in both Debug and Release** every dep that needs it: anything that moved, anything missing a build stamp, and anything that transitively depends on a dep being rebuilt (rebuilding a dep invalidates its dependents' cached libs, so they come along automatically).
 
 It is **resumable**: the rebuild set is scrubbed up front in both configs, so a build that fails partway leaves honest "not built" state, and re-running `-Sync` picks up exactly where it stopped rather than starting over.
@@ -426,7 +427,7 @@ It is **resumable**: the rebuild set is scrubbed up front in both configs, so a 
 Scope follows `-Only`:
 
 - `-Sync` (no `-Only`) — reconcile and rebuild everything that needs it.
-- `-Sync -Only <dep>` — reconcile that one dep and rebuild it plus its transitive **dependents** (the repos that consume it). Its own dependencies are *not* touched — an out-of-date dependency of the target is reported by `-Verify`, not silently changed here.
+- `-Sync -Only <dep>` — reconcile that dep and its transitive **dependents** (the repos that consume it), and rebuild them. Nothing outside that set is touched — an out-of-date dependency of the target is reported by `-Verify`, not silently changed here.
 
 Source clones in `deps/repos/` are the only thing `-Sync` ever fetches into; the shared clone is reused across both configs.
 
@@ -483,8 +484,10 @@ Sneeze/
 ├── .github/
 │   ├── CI.md                  CI/CD design doc
 │   └── workflows/
-│       ├── build.yml          CI entry point
-│       └── build-platform.yml Reusable per-platform job
+│       ├── build-linux.yml    Build Linux and Android (manual)
+│       ├── build-all.yml      Build Linux, Android, and macOS (push, pull request, manual)
+│       ├── build-macos.yml    macOS build called by build-all.yml; manual one-off rebuild
+│       └── build-platform.yml Reusable Linux tier build
 ├── deps/                      Deps CMake project (standalone, never references src/)
 │   ├── dependencies.json      SINGLE SOURCE OF TRUTH: every dep's url/folder/ref + edges
 │   ├── DepGraph.cmake         Exposes the manifest to CMake (DEP_URL_*, DEP_REF_*, ...)
@@ -548,9 +551,10 @@ A **ref** is a git tag (immutable), a raw commit SHA (immutable), or a branch na
 | Dependency | Ref | Repository | Purpose |
 |------------|-----|------------|---------|
 | ANARI-SDK | `next_release` (branch) | [KhronosGroup/ANARI-SDK](https://github.com/KhronosGroup/ANARI-SDK) | Rendering abstraction API (core loader + backend headers; no bundled devices) |
-| Halogen | `v1.1.22` (tag) | [MetaversalCorp/Halogen](https://github.com/MetaversalCorp/Halogen) | ANARI device built on Filament |
-| Filament | `v1.71.0.mv.3` (tag) | [MetaversalCorp/filament](https://github.com/MetaversalCorp/filament) | PBR rendering engine (Metaversal fork of Google Filament) |
+| Halogen | `v1.1.31` (tag) | [MetaversalCorp/Halogen](https://github.com/MetaversalCorp/Halogen) | ANARI device built on Filament |
+| Filament | `v1.71.0.mv.7` (tag) | [MetaversalCorp/filament](https://github.com/MetaversalCorp/filament) | PBR rendering engine (Metaversal fork of Google Filament) |
 | Vox | `main` (branch) | [MetaversalCorp/Vox](https://github.com/MetaversalCorp/Vox) | GPU compute dispatch (Vulkan, DX12, Metal) |
+| Eclips3 | `main` (branch) | [MetaversalCorp/Eclips3](https://github.com/MetaversalCorp/Eclips3) | Geometry (points, vectors, quaternions, matrices, coordinates, shapes) and time scales (UTC, TT since J2000.0) |
 | SPIRV-Headers | `vulkan-sdk-1.4.341.0` (tag) | [KhronosGroup/SPIRV-Headers](https://github.com/KhronosGroup/SPIRV-Headers) | SPIR-V spec headers (dep of SPIRV-Tools) |
 | SPIRV-Tools | `vulkan-sdk-1.4.341.0` (tag) | [KhronosGroup/SPIRV-Tools](https://github.com/KhronosGroup/SPIRV-Tools) | SPIR-V assembler, validator, optimizer |
 | SPIRV-Cross | `vulkan-sdk-1.4.341.0` (tag) | [KhronosGroup/SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross) | SPIR-V cross-compiler (used by Vox for DX12/Metal) |
@@ -565,7 +569,7 @@ A **ref** is a git tag (immutable), a raw commit SHA (immutable), or a branch na
 | FreeType | `VER-2-13-3` (tag) | [freetype/freetype](https://github.com/freetype/freetype) | Font rasterization (dep of RmlUi) |
 | fastgltf | `v0.9.0` (tag) | [spnda/fastgltf](https://github.com/spnda/fastgltf) | glTF / GLB model parser |
 | libwebp | `v1.5.0` (tag) | [webmproject/libwebp](https://github.com/webmproject/libwebp) | WebP image decoder (clone and install dir are named `webp`) |
-| SneezeSDK | `main` (branch) | [MetaversalCorp/SneezeSDK](https://github.com/MetaversalCorp/SneezeSDK) | WebAssembly guest SDK C headers (header-only; copied into the install prefix) |
+| SneezeSDK | `v0.3.0` (tag) | [MetaversalCorp/SneezeSDK](https://github.com/MetaversalCorp/SneezeSDK) | WebAssembly guest SDK C headers (header-only; copied into the install prefix) |
 | asio | `asio-1-30-2` (tag) | [chriskohlhoff/asio](https://github.com/chriskohlhoff/asio) | Header-only standalone (non-Boost) networking (used directly by `NETWORK`'s SOCKET, and by socket.io / RMAP) |
 | websocketpp | `0.8.2` (tag) | [zaphoyd/websocketpp](https://github.com/zaphoyd/websocketpp) | Header-only WebSocket client layered on asio (used directly by `NETWORK`'s SOCKET, and by socket.io / RMAP) |
 | socket.io-client-cpp | `3b7be7e…` (commit) | [socketio/socket.io-client-cpp](https://github.com/socketio/socket.io-client-cpp) | Socket.IO client (`sioclient_tls`, TLS via BoringSSL; consumed by RMAP) |

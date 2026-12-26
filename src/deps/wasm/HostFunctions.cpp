@@ -15,6 +15,8 @@
 #include "HostFunctions.h"
 #include "Wasm.h"
 #include "Chrono.h"
+#include "Viewport.h"
+#include "scene/RmcObject.h"
 
 #include <sneeze_abi.h>
 
@@ -615,12 +617,10 @@ static int64_t Dispatch_Services (void* pWasm_Store, wasmtime_caller_t* pCaller,
 static int64_t Dispatch_Fabric (void* pWasm_Store, wasmtime_caller_t* pCaller, uint16_t wMethod, PAYLOAD payload);
 
 // ---------------------------------------------------------------------------
-// SCENE dispatch - the four legacy node methods forward to the
-// FABRIC subsystem, which now owns node-tree construction. Retained only so
-// already-deployed modules keep working until they are migrated. Each call
-// warns on the module's developer (inspector) console - not the host log - so
-// the author sees the deprecation. Stage 4 will remove this forwarding and
-// repurpose the SCENE enum for scene globals.
+// SCENE dispatch - the four retired node methods forward to the FABRIC
+// subsystem, which owns node-tree construction, so modules built before FABRIC
+// existed keep working. Each call warns on the module's developer (inspector)
+// console - not the host log - so the author sees the retirement.
 // ---------------------------------------------------------------------------
 
 static int64_t Dispatch_Scene (void* pWasm_Store, wasmtime_caller_t* pCaller, uint16_t wMethod, PAYLOAD payload)
@@ -631,19 +631,11 @@ static int64_t Dispatch_Scene (void* pWasm_Store, wasmtime_caller_t* pCaller, ui
 
    switch (wMethod)
    {
-      case kSNEEZE_ABI_METHOD_SCENE_NODE_ROOT:      wFabric = kSNEEZE_ABI_METHOD_FABRIC_NODE_ROOT;      sOld = "Scene.Node_Root";     sNew = "Fabric.Node_Root";     break;
-      case kSNEEZE_ABI_METHOD_SCENE_NODE_MAP_DATA:  wFabric = kSNEEZE_ABI_METHOD_FABRIC_NODE_MAP_DATA;  sOld = "Scene.Node_Map_Data"; sNew = "Fabric.Node_Map_Data"; break;
-      case kSNEEZE_ABI_METHOD_SCENE_NODE_OPEN:      wFabric = kSNEEZE_ABI_METHOD_FABRIC_NODE_OPEN;      sOld = "Scene.Node_Open";     sNew = "Fabric.Node_Open";     break;
-      case kSNEEZE_ABI_METHOD_SCENE_NODE_CLOSE:     wFabric = kSNEEZE_ABI_METHOD_FABRIC_NODE_CLOSE;     sOld = "Scene.Node_Close";    sNew = "Fabric.Node_Close";    break;
-/*
-      case kSNEEZE_ABI_METHOD_SCENE_AMBIENT_GET:
-      case kSNEEZE_ABI_METHOD_SCENE_AMBIENT_SET:
-      case kSNEEZE_ABI_METHOD_SCENE_DIRECTIONAL_GET:
-      case kSNEEZE_ABI_METHOD_SCENE_DIRECTIONAL_SET:
-      case kSNEEZE_ABI_METHOD_SCENE_BACKGROUND_GET:
-      case kSNEEZE_ABI_METHOD_SCENE_BACKGROUND_SET:
-*/
-      default:                                      break;
+      case kRETIRED_METHOD_SCENE_NODE_ROOT:      wFabric = kSNEEZE_ABI_METHOD_FABRIC_NODE_ROOT;      sOld = "Scene.Node_Root";     sNew = "Fabric.Node_Root";     break;
+      case kRETIRED_METHOD_SCENE_NODE_MAP_DATA:  wFabric = kSNEEZE_ABI_METHOD_FABRIC_NODE_MAP_DATA;  sOld = "Scene.Node_Map_Data"; sNew = "Fabric.Node_Map_Data"; break;
+      case kRETIRED_METHOD_SCENE_NODE_OPEN:      wFabric = kSNEEZE_ABI_METHOD_FABRIC_NODE_OPEN;      sOld = "Scene.Node_Open";     sNew = "Fabric.Node_Open";     break;
+      case kRETIRED_METHOD_SCENE_NODE_CLOSE:     wFabric = kSNEEZE_ABI_METHOD_FABRIC_NODE_CLOSE;     sOld = "Scene.Node_Close";    sNew = "Fabric.Node_Close";    break;
+      default:                                   break;
    }
 
    if (wFabric)
@@ -651,7 +643,7 @@ static int64_t Dispatch_Scene (void* pWasm_Store, wasmtime_caller_t* pCaller, ui
       STREAM* pStream = Stream (pWasm_Store);
 
       if (pStream)
-         pStream->Warn (std::string (sOld) + " is deprecated and will be removed; use " + sNew + " instead.");
+         pStream->Warn (std::string (sOld) + " is retired; rebuild the module to use " + sNew + ".");
    }
 
    return wFabric ? Dispatch_Fabric (pWasm_Store, pCaller, wFabric, payload) : 0;
@@ -906,9 +898,11 @@ static int64_t Dispatch_Fabric (void* pWasm_Store, wasmtime_caller_t* pCaller, u
 }
 
 // ---------------------------------------------------------------------------
-// NODE dispatch - property mutators on a live MAP_OBJECT. Each mutator reads
-// its fields, then applies them only when the payload was exactly the size the
-// method expects (see PAYLOAD::Exact).
+// NODE dispatch - property mutators and readers on a live MAP_OBJECT. Each
+// method reads its fields, then runs only when the payload was exactly the
+// size the method expects (see PAYLOAD::Exact). Readers use the DATA GET
+// out-buffer contract: they return the full byte size and write min(size,
+// nOutLen). A missing node returns 0.
 // Payload: (u64 twObjectIx, then per method - see sneeze_abi.h).
 // ---------------------------------------------------------------------------
 
@@ -1005,13 +999,9 @@ static int64_t Dispatch_Node (void* pWasm_Store, wasmtime_caller_t* pCaller, uin
 
                if (payload.Exact ())
                {
-                  std::string sName = ReadWasmString (pCaller, nOffset, nLen); // DAVE
+                  std::string sName = ReadWasmString (pCaller, nOffset, nLen);
 
-                  size_t nCopyLength = sizeof (pMap_Object->m_POD.Name.wsName) / sizeof (uint16_t);
-                  nCopyLength = std::min (sName.size (), static_cast<size_t>(nCopyLength - 1));
-
-                  std::transform (sName.begin (), sName.begin () + nCopyLength, pMap_Object->m_POD.Name.wsName, [](unsigned char ch) { return static_cast<uint16_t> (ch); });
-                  pMap_Object->m_POD.Name.wsName[nCopyLength] = 0;
+                  Name_Set (pMap_Object->m_POD.Name, sName);
                }
             } break;
 
@@ -1060,6 +1050,124 @@ static int64_t Dispatch_Node (void* pWasm_Store, wasmtime_caller_t* pCaller, uin
                }
             } break;
 
+            case kSNEEZE_ABI_METHOD_NODE_POSITION_GET:
+            {
+               int32_t nOutOff = payload.I32 ();
+               int32_t nOutLen = payload.I32 ();
+
+               if (payload.Exact ())
+               {
+                  double aValue[3];
+
+                  aValue[0] = pMap_Object->m_POD.Transform.d3Position[0];
+                  aValue[1] = pMap_Object->m_POD.Transform.d3Position[1];
+                  aValue[2] = pMap_Object->m_POD.Transform.d3Position[2];
+
+                  nResult = WriteWasmBytes (pCaller, nOutOff, nOutLen, aValue, static_cast<int32_t> (sizeof (aValue)));
+               }
+            } break;
+
+            case kSNEEZE_ABI_METHOD_NODE_ROTATION_GET:
+            {
+               int32_t nOutOff = payload.I32 ();
+               int32_t nOutLen = payload.I32 ();
+
+               if (payload.Exact ())
+               {
+                  double aValue[4];
+
+                  aValue[0] = pMap_Object->m_POD.Transform.d4Rotation[0];
+                  aValue[1] = pMap_Object->m_POD.Transform.d4Rotation[1];
+                  aValue[2] = pMap_Object->m_POD.Transform.d4Rotation[2];
+                  aValue[3] = pMap_Object->m_POD.Transform.d4Rotation[3];
+
+                  nResult = WriteWasmBytes (pCaller, nOutOff, nOutLen, aValue, static_cast<int32_t> (sizeof (aValue)));
+               }
+            } break;
+
+            case kSNEEZE_ABI_METHOD_NODE_SCALE_GET:
+            {
+               int32_t nOutOff = payload.I32 ();
+               int32_t nOutLen = payload.I32 ();
+
+               if (payload.Exact ())
+               {
+                  double dScale = pMap_Object->m_POD.Transform.d3Scale[0];
+
+                  nResult = WriteWasmBytes (pCaller, nOutOff, nOutLen, &dScale, static_cast<int32_t> (sizeof (dScale)));
+               }
+            } break;
+
+            case kSNEEZE_ABI_METHOD_NODE_SCALE_AXES_GET:
+            {
+               int32_t nOutOff = payload.I32 ();
+               int32_t nOutLen = payload.I32 ();
+
+               if (payload.Exact ())
+               {
+                  double aValue[3];
+
+                  aValue[0] = pMap_Object->m_POD.Transform.d3Scale[0];
+                  aValue[1] = pMap_Object->m_POD.Transform.d3Scale[1];
+                  aValue[2] = pMap_Object->m_POD.Transform.d3Scale[2];
+
+                  nResult = WriteWasmBytes (pCaller, nOutOff, nOutLen, aValue, static_cast<int32_t> (sizeof (aValue)));
+               }
+            } break;
+
+            case kSNEEZE_ABI_METHOD_NODE_BOUND_GET:
+            {
+               int32_t nOutOff = payload.I32 ();
+               int32_t nOutLen = payload.I32 ();
+
+               if (payload.Exact ())
+               {
+                  double aValue[3];
+
+                  aValue[0] = pMap_Object->m_POD.Bound.d3Max[0];
+                  aValue[1] = pMap_Object->m_POD.Bound.d3Max[1];
+                  aValue[2] = pMap_Object->m_POD.Bound.d3Max[2];
+
+                  nResult = WriteWasmBytes (pCaller, nOutOff, nOutLen, aValue, static_cast<int32_t> (sizeof (aValue)));
+               }
+            } break;
+
+            case kSNEEZE_ABI_METHOD_NODE_NAME_GET:
+            {
+               int32_t nOutOff = payload.I32 ();
+               int32_t nOutLen = payload.I32 ();
+
+               if (payload.Exact ())
+                  nResult = WriteWasmString (pCaller, nOutOff, nOutLen, pNode->Name ());
+            } break;
+
+            case kSNEEZE_ABI_METHOD_NODE_RESOURCE_GET:
+            {
+               int32_t nOutOff = payload.I32 ();
+               int32_t nOutLen = payload.I32 ();
+
+               if (payload.Exact ())
+               {
+                  const char* pReference = pMap_Object->m_POD.Resource.sReference;
+                  size_t      nCap        = sizeof (pMap_Object->m_POD.Resource.sReference);
+                  size_t      nLen        = 0;
+
+                  while (nLen < nCap  &&  pReference[nLen] != '\0')
+                     nLen++;
+
+                  nResult = WriteWasmString (pCaller, nOutOff, nOutLen, std::string (pReference, nLen));
+               }
+            } break;
+
+            case kSNEEZE_ABI_METHOD_NODE_PANEL_GET:
+            {
+               int32_t nOutOff = payload.I32 ();
+               int32_t nOutLen = payload.I32 ();
+
+               if (payload.Exact ())
+                  nResult = WriteWasmString (pCaller, nOutOff, nOutLen, pNode->Source ());
+            } break;
+
             default:
                break;
          }
@@ -1070,12 +1178,31 @@ static int64_t Dispatch_Node (void* pWasm_Store, wasmtime_caller_t* pCaller, uin
 }
 
 // ---------------------------------------------------------------------------
-// CHRONO dispatch - the wall clock and all civil (calendar) logic. Clocks are
-// global, so this needs neither the store nor the container. TIME/DATE return
-// bare scalars; NOW/MOMENT/SET/PARSE fill a guest-supplied SNEEZE_ABI_MOMENT by
-// (offset, length); FORMAT reads a filled MOMENT back and returns a string.
+// CHRONO dispatch - the clocks and every calendar. Clocks are global, so this
+// needs neither the store nor the container. WT/UT/TT/MT return bare scalars;
+// NOW/MOMENT/SET/PARSE fill a guest-supplied SNEEZE_ABI_MOMENT by (offset,
+// length); FORMAT reads a filled MOMENT back and returns a string. The retired
+// 3-7 do the same for the 44-byte MOMENT of SDK 0.2.
 // Payload: (u64 twFabricIx reserved, then per method - see sneeze_abi.h).
 // ---------------------------------------------------------------------------
+
+// Reads a guest MOMENT (either size) back into a host copy, zeroed when short.
+template<typename MOMENT_T>
+static void Moment_Read (wasmtime_caller_t* pCaller, int32_t nMomentOffset, int32_t nMomentLen, MOMENT_T& Moment)
+{
+   memset (&Moment, 0, sizeof (Moment));
+
+   const uint8_t* pMoment = ReadWasmBytes (pCaller, nMomentOffset, nMomentLen);
+
+   if (pMoment  &&  nMomentLen >= static_cast<int32_t> (sizeof (Moment)))
+      memcpy (&Moment, pMoment, sizeof (Moment));
+}
+
+template<typename MOMENT_T>
+static void Moment_Write (wasmtime_caller_t* pCaller, int32_t nMomentOffset, int32_t nMomentLen, const MOMENT_T& Moment)
+{
+   WriteWasmBytes (pCaller, nMomentOffset, nMomentLen, &Moment, static_cast<int32_t> (sizeof (Moment)));
+}
 
 static int64_t Dispatch_Chrono (void* pWasm_Store, wasmtime_caller_t* pCaller, uint16_t wMethod, PAYLOAD payload)
 {
@@ -1088,118 +1215,196 @@ static int64_t Dispatch_Chrono (void* pWasm_Store, wasmtime_caller_t* pCaller, u
 
    switch (wMethod)
    {
-      case kSNEEZE_ABI_METHOD_CHRONO_TIME:
+      case kSNEEZE_ABI_METHOD_CHRONO_WT:
       {
          if (payload.Exact ())
-            nResult = Chrono_Time ();
+            nResult = Chrono_Wt ();
       } break;
 
-      case kSNEEZE_ABI_METHOD_CHRONO_DATE:
+      case kSNEEZE_ABI_METHOD_CHRONO_UT:
       {
          if (payload.Exact ())
-            nResult = Chrono_Date ();
+            nResult = Chrono_Ut ();
+      } break;
+
+      case kSNEEZE_ABI_METHOD_CHRONO_TT:
+      {
+         if (payload.Exact ())
+            nResult = Chrono_Tt ();
+      } break;
+
+      case kSNEEZE_ABI_METHOD_CHRONO_MT:
+      {
+         if (payload.Exact ())
+            nResult = Chrono_Mt ();
       } break;
 
       case kSNEEZE_ABI_METHOD_CHRONO_NOW:
       {
-         int32_t nMomOff = payload.I32 ();
-         int32_t nMomLen = payload.I32 ();
+         int32_t nMomentOffset = payload.I32 ();
+         int32_t nMomentLen    = payload.I32 ();
 
          if (payload.Exact ())
          {
-            SNEEZE_ABI_MOMENT moment;
-            Chrono_Moment_Now (moment);
+            SNEEZE_ABI_MOMENT Moment;
+            Chrono_Moment_Now (Moment);
 
-            WriteWasmBytes (pCaller, nMomOff, nMomLen, &moment, static_cast<int32_t> (sizeof (moment)));
+            Moment_Write (pCaller, nMomentOffset, nMomentLen, Moment);
             nResult = 1;
          }
       } break;
 
       case kSNEEZE_ABI_METHOD_CHRONO_MOMENT:
       {
-         int32_t eSource = payload.I32 ();
-         int64_t qwValue = static_cast<int64_t> (payload.U64 ());
-         int32_t nMomOff = payload.I32 ();
-         int32_t nMomLen = payload.I32 ();
+         int32_t eScale        = payload.I32 ();
+         int64_t nTime         = static_cast<int64_t> (payload.U64 ());
+         int32_t nMomentOffset = payload.I32 ();
+         int32_t nMomentLen    = payload.I32 ();
 
          if (payload.Exact ())
          {
-            SNEEZE_ABI_MOMENT moment;
-            Chrono_Moment_Scalar (moment, qwValue, eSource == 1);
+            SNEEZE_ABI_MOMENT Moment;
+            bool bOk = Chrono_Moment_Time (Moment, eScale, nTime);
 
-            WriteWasmBytes (pCaller, nMomOff, nMomLen, &moment, static_cast<int32_t> (sizeof (moment)));
-            nResult = 1;
+            Moment_Write (pCaller, nMomentOffset, nMomentLen, Moment);
+            nResult = bOk ? 1 : 0;
          }
       } break;
 
       case kSNEEZE_ABI_METHOD_CHRONO_SET:
+      case kRETIRED_METHOD_CHRONO_SET:
       {
-         int32_t eZone     = payload.I32 ();
-         int32_t nYear     = payload.I32 ();
-         int32_t nMonth    = payload.I32 ();
-         int32_t nDay      = payload.I32 ();
-         int32_t nHour     = payload.I32 ();
-         int32_t nMinute   = payload.I32 ();
-         int32_t nSecond   = payload.I32 ();
-         int32_t nFraction = payload.I32 ();
-         int32_t nMomOff   = payload.I32 ();
-         int32_t nMomLen   = payload.I32 ();
+         int32_t eZone         = payload.I32 ();
+         int32_t nYear         = payload.I32 ();
+         int32_t nMonth        = payload.I32 ();
+         int32_t nDay          = payload.I32 ();
+         int32_t nHour         = payload.I32 ();
+         int32_t nMinute       = payload.I32 ();
+         int32_t nSecond       = payload.I32 ();
+         int32_t nFraction     = payload.I32 ();
+         int32_t nMomentOffset = payload.I32 ();
+         int32_t nMomentLen    = payload.I32 ();
 
          if (payload.Exact ())
          {
-            SNEEZE_ABI_MOMENT moment;
-            bool bOk = Chrono_Moment_Set (moment, eZone, nYear, nMonth, nDay, nHour, nMinute, nSecond, nFraction);
+            bool bOk = false;
 
-            WriteWasmBytes (pCaller, nMomOff, nMomLen, &moment, static_cast<int32_t> (sizeof (moment)));
+            if (wMethod == kSNEEZE_ABI_METHOD_CHRONO_SET)
+            {
+               SNEEZE_ABI_MOMENT Moment;
+               bOk = Chrono_Moment_Set (Moment, eZone, nYear, nMonth, nDay, nHour, nMinute, nSecond, nFraction);
+
+               Moment_Write (pCaller, nMomentOffset, nMomentLen, Moment);
+            }
+            else
+            {
+               RETIRED_MOMENT Moment;
+               bOk = Retired_Moment_Set (Moment, eZone, nYear, nMonth, nDay, nHour, nMinute, nSecond, nFraction);
+
+               Moment_Write (pCaller, nMomentOffset, nMomentLen, Moment);
+            }
+
             nResult = bOk ? 1 : 0;
          }
       } break;
 
       case kSNEEZE_ABI_METHOD_CHRONO_PARSE:
+      case kRETIRED_METHOD_CHRONO_PARSE:
       {
-         int32_t eZone   = payload.I32 ();
-         int32_t nStrOff = payload.I32 ();
-         int32_t nStrLen = payload.I32 ();
-         int32_t nMomOff = payload.I32 ();
-         int32_t nMomLen = payload.I32 ();
+         int32_t eZone         = payload.I32 ();
+         int32_t nTextOffset   = payload.I32 ();
+         int32_t nTextLen      = payload.I32 ();
+         int32_t nMomentOffset = payload.I32 ();
+         int32_t nMomentLen    = payload.I32 ();
 
          if (payload.Exact ())
          {
-            std::string sText = ReadWasmString (pCaller, nStrOff, nStrLen);
+            std::string sText = ReadWasmString (pCaller, nTextOffset, nTextLen);
+            bool        bOk   = false;
 
-            SNEEZE_ABI_MOMENT moment;
-            bool bOk = Chrono_Moment_Parse (moment, eZone, sText);
+            if (wMethod == kSNEEZE_ABI_METHOD_CHRONO_PARSE)
+            {
+               SNEEZE_ABI_MOMENT Moment;
+               bOk = Chrono_Moment_Parse (Moment, eZone, sText);
 
-            WriteWasmBytes (pCaller, nMomOff, nMomLen, &moment, static_cast<int32_t> (sizeof (moment)));
+               Moment_Write (pCaller, nMomentOffset, nMomentLen, Moment);
+            }
+            else
+            {
+               RETIRED_MOMENT Moment;
+               bOk = Retired_Moment_Parse (Moment, eZone, sText);
+
+               Moment_Write (pCaller, nMomentOffset, nMomentLen, Moment);
+            }
+
             nResult = bOk ? 1 : 0;
          }
       } break;
 
       case kSNEEZE_ABI_METHOD_CHRONO_FORMAT:
+      case kRETIRED_METHOD_CHRONO_FORMAT:
       {
-         int32_t eZone    = payload.I32 ();
-         int32_t nSpecOff = payload.I32 ();
-         int32_t nSpecLen = payload.I32 ();
-         int32_t nMomOff  = payload.I32 ();
-         int32_t nMomLen  = payload.I32 ();
-         int32_t nOutOff  = payload.I32 ();
-         int32_t nOutLen  = payload.I32 ();
+         int32_t eZone         = payload.I32 ();
+         int32_t nSpecOffset   = payload.I32 ();
+         int32_t nSpecLen      = payload.I32 ();
+         int32_t nMomentOffset = payload.I32 ();
+         int32_t nMomentLen    = payload.I32 ();
+         int32_t nOutOffset    = payload.I32 ();
+         int32_t nOutLen       = payload.I32 ();
 
          if (payload.Exact ())
          {
-            std::string sSpec = ReadWasmString (pCaller, nSpecOff, nSpecLen);
+            std::string sSpec = ReadWasmString (pCaller, nSpecOffset, nSpecLen);
+            std::string sOut;
 
-            SNEEZE_ABI_MOMENT moment;
-            memset (&moment, 0, sizeof (moment));
+            if (wMethod == kSNEEZE_ABI_METHOD_CHRONO_FORMAT)
+            {
+               SNEEZE_ABI_MOMENT Moment;
+               Moment_Read (pCaller, nMomentOffset, nMomentLen, Moment);
 
-            const uint8_t* pMom = ReadWasmBytes (pCaller, nMomOff, nMomLen);
+               sOut = Chrono_Format (Moment, eZone, sSpec);
+            }
+            else
+            {
+               RETIRED_MOMENT Moment;
+               Moment_Read (pCaller, nMomentOffset, nMomentLen, Moment);
 
-            if (pMom  &&  nMomLen >= static_cast<int32_t> (sizeof (moment)))
-               memcpy (&moment, pMom, sizeof (moment));
+               sOut = Retired_Format (Moment, eZone, sSpec);
+            }
 
-            std::string sOut = Chrono_Format (moment, eZone, sSpec);
+            nResult = WriteWasmString (pCaller, nOutOffset, nOutLen, sOut);
+         }
+      } break;
 
-            nResult = WriteWasmString (pCaller, nOutOff, nOutLen, sOut);
+      case kRETIRED_METHOD_CHRONO_NOW:
+      {
+         int32_t nMomentOffset = payload.I32 ();
+         int32_t nMomentLen    = payload.I32 ();
+
+         if (payload.Exact ())
+         {
+            RETIRED_MOMENT Moment;
+            Retired_Moment_Now (Moment);
+
+            Moment_Write (pCaller, nMomentOffset, nMomentLen, Moment);
+            nResult = 1;
+         }
+      } break;
+
+      case kRETIRED_METHOD_CHRONO_MOMENT:
+      {
+         int32_t eSource       = payload.I32 ();
+         int64_t nTime         = static_cast<int64_t> (payload.U64 ());
+         int32_t nMomentOffset = payload.I32 ();
+         int32_t nMomentLen    = payload.I32 ();
+
+         if (payload.Exact ())
+         {
+            RETIRED_MOMENT Moment;
+            Retired_Moment_Time (Moment, nTime, eSource == 1);
+
+            Moment_Write (pCaller, nMomentOffset, nMomentLen, Moment);
+            nResult = 1;
          }
       } break;
 
@@ -1212,9 +1417,10 @@ static int64_t Dispatch_Chrono (void* pWasm_Store, wasmtime_caller_t* pCaller, u
 
 // ---------------------------------------------------------------------------
 // PERFORMANCE dispatch - the monotonic high-resolution clock. NOW returns
-// 100 ns since this fabric's origin; ORIGIN fills the wall MOMENT captured at
-// that origin (JS performance.timeOrigin). The origin is per fabric (each FABRIC
-// captures it at load), so twFabricIx selects whose origin to read.
+// 100 ns since this fabric's origin; ORIGIN fills the MOMENT captured at that
+// origin (JS performance.timeOrigin), and the retired 2 the 44-byte MOMENT of
+// SDK 0.2. The origin is per fabric (each FABRIC captures it at load), so
+// twFabricIx selects whose origin to read.
 // Payload: (u64 twFabricIx, then per method - see sneeze_abi.h).
 // ---------------------------------------------------------------------------
 
@@ -1238,16 +1444,28 @@ static int64_t Dispatch_Performance (void* pWasm_Store, wasmtime_caller_t* pCall
          } break;
 
          case kSNEEZE_ABI_METHOD_PERFORMANCE_ORIGIN:
+         case kRETIRED_METHOD_PERFORMANCE_ORIGIN:
          {
-            int32_t nMomOff = payload.I32 ();
-            int32_t nMomLen = payload.I32 ();
+            int32_t nMomentOffset = payload.I32 ();
+            int32_t nMomentLen    = payload.I32 ();
 
             if (payload.Exact ())
             {
-               SNEEZE_ABI_MOMENT moment;
-               Performance_Origin (pFabric->Performance_Origin_Wall (), moment);
+               if (wMethod == kSNEEZE_ABI_METHOD_PERFORMANCE_ORIGIN)
+               {
+                  SNEEZE_ABI_MOMENT Moment;
+                  Performance_Origin (pFabric->Performance_Origin_Wall (), Moment);
 
-               WriteWasmBytes (pCaller, nMomOff, nMomLen, &moment, static_cast<int32_t> (sizeof (moment)));
+                  Moment_Write (pCaller, nMomentOffset, nMomentLen, Moment);
+               }
+               else
+               {
+                  RETIRED_MOMENT Moment;
+                  Retired_Performance_Origin (pFabric->Performance_Origin_Wall (), Moment);
+
+                  Moment_Write (pCaller, nMomentOffset, nMomentLen, Moment);
+               }
+
                nResult = 1;
             }
          } break;
@@ -1871,12 +2089,131 @@ static int64_t Dispatch_Network (void* pWasm_Store, wasmtime_caller_t* pCaller, 
 }
 
 // ---------------------------------------------------------------------------
+// VIEWPORT dispatch - the user's camera. Reads return the live eye (world
+// metres) and the quaternion that turns identity +X onto the look direction.
+// Writes store an absolute pose and mark it active. The compositor applies
+// that pose once, on the next frame. A write keeps the half it does not
+// replace. A pose already stored (a second write in the same turn) supplies
+// that half; otherwise it comes from the live camera.
+//
+//   POSITION_GET : (u64 twFabricIx, i32 nOutOffset, i32 nOutLen) -> size  3 x f64
+//   POSITION_SET : (u64 twFabricIx, f64 dX, f64 dY, f64 dZ)       -> 0/1
+//   ROTATION_GET : (u64 twFabricIx, i32 nOutOffset, i32 nOutLen) -> size  4 x f64
+//   ROTATION_SET : (u64 twFabricIx, f64 dX, f64 dY, f64 dZ, f64 dW) -> 0/1
+// ---------------------------------------------------------------------------
+
+static VIEWPORT* ViewportOf (void* pWasm_Store)
+{
+   CONTAINER* pContainer = Container (pWasm_Store);
+
+   return (pContainer  &&  pContainer->Context ()) ? pContainer->Context ()->Viewport () : nullptr;
+}
+
+// The VIEWPORT position and rotation getters write these structs to the guest
+// as they are: three doubles (x, y, z) and four (x, y, z, w).
+static_assert (sizeof (ECLIPS3::DPOINT3) == 3 * sizeof (double), "VIEWPORT position is three doubles on the wire");
+static_assert (sizeof (ECLIPS3::DQUAT4)  == 4 * sizeof (double), "VIEWPORT rotation is four doubles on the wire");
+
+static void Camera_Overlay (VIEWPORT* pViewport, VIEWPORT::CAMERA& Camera)
+{
+   if (!pViewport->Camera_Active (Camera))
+      pViewport->Camera_Live (Camera.dp3Position, Camera.dq4Rotation);
+}
+
+static int64_t Dispatch_Viewport (void* pWasm_Store, wasmtime_caller_t* pCaller, uint16_t wMethod, PAYLOAD payload)
+{
+   int64_t    nResult   = 0;
+   VIEWPORT*  pViewport = ViewportOf (pWasm_Store);
+
+   if (pViewport)
+   {
+      uint64_t twFabricIx = payload.U64 ();
+
+      (void) twFabricIx;
+
+      switch (wMethod)
+      {
+         case kSNEEZE_ABI_METHOD_VIEWPORT_POSITION_GET:
+         {
+            int32_t nOutOff = payload.I32 ();
+            int32_t nOutLen = payload.I32 ();
+
+            if (payload.Exact ())
+            {
+               ECLIPS3::DPOINT3 dp3Position;
+               ECLIPS3::DQUAT4  dq4Rotation;
+
+               pViewport->Camera_Live (dp3Position, dq4Rotation);
+               nResult = WriteWasmBytes (pCaller, nOutOff, nOutLen, &dp3Position, static_cast<int32_t> (sizeof (dp3Position)));
+            }
+         } break;
+
+         case kSNEEZE_ABI_METHOD_VIEWPORT_POSITION_SET:
+         {
+            double dX = payload.F64 ();
+            double dY = payload.F64 ();
+            double dZ = payload.F64 ();
+
+            if (payload.Exact ())
+            {
+               VIEWPORT::CAMERA Camera;
+
+               Camera_Overlay (pViewport, Camera);
+               Camera.dp3Position = { dX, dY, dZ };
+               pViewport->Camera (Camera);
+               nResult = 1;
+            }
+         } break;
+
+         case kSNEEZE_ABI_METHOD_VIEWPORT_ROTATION_GET:
+         {
+            int32_t nOutOff = payload.I32 ();
+            int32_t nOutLen = payload.I32 ();
+
+            if (payload.Exact ())
+            {
+               ECLIPS3::DPOINT3 dp3Position;
+               ECLIPS3::DQUAT4  dq4Rotation;
+
+               pViewport->Camera_Live (dp3Position, dq4Rotation);
+               nResult = WriteWasmBytes (pCaller, nOutOff, nOutLen, &dq4Rotation, static_cast<int32_t> (sizeof (dq4Rotation)));
+            }
+         } break;
+
+         case kSNEEZE_ABI_METHOD_VIEWPORT_ROTATION_SET:
+         {
+            double dX = payload.F64 ();
+            double dY = payload.F64 ();
+            double dZ = payload.F64 ();
+            double dW = payload.F64 ();
+
+            if (payload.Exact ())
+            {
+               VIEWPORT::CAMERA Camera;
+
+               Camera_Overlay (pViewport, Camera);
+               Camera.dq4Rotation = { dX, dY, dZ, dW };
+               pViewport->Camera (Camera);
+               nResult = 1;
+            }
+         } break;
+
+         default:
+            break;
+      }
+   }
+
+   return nResult;
+}
+
+// ---------------------------------------------------------------------------
 // Call - the single guest -> host entry point (import module "Sneeze").
 //
 // Reads the 8-byte SNEEZE_ABI_PACKET_HEADER at (offset, size), then the payload,
 // routes on (wType, wMethod), and returns the subsystem's i64 result. Unknown
-// or not-yet-implemented (wType, wMethod) pairs (VIEWPORT and the SCENE/NODE
-// host-new slots) fall through to a 0 result.
+// or not-yet-implemented (wType, wMethod) pairs (the SCENE global slots) fall
+// through to a 0 result. VIEWPORT pointer and key are host -> guest Notify
+// only; a guest Call with those method numbers returns 0.
 // ---------------------------------------------------------------------------
 
 wasm_trap_t* Call (void* pWasm_Store, wasmtime_caller_t* pCaller, const wasmtime_val_t* pArgs, size_t nArgs, wasmtime_val_t* pResults, size_t nResults)
@@ -1913,6 +2250,7 @@ wasm_trap_t* Call (void* pWasm_Store, wasmtime_caller_t* pCaller, const wasmtime
                switch (wType)
                {
                   case kSNEEZE_ABI_TYPE_DATA:        nResult = Dispatch_Data        (pWasm_Store, pCaller, wMethod, payload); break;
+                  case kSNEEZE_ABI_TYPE_VIEWPORT:    nResult = Dispatch_Viewport    (pWasm_Store, pCaller, wMethod, payload); break;
                   case kSNEEZE_ABI_TYPE_CONSOLE:     nResult = Dispatch_Console     (pWasm_Store, pCaller, wMethod, payload); break;
                   case kSNEEZE_ABI_TYPE_STORAGE:     nResult = Dispatch_Storage     (pWasm_Store, pCaller, wMethod, payload); break;
                   case kSNEEZE_ABI_TYPE_SCENE:       nResult = Dispatch_Scene       (pWasm_Store, pCaller, wMethod, payload); break;

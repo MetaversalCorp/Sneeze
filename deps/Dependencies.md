@@ -62,7 +62,9 @@ two modes because there are two moments that matter:
   ref resolves to locally. Runs on **every build** (the deps `-DDEP=<x>` path,
   and `sneeze_verify_all` from the Sneeze src build). It
   catches a tag/SHA the manifest bumped but the clone never moved. It does **not**
-  detect a branch's upstream moving — that needs the network.
+  detect a branch's upstream moving — that needs the network. A branch checkout
+  that descends from its remote-tracking tip holds commits made in the clone and
+  not yet pushed; it is `AHEAD`, a warning that never halts the build.
 - **FRESHNESS** — OFFLINE plus, for a branch ref, one read-only `git ls-remote`
   to compare against the upstream tip: local equal-or-ahead is OK, behind is
   flagged. Runs **only** in the explicit sync step (`-Verify` / `-Sync`), which
@@ -72,9 +74,16 @@ This split is deliberate: normal builds stay offline and fast; the network is
 touched only when you deliberately ask "am I up to date with upstream?" right
 after pulling latest Sneeze.
 
-Status values: `OK`, `SKIP` (dep not enabled/cloned), `MISMATCH` (tag/SHA
-wrong), `BEHIND` (branch behind upstream, FRESHNESS only), `UNKNOWN`, and
-`STALE`.
+Status values: `OK`, `SKIP` (dep not enabled/cloned), `AHEAD` (branch holds
+local commits not yet pushed; reported, never fails), `MISMATCH` (tag/SHA
+wrong), `BEHIND` (branch behind upstream, or holding local commits while
+upstream moved on; FRESHNESS only), `UNKNOWN`, and `STALE`.
+
+An uncloned dep still reports `SKIP`. The offline build gate does not halt on
+that, so a deps configure can clone through ExternalProject. The standalone
+`-Verify` report treats "not cloned yet" as out of date and exits non-zero.
+CI then runs `-Sync`, and the missing build stamp makes that dep build, which
+is the first clone.
 
 ### `STALE` — the built library is out of date
 
@@ -110,8 +119,8 @@ Three steps, matching how you actually work:
    - Windows: `.\scripts\build-windows.ps1 -Verify`
    - Linux/macOS: `./scripts/build-deps.sh --verify`
 
-   Read-only. Reports every dep in FRESHNESS mode (`OK` / `BEHIND` / `MISMATCH` /
-   `STALE`); exits non-zero if anything is stale. If it flags something,
+   Read-only. Reports every dep in FRESHNESS mode (`OK` / `AHEAD` / `BEHIND` /
+   `MISMATCH` / `STALE`); exits non-zero if anything is out of date or stale. If it flags something,
    bring it into line:
    - `.\scripts\build-windows.ps1 -Sync` (all) or `-Only <dep> -Sync` (one)
    - `./scripts/build-deps.sh --sync` (all) or `--only <dep> --sync` (one)
@@ -121,7 +130,9 @@ Three steps, matching how you actually work:
    - **Moves** the out-of-date checkouts: a tag/SHA ref is fetched and checked
      out; a branch ref is fetched and **fast-forwarded** (never a hard reset —
      local commits worked ahead of the branch are preserved; a diverged branch is
-     left as-is with a warning).
+     left as-is with a warning). A shallow clone that cannot fast-forward and
+     holds no local commits is reset to the remote tip, because a depth-1
+     history cannot prove the fast-forward.
    - **Rebuilds**, in **both Debug and Release** (the checkout is shared across
      configs; the two build trees are not), every in-scope dep that moved, is
      **missing a build stamp**, or **transitively depends on any dep being
@@ -130,7 +141,9 @@ Three steps, matching how you actually work:
      stamp, still drags its already-stamped dependents along).
    - With `-Only <dep>`, the scope is that dep **and its dependents** (never its
      dependencies — an out-of-date dependency of the target is reported by
-     `-Verify`, not touched here).
+     `-Verify`, not touched here). No checkout outside the scope moves, and the
+     rebuild's configure gates only the deps it rebuilds and what they build
+     against, so an out-of-date dep the rebuild does not use cannot block it.
    - **Resumable.** The rebuild set is scrubbed in both configs **up front**, so a
      build that fails partway leaves honest "not built" state (no stamp) in both
      configs. Fix the error and re-run `-Sync`: the missing-stamp clause makes it
@@ -138,7 +151,8 @@ Three steps, matching how you actually work:
      means the first `-Sync` builds any config you have never built.)
 3. **Build normally** — `.\scripts\build-windows.ps1` (or `-All` for first-time
    deps+Sneeze). The OFFLINE gate confirms checkouts match the manifest and halts
-   with the offending dep named if not. Nothing is fetched or moved.
+   with the offending dep named if not; local commits not yet pushed only warn.
+   Nothing is fetched or moved.
 
 ## Reporting: `tools/DepGraph/depgraph.py`
 

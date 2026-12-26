@@ -16,56 +16,12 @@ All `*.md` files (this one and per-module docs) describe **what the system is ri
 - **No revision history.** Do not record what was deleted, what used to exist, what was refactored, or the history of decisions. The doc describes the current state only.
 - **Watch for the drift pattern.** The natural tendency is to append context after each change until the doc becomes an archaeological record. Resist this. After making code changes, re-read the `.md` and ask: "Does every line describe something that exists right now?" Delete everything that doesn't.
 
-### The `docs/` wiki (the public reference manual)
+## SCHEDULED DELETIONS (check the date at the start of every session)
 
-> **OBSOLETE FOR THIS REPO.** The curated `docs/` wiki has been moved out of Sneeze to `MetaversalCorp/SneezeDoc`; the in-repo `docs/` tree and its publish workflow no longer exist here. Everything in this subsection (five tiers, front-matter contract, DocDrift maintenance loop, the "open decision for Jim" on wiki backend) describes machinery that now lives in the other repo. Retained verbatim only until the joint `project.mdc` cleanup removes it. The per-module `src/**/*.md` docs remain the in-repo reference.
-
-`docs/` is a **separate body of documentation** from the per-module `src/**/*.md` files described above. It is a cohesive, navigable reference manual written for newcomers — evaluators, integrators, and contributors coming in cold — and is intended to be **published to the project wiki**. Do not confuse the two:
-
-- **`src/**/*.md`** — terse, per-module reference notes living beside the code. Treated as *unverified hints* (see below).
-- **`docs/**/*.md`** — the curated wiki. Prose-first, organized into five tiers, written from the code itself.
-
-**Authoring is AI-maintained, source-of-truth is the code.** These pages are written and kept current primarily by AI coding agents working directly from the source tree. The **single source of truth is the code** (`include/*.h` + the current `src/` implementation). The `src/**/*.md` notes, `OMB_Architecture_*.md`, and this `project.mdc` are *unverified hints* — when a hint and the code disagree, the code is right. Every page is written by reading the code, not by paraphrasing other docs.
-
-**Structure.** Five tiers, each a folder under `docs/` with an `index.md`:
-- **Overview** — what the OMB is, core vocabulary, the open standards Sneeze builds on.
-- **Architecture** — engine/host split, lifecycle, fabric loading, threading, trust & isolation, coding conventions.
-- **Systems** — one page per subsystem (engine, control, context, container, scene, network, storage, console, viewport, msf, persona, wasm, spirv, compute, xr, ui).
-- **API** — one folder per public header in `include/`, one page per class.
-- **Guides** — embedding, building, contributing.
-
-`docs/Home.md` is the landing page. `docs/STYLE.md` is the **authoring contract** (tiers, page template, front-matter schema, voice, the rule that the wiki never names a specific browser product or any application that embeds Sneeze — "the engine" / "a host application" only). Read `STYLE.md` before writing or editing any wiki page.
-
-**Front matter links each page to the code.** Every page begins with YAML front matter; two fields make the doc-to-code dependency explicit and checkable:
-
-```yaml
-sources:
-  - include/Scene.h
-  - src/context/scene/Scene.cpp
-verified: <commit-sha>
-```
-
-- **`sources`** — the repo-relative code files the page documents (hand-maintained).
-- **`verified`** — the commit the page was last checked against. Set this to the current `HEAD` when you write or re-verify a page.
-
-**Drift detection — `tools/DocDrift/`.** `tools/DocDrift/docdrift.py` (Python 3 stdlib only, read-only) is the mechanical half of the maintenance loop. For each page it runs `git log <verified>..HEAD -- <sources>` and flags any page whose listed sources changed since it was verified (or whose source was deleted). It never edits docs. Flags: `--strict` (exit non-zero on drift; default is warn-only), `--quiet`, `--docs DIR`. See `tools/DocDrift/README.md`.
-
-**The maintenance loop:** (1) run DocDrift; (2) open each flagged page and compare against current code — code wins; (3) fix the page and bump its `verified` to the current `HEAD`.
-
-**Known limitation:** `sources` is hand-maintained, so DocDrift catches changes to files a page *lists*, not coverage a page *forgot* to list. When you add a source file to a subsystem, add it to the relevant page's `sources`.
-
-**Automation / CI (the next step — for whoever owns publishing).** Two pieces are meant to live in CI:
-1. **Drift check** — run `python tools/DocDrift/docdrift.py` as a **warn-only** check (no `--strict`) so drift is surfaced on a pull request without blocking the merge. Promote to `--strict` later if the team wants a hard gate.
-2. **Wiki publish** — on merge to the main branch, a CI job syncs `docs/**/*.md` to the wiki. `docs/` in this repo stays the editable source; the wiki is a publish *target*. `docs/Home.md` is the landing page.
-
-   **Open decision (for Jim): which backend, which determines the transform.** The docs are deliberately nested (`docs/overview/...`, `docs/api/scene/SCENE.md`) with relative links between pages and per-page nav footers. How that maps depends on the wiki backend:
-   - **GitHub/GitLab repo wiki** (a separate `<repo>.wiki.git` repo) — pages are effectively *flat* and links use page names, not file paths. Publishing needs a **transform step**: flatten filenames (e.g. `api/scene/SCENE.md` → `API-Scene-SCENE`) and rewrite relative links to match, plus generate a `_Sidebar.md` for navigation. A CI job clones the wiki remote, runs the transform over `docs/`, and pushes.
-   - **Static-site generator** (MkDocs / Docusaurus / similar) deployed to Pages — maps the nested structure and relative links **~1:1**, no flattening, and adds search + a real nav tree. Usually the nicer result if the "wiki" can be a docs *site*. This is the recommended route if the team is open to it.
-   - **Confluence / other hosted wiki** — needs an API-based push (convert + upload per page) rather than a git push.
-
-   The pages were authored to stay portable across all of these (relative links, nav footers, `Home.md`), so the choice is open. **Next action when this is picked up:** confirm the backend, then build the merge-to-main workflow plus the matching transform/sidebar script (or SSG config). No transform is needed for the SSG route; the flatten+rewrite script is the deliverable for a repo-wiki route.
-
-**On the first commit of `docs/`:** every page currently carries `verified:` set to the commit that was `HEAD` while the wiki was authored, so DocDrift reports everything as current at that point. That commit becomes the baseline; once later commits land, re-running DocDrift tracks drift normally. No manual re-baselining is needed after the initial commit.
+- **On or after March 31, 2027: delete the older-format MSF conversion** (Dean). It goes as one piece, in the engine and the app:
+  - engine: `src/context/msf/MsfConvert.cpp` (`SNEEZE::Msf_Convert`), its declaration with `MSF_CONVERT_NOTE` and `MSF_CONVERT_REPORT` in `include/Msf.h`, the `Msf_Convert` call and its warning in `SCENE`'s `OnMsfReady` (`src/context/scene/Scene.cpp`), its lines in `src/CMakeLists.txt` and `msvc/Sneeze.vcxproj(.filters)`, the "Older fabrics" paragraph and the `aSupplementary` single-key note in `src/context/scene/Scene.md`, and the "Older formats" section and the `MsfConvert.cpp` row in `src/context/msf/MsfFile.md`;
+  - app (Rubidium): `src/cli/MsfConvert.h/.cpp` (`MSF_CONVERT`), the `--convert-msf` option, usage line and Convert mode in `src/cli/MsfCli.cpp/.h`, and the files' build entries.
+  - Each of those places carries a `SCHEDULED FOR DELETION ON OR AFTER MARCH 31, 2027` comment. Remind Dean when the date has passed; delete only when he says so.
 
 ## Overview
 
@@ -109,7 +65,8 @@ Sneeze/
 │   │   ├── control/    Engine thread, agent pools, metronome, job queues (CONTROL, AGENT, POOL)
 │   │   ├── console/    Developer console (CONSOLE, STREAM, ENTRY, BLOCK)
 │   │   ├── network/    HTTP fetch + disk cache (NETWORK, CACHE, ASSET, FILE)
-│   │   └── storage/    Persistent JSON storage (STORAGE, SILO, UNIT)
+│   │   ├── storage/    Persistent JSON storage (STORAGE, SILO, UNIT)
+│   │   └── resource/   Resource manager: files -> textures/models/3D Tiles (RESOURCE_MANAGER, RESOURCE, RESOURCE_HOLD, TILESET)
 │   ├── context/        Per-context subsystems
 │   │   ├── Context.cpp CONTEXT (per-tab session; forwards Console/Network/Storage to ENGINE)
 │   │   ├── Container.cpp CONTAINER (runtime MSF manifestation, CID identity)
@@ -144,6 +101,7 @@ Each module has a `*.md` file with its own documentation. **Read these when you 
 | `src/sneeze/console/` | `Console.md` | Engine-singleton developer console (CONSOLE, STREAM, ENTRY, BLOCK) |
 | `src/sneeze/network/` | `Network.md` | Engine-singleton HTTP fetch + disk cache (NETWORK, CACHE, ASSET, FILE) |
 | `src/sneeze/storage/` | `Storage.md` | Engine-singleton persistent JSON document storage (STORAGE, SILO, UNIT) |
+| `src/sneeze/resource/` | `Resource.md` | Engine-singleton resource manager: the compositor asks per frame, files become shared textures/models/3D Tiles (RESOURCE_MANAGER, RESOURCE, RESOURCE_HOLD, TILESET) |
 | `src/context/scene/` | `Scene.md` | Scene Object Model (SCENE, FABRIC, NODE, MAP_OBJECT) |
 | `src/context/viewport/` | `Viewport.md` | Rendering pipeline + camera (VIEWPORT, RENDERER, ANARI, VIEW) |
 | `src/context/msf/` | `MsfFile.md` | MSF/JWS signing, verification, trust model (MSF, CHAIN) |
@@ -183,7 +141,7 @@ After Phase 3 landed, Dean enumerated five remaining jobs. Status:
 2. **Reset/Clear the cache — DONE (committed).** See detail below. This job subsumed and resolved the previously-deferred "Rules relocation" and "`m_nNextAssetIx` rehoming" items.
 3. **GLB files — DONE (committed).** See detail below.
 4. **Home page — DONE (committed).**
-5. **Documentation — the curated `docs/` wiki has been moved out of this repo** to `MetaversalCorp/SneezeDoc` (git: `Move wiki deploy to MetaversalCorp/SneezeDoc`, `Removed authoring wiki docs`, `Removing Docs`). The in-repo `docs/` tree and its wiki-publish workflow no longer exist here; the per-module `src/**/*.md` docs remain the in-repo reference. (The `docs/`-wiki apparatus section near the top of this file, plus `tools/DocDrift` and the `docs/` directory-structure entry, is now obsolete for this repo — flagged for removal in the joint `project.mdc` cleanup.)
+5. **Documentation - DONE.** The curated wiki moved out of this repo to `MetaversalCorp/SneezeDoc` (not updated for any work since; Dean: "We can do SneezeDoc later"). The per-module `src/**/*.md` docs are the in-repo reference.
 
 ### Item 1 detail — Storage change-notification fan-out (DONE)
 
@@ -205,7 +163,7 @@ Design (chosen by Dean, mirrors network exactly): network's notification carrier
 
 ### Item 2 detail — Reset / Clear the cache (DONE)
 
-The "clear cache and reload" feature for the multi-origin browser. Code complete; 71/71 `--network` tests pass; Debug build clean. **Committed.** Host app (Artemis) is wiring F5 = Reload and Ctrl+Alt+F5 = Reload-with-Reset against this.
+The "clear cache and reload" feature for the multi-origin browser. Code complete; 71/71 `--network` tests pass; Debug build clean. **Committed.** The host app is wiring F5 = Reload and Ctrl+Alt+F5 = Reload-with-Reset against this.
 
 **Conceptual model (decided over prior + this session), captured in full prose in `src/sneeze/network/Network.md` "Clearing the Cache":**
 - A metaverse browser is multi-origin: a context (tab) loads a primary fabric, which loads subsidiary containers indefinitely. "Clear the cache of this context" is therefore ambiguous (which of past/present/future containers?). Resolution: **the clear affects the whole context** (every cached file it relies on goes stale), but **the record of the clear is keyed to the context's primary fabric's container** — the stable identity of "what the context is on." Web-consistent: like clearing a browser tab's cache being a durable statement about the *site* in the tab.
@@ -250,13 +208,13 @@ The "clear cache and reload" feature for the multi-origin browser. Code complete
 
 3D model loading for terrestrial/physical (and any) scenes. Code complete; Debug build clean; gltf test suite passes; DFW fabric renders its real models. **Committed.**
 
-**Architectural decision — load glTF in Sneeze, not through ANARI.** Confirmed by Jonathan Hale (ANARI/Halogen author): ANARI is a *pure rendering-engine abstraction* ("in-memory scene data → pixels"). Asset loading is the framework's job (Sneeze), not the rendering engine's. Pushing glTF down through ANARI would make Halogen the only device that could ever render Artemis content — antithetical to ANARI's swappability. So Sneeze loads the glTF and feeds ANARI the decoded geometry. Jonathan's library recommendation: **fastgltf** (cgltf = ok; tinygltf = avoid; Magnum's importer = great but heavy deps).
+**Architectural decision — load glTF in Sneeze, not through ANARI.** Confirmed by Jonathan Hale (ANARI/Halogen author): ANARI is a *pure rendering-engine abstraction* ("in-memory scene data → pixels"). Asset loading is the framework's job (Sneeze), not the rendering engine's. Pushing glTF down through ANARI would make Halogen the only device that could ever render the browser's content — antithetical to ANARI's swappability. So Sneeze loads the glTF and feeds ANARI the decoded geometry. Jonathan's library recommendation: **fastgltf** (cgltf = ok; tinygltf = avoid; Magnum's importer = great but heavy deps).
 
 **The layering (four clean tiers):**
 1. **`src/deps/gltf/` (the dependency wrapper).** `DEP::GLTF::Load(bytes, model, sError)` (static) parses a GLB/glTF blob via fastgltf into a renderer-agnostic CPU `GLTF_MODEL` (meshes/materials/textures/node-hierarchy of the default scene). Flat, renderer-ready vertex streams; **textures kept encoded** (no image codec pulled into the loader). See `Gltf.md`.
 2. **`src/context/viewport/GltfMesh.cpp` (the bridge).** Free function `SNEEZE::Gltf_Render_Model_Build(DEP::GLTF_MODEL, matPlacement, GLTF_RENDER_MODEL& out)` flattens the node hierarchy (composing each node transform under `matPlacement`, baking the result into each `MESH_DATA::m16`), decodes base-color textures to RGBA8 via `IMAGE::Decode`, resolves materials, and computes a world-space AABB → `aCenter`/`dRadius`. `MESH_DATA` and `GLTF_RENDER_MODEL` are declared in `Viewport.h` (we folded the former `GltfMesh.h` into `Viewport.h` per the "one header per system" rule). `GLTF_RENDER_MODEL` owns its source model + decoded textures; `aMesh` entries **borrow** into that storage, so the model must outlive any submitted frame (same lifetime contract as `PANEL_DATA`).
 3. **`MAP_OBJECT` (storage).** The built `GLTF_RENDER_MODEL*` lives on the **base** `MAP_OBJECT` (not on NODE), via `Gltf_Render_Model()` getter / `Gltf_Render_Model(GLTF_RENDER_MODEL*)` setter — mirrors `Get/SetTexture`. Published write-once with an atomic acquire/release flag (immutable model → lockless read); freed in `MAP_OBJECT::Impl::~Impl`. Rationale (Dean): a model is *visual appearance*, which belongs on MAP_OBJECT; exposing it on NODE (which manages only relational/structural data) was a leak. And because it is on the base class, a model can sit at **any** level — celestial, terrestrial, or physical.
-4. **`Compositor.cpp` (render).** `TraverseNode` emits a node's model **independent of class**: a class-agnostic `pObj->Gltf_Render_Model()` block (gated only by skipping `action:` resources) emits one `MESH_BUILD` per `MESH_DATA` at the node's world frame and extends `dMaxReach` by the model's bounding sphere (so the single auto-frame render-scale frames it). The PHYSICAL branch's grounded-box is now only a **fallback when there is no model** (`!pModel`). `Execute_Render` applies the scene's `dRenderScale` to each mesh transform and calls `pRenderer->SubmitMeshes`.
+4. **`Compositor.cpp` (render).** `TraverseNode` emits a node's model **independent of class**: a class-agnostic `pObj->Gltf_Render_Model()` block (gated only by skipping `action:` resources) emits one `MESH_BUILD` per `MESH_DATA` at the node's world frame and extends `dMaxReach` by the model's bounding sphere (so the auto-frame and clip planes enclose it). The PHYSICAL branch's grounded-box is now only a **fallback when there is no model** (`!pModel`). `Execute_Render` narrows each mesh transform to float and calls `pRenderer->SubmitMeshes` -- everything renders 1:1 in real metres (there is no per-scene render scale).
 
 **Fetch is by URL, dispatch is by content (NODE refactor).** There is **one** resource path on `NODE::Impl`, not one per type. `Resource_Request()` opens the file; `OnFileReady` → `Resource_Load(bytes)` sniffs the bytes: binary GLB (ASCII `glTF` magic) or glTF JSON (leading `{`) → `Gltf_Load` (parse + `Gltf_Render_Model_Build` + hand to MAP_OBJECT); anything else → `Texture_Load` (stb_image). Removed the old URL-extension sniff (`IsGltfUrl`), the dual `Texture_Request`/`Gltf_Request` methods, and the `m_bGltf_Request` flag. (`bSubtype == 255` still routes to `SCENE::Fabric_Spawn` before any fetch.)
 
@@ -264,7 +222,7 @@ The "clear cache and reload" feature for the multi-origin browser. Code complete
 
 **Naming.** For the type `GLTF_RENDER_MODEL`, the accessor/function is `Gltf_Render_Model` and the bridge is `Gltf_Render_Model_Build` (word breaks match the type).
 
-**Build wiring.** fastgltf 0.9.0 built from source as a static lib: `deps/fastgltf.cmake` (ExternalProject, source in `deps/repos/`), `src/cmake/FindFastgltf.cmake`, added to `src/CMakeLists.txt`, the MSVC `Sneeze.vcxproj`(+`.filters`), `vcpkg.json`, and CI `build-platform.yml` (tier0). **Static-lib gotcha:** because Sneeze is a static lib, the host exe (Artemis) had to add `fastgltf.lib` to its own `Artemis.vcxproj` `AdditionalDependencies` + include path — static libs don't propagate their dependencies.
+**Build wiring.** fastgltf 0.9.0 built from source as a static lib: `deps/fastgltf.cmake` (ExternalProject, source in `deps/repos/`), `src/cmake/FindFastgltf.cmake`, added to `src/CMakeLists.txt`, the MSVC `Sneeze.vcxproj`(+`.filters`), `vcpkg.json`, and CI `build-platform.yml` (tier0). **Static-lib gotcha:** because Sneeze is a static lib, the host exe had to add `fastgltf.lib` to its own vcxproj `AdditionalDependencies` + include path — static libs don't propagate their dependencies.
 
 **Verified live.** DFW fabric (`https://cdn.rp1.com/test/dfw.msf.json`, physical nodes with `.glb` references) renders its buildings/roads as real geometry, replacing the placeholder boxes. Models render **grey** — confirmed correct: the test assets are untextured (grey in external glTF viewers too).
 
@@ -272,13 +230,6 @@ The "clear cache and reload" feature for the multi-origin browser. Code complete
 - **`.gltf` JSON with external buffers/images is not resolved.** `DEP::GLTF::Load` takes a byte buffer; external `.bin`/image URIs would need a base-path / custom data getter wired into fastgltf. **GLB (self-contained) is the working path**; embedded-data-URI `.gltf` would also work. Content-sniff accepts JSON glTF, but it won't fully load until URI resolution is added.
 - **Celestial double-render (latent, harmless).** The mesh-emit block is independent of the class chain, so a celestial node that *also* carried a GLB would render both its procedural sphere/star and the GLB. Not a real scenario today; if a model should *replace* the procedural celestial visual, add a `!pModel` guard to the celestial branch.
 - **A Cursor 3.5.x-on-Windows tooling bug** wrote new files as UTF-16LE (corrupting C++/CMake). Workaround in force: create/overwrite files via PowerShell `UTF8Encoding($false)` and byte-verify (no embedded `0x00`). Dean keeps a re-pasteable RULE block for this.
-
-### Item 5 (docs) note — what this session touched
-
-Per-module `src/**/*.md` reconciled for the GLB work: new `src/deps/gltf/Gltf.md`; `src/context/viewport/Viewport.md` (MESH_DATA/GLTF_RENDER_MODEL/SubmitMeshes/GltfMesh bridge); `src/context/scene/Scene.md` (NODE fetch-by-content, MAP_OBJECT visual-appearance accessors, removed the stale injected-test-panel prose). The curated **`docs/` wiki was NOT touched** for the GLB work — it remains part of the big Item 5 reconciliation (still `verified: 92fdc1c`, stale). `docs/api/viewport/RENDERER.md` in particular does not yet mention `SubmitMeshes`/meshes.
-
-Deferred / open items (still outstanding):
-- **Wiki (`docs/`) reconciliation (BIG, = Item 5, not started).** The curated wiki under `docs/` (systems + API pages for network/console/storage, `verified: 92fdc1c`) is stale all the way back to *before Phase 1*: there is no `CACHE` page; `api/network/NETWORK.md` still documents the monolithic pre-split per-`CONTEXT` `NETWORK` (`NETWORK(CONTEXT*)`, `File_Open`/`File_Enum`/`SetCacheEnabled`/`Clear`/`Reset()`/`Rules_Add`, single `m_mxNetwork`, `Initialize(bool bReset)`); `docs/systems/network.md` still describes the `rules.json`/staleness-rules model. Bringing the wiki current requires Phase 1+2+3 + the Item-2 reset rework reconciliation, not a touch-up. Done so far for docs: front-matter `sources:` paths repointed `src/context/{...}` → `src/sneeze/{...}` (so DocDrift still resolves), plus an earlier session's storage-callback fixes to `ICONTEXT.md`/`SILO.md` bodies; `verified:` left at `92fdc1c` and most bodies left stale (correctly flagged by DocDrift). The accurate, current references are the per-module `src/sneeze/**/*.md` docs and this file.
 
 ## Design Principles
 
@@ -310,7 +261,7 @@ These conventions carry over from the existing JavaScript codebase:
 - **Trailing comma in initializer lists.** Last item still gets `,` for easy reordering.
 - **No split lines.** Keep function calls, declarations on one line regardless of length.
 - **No executable code in headers.** Header files contain declarations only. All implementations go in `.cpp` files.
-- **Hungarian notation.** All variables carry type prefixes: `p` pointer/object, `d` double/float, `n` number, `s` string, `b` bool, `a` array, `tm` time, `fn` function, `ump` unordered_map, `map` ordered map, `mx` mutex, `cv` condition_variable, `th` thread, `pth` pointer-to-thread. Member variables: `m_` prefix (e.g. `m_pHost`, `m_apNode`, `m_mxControl`).
+- **Hungarian notation.** All variables carry type prefixes: `p` pointer/object, `d` double/float, `n` number, `s` string, `b` bool, `a` array, `ut` Unix Time (ms since 1970 UTC), `wt` Windows Ticks (1/64 s since 1601 UTC), `nt` NT Time (100 ns since 1601 UTC), `tt` Terrestrial Ticks (1/64 s of TT since J2000.0), `mt` Metaversal Time (1/100 mv s since J2000.0), a scale's prefix plus `x` for a 32-bit offset (`utx`, `wtx`, `ntx`, `ttx`, `mtx`) and `d` (double width) before that for a 64-bit offset or period (`dutx`, `dwtx`, `dntx`, `dttx`, `dmtx`; e.g. `dttxPeriod`), `cvt` CIVILTIME, `mvt` METAVERSALTIME, `fn` function, `ump` unordered_map, `map` ordered map, `mx` mutex, `cv` condition_variable, `th` thread, `pth` pointer-to-thread. Member variables: `m_` prefix (e.g. `m_pHost`, `m_apNode`, `m_mxControl`).
 - **Types, classes, constants: ALL CAPS.** `FABRIC`, `NODE`, `MAP_OBJECT`, `ANARI_RENDERER`.
 - **Functions: Capital first letter.** `Initialize()`, `Shutdown()`.
 - **Method naming: `Object_Action` pattern.** `Node_Add()`, `Node_Remove()`, `Queue_Post_Fetch()`. For getters, the action is dropped: `Node_Root()`, `Fabric_Parent()`. Boolean getters use `IsX()`. Simple owner-pointer accessors are just the name: `Host()`, `Scene()`, `Engine()`.
@@ -365,12 +316,13 @@ Scripts in `scripts/` are the only glue. Mode flags (`-Deps`, `-All`, `-Fresh`) 
 
 **Full reference: `deps/Dependencies.md`.** Every dependency's URL, clone folder, and pinned `ref` (tag / SHA / branch), plus the **direct-edge** dependency graph, live in one file: `deps/dependencies.json`. Nothing is duplicated in recipes, scripts, or CI — they all derive from it:
 - `deps/DepGraph.cmake` parses it into `DEP_URL_/DEP_FOLDER_/DEP_REF_/DEP_DEPENDS_<name>` vars + `sneeze_dep_closure()`; each `deps/<name>.cmake` reads those vars (no literal URLs/tags), and `deps/CMakeLists.txt` generates `add_dependencies()` from the graph.
-- `deps/DepVerify.cmake` (via `deps/verify.cmake -P`) is the one read-only checkout-vs-manifest gate, with **OFFLINE** (local, no network, runs on every build) and **FRESHNESS** (adds a `git ls-remote` branch-tip check, sync step only) modes. **Building never moves a checkout** — a mismatch halts the build naming the dep; only the scripts' `-Sync`/`--sync` fetches/checks-out/fast-forwards.
-- `-Verify`/`--verify` report statuses: `OK` / `BEHIND` / `MISMATCH` / **`STALE`**. `STALE` = own checkout fine but the built lib is out of date, for either of two reasons: (1) **a dependency in its closure is out of date** (derived purely from git state + the graph, no sidecar; the invariant is "a correct checkout implies it was built, because `-Sync` is the only clone-mover and it always rebuilds both configs"), or (2) **not built** — missing its `.dep-stamps/<dep>.done` in a config (a `-Sync` that failed partway, or a config never built). Reason (2) is checked only by `-Verify` (which passes both configs' stamp dirs to the gate); the OFFLINE build gate never checks it, so a normal build is never blocked by a not-yet-built dep. Either reason exits non-zero.
-- `-Sync`/`--sync` is the one clone-mover and does the whole catch-up: it moves out-of-date checkouts, then **rebuilds in BOTH Debug and Release** every in-scope dep that moved, is **missing a build stamp**, or **transitively depends on any dep being rebuilt** (rebuilding a dep invalidates its dependents' cached libs; checkout is shared across configs; the two build trees are not). With `-Only <dep>`, scope is that dep **and its dependents** (never its dependencies). The rebuild set is scrubbed in both configs **up front**, so a build that fails partway leaves honest "not built" state and re-running `-Sync` **resumes** (rebuilds only what is still unbuilt); this also means the first `-Sync` builds any config never built.
+- `deps/DepVerify.cmake` (via `deps/verify.cmake -P`) is the one read-only checkout-vs-manifest gate, with **OFFLINE** (local, no network, runs on every build) and **FRESHNESS** (adds a `git ls-remote` branch-tip check, sync step only) modes. **Building never moves a checkout** — a mismatch halts the build naming the dep; only the scripts' `-Sync`/`--sync` fetches/checks-out/fast-forwards. A branch checkout that descends from its remote-tracking tip (commits made in the clone, not yet pushed) is **`AHEAD`**: the gate warns and builds, `-Verify` reports it without failing, and `-Sync` leaves it alone. `-Sync` never resets local commits away: it fast-forwards a branch, leaves an ahead or diverged one as-is with a warning, and resets a shallow clone that cannot fast-forward only when it holds no commits beyond the tip it last fetched (an upstream rewrite).
+- `-Verify`/`--verify` report statuses: `OK` / `AHEAD` / `BEHIND` / `MISMATCH` / **`STALE`**. `STALE` = own checkout fine but the built lib is out of date, for either of two reasons: (1) **a dependency in its closure is out of date** (derived purely from git state + the graph, no sidecar; the invariant is "a correct checkout implies it was built, because `-Sync` is the only clone-mover and it always rebuilds both configs"), or (2) **not built** — missing its `.dep-stamps/<dep>.done` in a config (a `-Sync` that failed partway, or a config never built). Reason (2) is checked only by `-Verify` (which passes both configs' stamp dirs to the gate); the OFFLINE build gate never checks it, so a normal build is never blocked by a not-yet-built dep. Either reason exits non-zero.
+- `-Sync`/`--sync` is the one clone-mover and does the whole catch-up: it moves out-of-date checkouts, then **rebuilds in BOTH Debug and Release** every in-scope dep that moved, is **missing a build stamp**, or **transitively depends on any dep being rebuilt** (rebuilding a dep invalidates its dependents' cached libs; checkout is shared across configs; the two build trees are not). With `-Only <dep>`, scope is that dep **and its dependents** (never its dependencies): no checkout outside it moves, and the rebuild's deps configure gets `SNEEZE_VERIFY_SCOPE` (the rebuild set), so `sneeze_verify_scope` gates only those deps and what they build against instead of `sneeze_verify_all` (the variable is dropped from the cache after the configure). The rebuild set is scrubbed in both configs **up front**, so a build that fails partway leaves honest "not built" state and re-running `-Sync` **resumes** (rebuilds only what is still unbuilt); this also means the first `-Sync` builds any config never built.
 - Workflow: pull Sneeze → `-Verify`/`--verify` (networked staleness report) → `-Sync`/`--sync` if stale → build normally (offline gate).
 - `tools/DepGraph/depgraph.py` (stdlib, read-only) is the emitter/reporter: `order`, `pin <dep>`, `closure <dep>`, `dependents <dep>` (transitive dependents = what `-Sync` rebuilds), `why <dep>`, `validate`. CI adds `scripts/ci-dep-fingerprint.sh` (transitive fingerprint → `actions/cache` key) and `scripts/ci-tier-matrix.py` (longest-path layers → GHA matrices), gated by a `plan` job.
 - **Cascade covers the WHOLE rebuild set, not just what moved (failed-resume correctness).** `-Sync`'s rebuild set is computed (moved-closure + missing-stamp), then **expanded by the transitive dependents of the entire set** (PS `Invoke-Sync` builds `$need`, then `$expanded` via `Get-DepDependents`; bash `invoke_sync` mirrors with `dep_dependents`). Rationale — a checkout can move in a `-Sync` that crashes before building; on the resume run that dep is already at the pin (NOT "moved this run"), so cascading only from *moved* deps would miss dependents whose `.done` stamp survived. Expanding from the whole rebuild set means rebuilding a dep for ANY reason (moved OR missing-stamp) drags its dependents. Concrete incident that drove the fix: `halogen` was skipped after `anari-sdk` moved in a crashed first `-Sync` and was rebuilt-for-missing-stamp in the resume run; it had to be forced once via `-Only halogen -Sync -Rebuild`. Dependents of an in-scope dep are themselves in scope, so the cascade never escapes `-Only`.
+- **Stamp invalidation (`Update-DepStamps`, `scripts/dep-sync.ps1`) runs only on non-Sync deps builds (`-Deps`, `-Only` without `-Sync`).** It drops a dep's `.done` when its recipe (or sidecar) is newer than the stamp, or when `deps/CMakeLists.txt` changed. The CMakeLists check compares a hash of the file with the `SNEEZE_DEPS` list stripped (`CMakeLists.hash` beside the stamps), so adding or removing a dep never rebuilds the others; with no hash recorded it falls back to the file's time. `-Sync` never consults it. The bash build has no CMakeLists check.
 - **Scrub is by manifest FOLDER, not dep key.** The install tree lives at `libs/<Folder>` (the manifest `folder`, e.g. `sneeze-sdk → SneezeSDK`), never `libs/<key>`. PS `Remove-DepStateAt` and `Remove-DepState` resolve it via `Get-DepPin`; bash `remove_dep_state` and the inline `invoke_sync` scrub use the `dep_folder` helper. (Before this fix the scrub used the key, so it was a no-op for the ~13 deps whose folder≠key — a full rebuild wasn't truly clean.) Cosmetic note: header-only deps (SneezeSDK) install into `libs/<Folder>/install/include` via `copy_directory`, which rewrites the header files but never recreates the top `<Folder>` dir, so that folder's mtime can look stale after a reinstall even though the contents are fresh — not a stale build.
 - **README is current** (reconciled this session against the manifest + scripts + tree): dependency table with all 23 deps and tag/branch/commit-tagged refs, a "Keeping dependencies in sync" section documenting `-Verify`/`-Sync`/statuses, Python-required-by-scripts prereq, single-`SneezeTest`-exe test invocation (suite flags `--wasm`/`--spv`/…), the current `src/` tree (`sneeze/`, `context/`, `deps/`, `persona/`), and the note that the curated `docs/` wiki has moved out to `MetaversalCorp/SneezeDoc`.
 
@@ -383,9 +335,10 @@ Refs below are copied from `deps/dependencies.json` (the authoritative source �
 | Dependency | Ref | Purpose |
 |------------|-----|---------|
 | ANARI-SDK | next_release (branch) | Rendering abstraction API |
-| Halogen | v1.1.21 (tag, Metaversal) | ANARI device on Filament |
-| Filament | v1.71.0.mv.3 (tag, Metaversal fork) | PBR rendering engine |
+| Halogen | v1.1.31 (tag, Metaversal) | ANARI device on Filament |
+| Filament | v1.71.0.mv.7 (tag, Metaversal fork) | PBR rendering engine |
 | Vox | main (branch, Metaversal) | GPU compute dispatch (Vulkan/DX12/Metal) |
+| Eclips3 | main (branch, Metaversal) | Geometry and time library (`Eclips3::Eclips3`, config package, no deps); the engine's geometry types (`Types.h`) |
 | SPIRV-Headers | vulkan-sdk-1.4.341.0 (tag) | SPIR-V spec headers (dep of SPIRV-Tools) |
 | SPIRV-Tools | vulkan-sdk-1.4.341.0 (tag) | SPIR-V validation |
 | SPIRV-Cross | vulkan-sdk-1.4.341.0 (tag) | SPIR-V cross-compiler (used by Vox) |
@@ -400,13 +353,12 @@ Refs below are copied from `deps/dependencies.json` (the authoritative source �
 | FreeType | VER-2-13-3 (tag) | Font rasterization (dep of RmlUi) |
 | fastgltf | v0.9.0 (tag) | glTF/GLB parser (C++17, static lib) |
 | libwebp | v1.5.0 (tag) | WebP image decoder (clone/install dir is `webp`) |
-| SneezeSDK | main (branch, Metaversal) | Wasm guest SDK C headers (header-only) |
+| SneezeSDK | v0.3.0 (tag, Metaversal) | Wasm guest SDK C headers (header-only) |
 | asio | asio-1-30-2 (tag) | Standalone networking (used directly by NETWORK's SOCKET; also dep of socketio/RMAP) |
 | websocketpp | 0.8.2 (tag) | WebSocket client on asio (used directly by NETWORK's SOCKET; also dep of socketio/RMAP) |
 | socket.io-client-cpp | 3b7be7e… (commit) | Socket.IO client (dep of RMAP) |
 | RMAP | main (branch, Metaversal) | Realtime model-access/networking (`RMAP::RMAP`) |
 | Map | main (branch, Metaversal) | C++ library on RMAP (`Map::Map`) |
-
 Build-time tools required: CMake 3.20+, C++17 compiler, Rust/Cargo (Wasmtime), Python 3 (**required by the build scripts themselves** — the manifest/`depgraph.py` tooling runs on every invocation — and by glslang codegen), Go + NASM (BoringSSL on Windows), Git.
 
 ## Known Gotchas
@@ -420,11 +372,12 @@ Build-time tools required: CMake 3.20+, C++17 compiler, Rust/Cargo (Wasmtime), P
 - **VS Dev Shell clobbers PATH.** Re-merge user PATH entries in PowerShell profile after dev-shell init.
 - **Orbit trail rendering.** ANARI `"curve"` geometry renders as thick PBR-lit tubes. Planned: unlit/emissive material, camera-distance radius scaling.
 - **NetworkTest snapshot-accessor timing (was the "cache-reload cluster").** `FILE`'s `IsReady`/`IsServedFromCache`/`IsHashed`/`Hash`/`ReadData` read snapshot fields populated only by the async `Fetch_Complete`→`SnapshotFinal`; a cached/ready re-open routes through an async notify-only `ASSET_FETCH` job. Any test asserting those accessors must `listener.WaitFor(...)` first. The historical "6 failing" cluster was this timing artifact in the tests, now fixed — not an engine defect.
+- **Bounds (Dean, 2026-12-13: definitive).** A terrestrial or physical bound is a box standing on the object's origin: the origin sits at the bottom of the box, in the middle of X and Y, so the box reaches from -X/2 to +X/2, -Y/2 to +Y/2, and 0 to Z. X and Y are full widths, Z the full height. A celestial bound is different: three semi-axes about the origin (a body's is its atmosphere). The compositor's `Bound_Box_Radius` is the radius about the origin that holds the box; `Scene.md` and the MSF_Map_Db docs say the same. Anything that reads a terrestrial or physical bound otherwise is a bug.
 - **On-disk cache layout.** `Root/<Persistent|Transitory/v<hex>>/<persona>/<fp2>/<fp22>/<container>/<Network|Storage|Console>/…`; org-scoped Storage sits at `<persona>/<fp2>/<fp22>/Storage`. Persona segment is never empty (defaults to `000000000000`). `Transitory/s<hex>` is the per-session permanent root used only by incognito contexts — empty under normal browsing, scrubbed on clean shutdown. The network singleton's reset/staleness record lives in a single engine-wide file `network_reset.json` directly at the engine cache **root** (`<sPath_Root>/network_reset.json`, the path passed to `NETWORK::Initialize`) — holding `nAssetIx_Next`, the global stale-floor timestamp `sTime_Stale`, and the per-primary-container `resets` map. See the Item 2 detail for the full model.
 
 ## Test Suites
 
-All suites compiled into a single `SneezeTest` executable. Suite flags: `--wasm`, `--chrono`, `--spv`, `--xr`, `--net`, `--ui`, `--capture`, `--compute`, `--vox`, `--jws`, `--network`, `--storage`, `--console`. No flags = run all. `--help` lists suites. The `--chrono` suite (`tests/ChronoTest.cpp`, WASM-gated) unit-tests the host clock/civil logic (`src/deps/wasm/Chrono.*`) behind the guest CHRONO/PERFORMANCE facades and the `WASM_TIMERS` scheduler (arm/claim/complete/clear/drain) directly, with no WASM store.
+All suites compiled into a single `SneezeTest` executable. Suite flags: `--wasm`, `--chrono`, `--spv`, `--xr`, `--net`, `--ui`, `--capture`, `--compute`, `--vox`, `--jws`, `--network`, `--storage`, `--console`, `--gltf`, `--tileset`, `--url`, `--camera`. No flags = run all. `--help` lists suites. The `--chrono` suite (`tests/ChronoTest.cpp`, WASM-gated) unit-tests the host clock/civil logic (`src/deps/wasm/Chrono.*`) behind the guest CHRONO/PERFORMANCE facades and the `WASM_TIMERS` scheduler (arm/claim/complete/clear/drain) directly, with no WASM store.
 
 The JWS suite resolves its certs directory at build time via the `SNEEZE_TEST_CERTS_DIR` compile definition (CMake `target_compile_definitions`, default `tests/certs`, overridable by `argv[1]`), so `--jws` passes from any working directory. The CMake-generated `Sneeze.sln` carries the define; the hand-maintained `msvc/` project does not.
 
@@ -480,35 +433,9 @@ builds\windows-x64\install\release\bin\SignMsf.exe --verify <name>.msf --trust t
 
 A good sign prints `Signed <out> (<n> bytes)`; a good verify prints `Signature:   VERIFIED` and dumps the cert chain + payload. Always verify after signing.
 
-## Examples Suite (fabric authoring tutorials)
+## Engine features from the examples work
 
-> **HANDED OFF + REMOVED FROM THIS REPO.** The examples effort has been handed to another team member, and the in-repo `examples/` tree no longer exists here. Everything below documents work that is now out of this repo's scope; the engine-side features it drove (documented under "Engine features landed to support the examples") did land in Sneeze and are committed. This whole section is flagged for removal in the joint `project.mdc` cleanup. The engine-features subsection should be kept (relocated) — the tutorial narrative should not.
-
-A progressive, copy-and-edit set of runnable fabric examples that accompanies the seven `docs/guides/authoring-*.md` pages. Motivated by two pieces of feedback on the original wiki: (a) the docs were hard to find, and (b) they were hard to follow and needed explicit examples a reader could copy and edit. This is a deliberately slow, arduous effort for Dean (he budgeted ~1 hour per example and expects worse); the intent is to go basic-to-complex, one example at a time. Example 01 was expensive largely because it doubled as foundation-laying (the engine features below plus establishing the README voice/conventions); subsequent examples should go faster.
-
-**Repo layout.** `examples/` at the repo root, one numbered folder per example (`examples/01-stool/`). Each example folder holds the fabric source (`<name>.json`) plus a `README.md` walkthrough. Shared, reusable assets live in `examples/assets/` (the GLB models) and modules are referenced under a shared `examples/wasm/` (the stock `map.wasm`). The 5 shared GLBs are `Stool.glb`, `Tin.glb`, `Container.glb`, `Bucket.glb`, `Crate.glb`.
-
-**URL / deploy convention.** URL root is `https://cdn.rp1.com/sneeze/examples/`. Fabrics are deployed **flat at the examples root** (e.g. `https://cdn.rp1.com/sneeze/examples/stool.json`) — the deployed URL does **not** mirror the numbered repo folder (`01-stool/`). Shared `assets/` and `wasm/` sit as siblings at that examples root, so a fabric at the root references `assets/Stool.glb` and `wasm/map.wasm` as simple folder-relative paths.
-
-**Asset pipeline (documented for reuse).** The 5 GLBs were built from CC0 downloads (unpacked glTF 2.0 or OBJ) entirely via `npx` (Node 22, no global installs): `gltf-pipeline` packs an unpacked `.gltf`+`.bin`+textures into a single `.glb`; `obj2gltf -b` converts an OBJ (crate). Then a `sharp`-based optimizer downscales textures to 1024px max and re-encodes (JPEG q80 for color/metallic-roughness, PNG kept for normal maps), yielding ~90-97% size reduction (e.g. Stool 41.8MB -> 1.35MB). FoodContainer4's body used `KHR_materials_transmission` (rendered clear) so the transmission extension was stripped and the material set to OPAQUE. Sneeze's stb-based decoder only accepts jpeg/png (no KTX2).
-
-**Example 01 (`examples/01-stool/`).** `stool.json`: map-managed, `container` `"example-stool"`, empty `services`, one module `wasm/map.wasm` (no `hash` — hashing deferred to a later example), and a single-node `data` tree: one physical node `Head.Self = "P-?"` named `"Stool"` with `Resource.sReference = "assets/Stool.glb"`. `README.md`: beginner-facing walkthrough (plain language, why/what/how, every field explained; house style for these docs = no newline mid-sentence/paragraph, ASCII only, no smugness). Confirmed rendering live. Wiki pages added: `docs/examples/index.md` (the Examples index) and `docs/examples/01-stool.md` (the per-example page, front-matter `verified: 10a5afd`, cross-linked to the authoring guides, links back to the repo source folder for copy/edit). `docs/Home.md` gained a `### 6. Examples` section and an examples pointer in the "Choose your path" authoring bullet (addressing the discoverability complaint). The five documentation tiers in `docs/STYLE.md` were left as-is; Examples is a new sixth grouping on Home only.
-
-**Example 02 (`examples/02-stool-and-bucket/`) — DONE.** `stool-and-bucket.json`: same map-managed shape as 01, `container` `"example-stool-bucket"`, and a small **tree** — the Stool (`P-?`) is the root with `Children`: a Bucket (`P-?`, `Transform.Position [0.0, 0.428, 0.0]`) and three **spot** lights (`L-?`, `bType: 4`) Key/Fill/Rim, each with `Position`, `Rotation` (aim), `fBrightness`, and a cone (`fOpeningAngle`/`fFalloffAngle`). Teaches three new ideas: `Children` (the scene as a tree), `Transform` placement, and authoring your own lights. `README.md` in the house voice; wiki page `docs/examples/02-stool-and-bucket.md` added (front-matter `verified: afe1ecd`, `nav.prev: 01-stool.md`) and wired into `docs/examples/index.md` (item 2), `docs/Home.md` (`### 6. Examples` bullet), and Example 01's `nav.next` + footer. A warning-sign emoji (⚠️ = U+26A0 U+FE0F, valid UTF-8) was added to the heading of every "This is not the preferred way..." section across both example READMEs and both wiki pages (Dean's request; he confirmed a UTF-8 emoji in the docs is fine). Deferred for 02: a preview screenshot in the README (parked until spot-light rendering is fixed).
-
-**Example 03 (`examples/03-signing/`) — DONE (topic changed from the old plan).** The old "Example 03 = attach a separate fabric as a child" plan was **renumbered to Example 04**; Example 03 is now **"Publishing a Signed Spatial Fabric."** It **reuses Example 02's exact scene** (stool + bucket + three spot lights, Z-up values) with **no scene change** — the two new ideas are (1) pinning the module with a `hash` and (2) signing the fabric into a `.msf`. Files: `signed-stool-and-bucket.json` (payload = Example 02 scene + `container` `"example-signed"` + module `hash`), `signed-stool-and-bucket.msf` (the **real** signed artifact, 5041 bytes), plus a companion `building-signmsf.md`. Module hash = `sha256-96d4c0b6f98adb9819e1f242aa6664d7bd825025dc0159b1ca4420ea08e6c857` (the stock `map.wasm`). SRI form is `sha256-<lowercase hex>`, **case-sensitive**, engine accepts sha256/384/512 (verified against `Fabric.cpp` `ParseSriHash` + `Asset.cpp` `ComputeFileHash`); PowerShell gen: `"sha256-" + (Get-FileHash -Algorithm SHA256 map.wasm).Hash.ToLower()`.
-
-- **Signing-tool reframe (Dean's key decision this session).** `SignMsf` (source `tools/SignMsf/`) is the reference implementation, but **Artemis has the identical signing/verifying built in** — verified live: `Artemis.exe --sign --payload ... --key ... --cert ... --chain ... --out ...` and `Artemis.exe --verify ... --trust ...`. IMPORTANT asymmetry: Artemis **requires an explicit `--sign` flag** to enter CLI mode (without it, it launches the GUI — this bit me twice before I read `Artemis/src/cli/MsfCli.cpp`); `SignMsf` **infers** signing from `--payload`+`--out` and needs no flag. Both produce byte-identical output. So the README/wiki **lead with Artemis** (the 99/100 authors who will never build from source), and the build-it-yourself recipe was split to a **second page** (`examples/03-signing/building-signmsf.md` + wiki `docs/examples/building-signmsf.md`).
-- **Naming exception (Dean, explicit):** it is OK to **name "Artemis" by name** in these example docs, as a reference to a freely-available useful tool (like git / python / cmake / rust / cargo / go / nasm) — a deliberate exception to the wiki `STYLE.md` "never name a specific browser product" rule, which otherwise still stands everywhere else in the wiki.
-- **Test credentials (dumped + verified generic, no Metaversal info).** `tests/certs/`: `provider-key.pem` (sign with), `provider-cert.pem` (leaf "Test Provider", embedded in the `.msf`), `ca-cert.pem` (root "OMB Test Root CA"; `--chain` when signing, `--trust` when verifying). All three certs were dumped to confirm they carry only generic "OMBI Test" / "Test Provider" identities.
-- **SignMsf build recipe (learned this session — the normal build does NOT build it, and neither does building Artemis).** From the Sneeze checkout root, two steps: `.\scripts\build-windows.ps1 -Fresh` (**only reconfigures the CMake tree; does NOT rebuild deps** — needed because a stale build tree did not know the `SignMsf` target) then `cmake --build builds\windows-x64\build --target SignMsf --config Release`. Output at `builds\windows-x64\install\release\bin\SignMsf.exe`. Linux/macOS: `./scripts/build-linux.sh --fresh` + `cmake --build builds/<platform>/build --target SignMsf --config Release`.
-- **Wiki + wiring.** `docs/examples/03-signing.md` (front-matter `verified: c9029f4`, `nav.prev: 02-stool-and-bucket.md`) mirrors the README: the ⚠️ warning moved to the **top** (trust computed-but-not-enforced, same pattern as 01/02), Step 3 "The signing tool" (Artemis + link to build page), Steps 4/5 sign/verify via Artemis, and — per Dean's later request — the **full 5041-byte base64 `.msf` blob** shown in Step 4 (spliced verbatim from the README line via PowerShell to avoid transcription error). `docs/examples/building-signmsf.md` created (front-matter `verified: c9029f4`, `nav.prev: 03-signing.md`, `sources` = the repo build page + `tools/SignMsf/main.cpp` + both build scripts). `docs/examples/index.md` item 3 blurb updated to "the browser's built-in signing"; `docs/Home.md` already listed 03. **Not yet committed** (Dean commits himself). `verified:` = `c9029f4` because HEAD has not advanced since the Z-up commit.
-
-**NOTICE (third-party attribution) reconciled — DONE.** Dean asked whether the project `NOTICE` file was current. Audited it against the 17 `deps/*.cmake` modules + the vendored `src/deps/stb/`. Added four missing entries: **FreeType** (FreeType License FTL / GPLv2 — statically linked by RmlUi, ships in the binary), **fastgltf** (MIT, by spnda), **simdjson** (Apache-2.0 — vendored + statically linked *inside* fastgltf per the `fastgltf.cmake` comment; a transitive-but-shipped dep, Dean OK'd keeping it), **stb_image v2.30** (Sean Barrett, public domain / MIT). Also **corrected jwt-cpp** attribution from `Daniel Thalhammer` -> **`Dominik Thalhammer`** (verified against the upstream `Thalhammer/jwt-cpp` LICENSE: "Copyright (c) 2018 Dominik Thalhammer"). No other direct dep is missing and none was removed. **Committed.**
-
-**GLB origins recentered to bottom-center (DONE).** All 5 shared GLBs were re-authored so each model's origin sits at its base (min.y = 0, centered in x/z) — Dean's rule that a physical object's origin belongs at its bottom. Done with a self-contained Node script (`e:\dev\gltf\_recenter.js`, no deps/network) that shifts each model's root-node transforms (BIN/geometry untouched); originals backed up to `e:\dev\gltf\_orig\`. Dean copied the recentered GLBs into `examples/assets/` and handles the CDN re-upload. Post-recenter heights (base->top): Stool 0.4281, Bucket 0.2031, Tin 0.0816, Container 0.1061, Crate 7.5594 (Crate ~26 m wide, not real scale — pre-existing). This is why Example 02's bucket sits at `y=0.428` (seat top = the stool's full height) with no half-height offset, and why its three lights rose 0.214 in `y` (their aim `Rotation`s were left unchanged, correct because light and target rose by the same amount).
-
-**Engine features landed to support the examples (all engine-side — require a Sneeze + Artemis rebuild to take effect):**
+The fabric-authoring examples (and the `docs/` wiki that held them) were handed to another team member and live outside this repo. The engine features they drove are here:
 
 1. **`P-?` auto-assigned node index.** `ComposeFromId` (`src/deps/wasm/HostFunctions.cpp`) now treats a `?` after the class dash (e.g. `"P-?"`) as the `OBJECTIX_IDENTITY` sentinel (`0x0000FFFFFFFFFFFF`, `include/Scene.h`). `CONTAINER::Node_Create` (`src/context/Container.cpp:253`) already resolves that sentinel to the next free per-container index (`++m_twObjectIx_Next`), composing it with the class. **Why:** node identity is scoped to its container (`m_umpNode` keyed by composed OBJECTIX), and a container's identity is persona + organization + container-name. Multiple **signed** fabrics can share one container, so hard-coded indices (`P-1`) across those fabrics would collide; `"P-?"` lets the engine hand out a unique index. Explicit numeric indices still work when you deliberately want to name a specific object. There is no clean string spelling of the sentinel other than `?` (the letter form only parses a literal number).
 
@@ -516,18 +443,11 @@ A progressive, copy-and-edit set of runnable fabric examples that accompanies th
 
 3. **Removed the model-less-physical box fallback.** `Compositor.cpp`: deleted the `else if (PHYSICAL && !action && !pModel)` branch that emitted a grounded `BOX_BUILD` (and its now-dead helper `ColorFromIndex`). A physical node with no loaded model now draws nothing (including transiently while a GLB streams in). Child traversal and real GLB mesh emission were outside the branch, so nothing else changed. **The rest of the box machinery is intentionally left as dead code** (Dean: "we can leave it") — `struct BOX_BUILD`, the `aBox` threading through `TraverseNode`, the `BOX_DATA` build loop, `RENDERER::SubmitBoxes`, the ANARI box geometry, and `GenerateUnitBox` (~190-200 lines across `Compositor.cpp`, `Viewport.h`, `AnariRenderer.{h,cpp}`, `UVSphere.cpp`).
 
-4. **`fColor` fixes (both approved by Dean; require rebuild).** (a) Lights default to **white** when `fColor` is unset: in `Compositor.cpp`, after `ColorFromPropertyFloat`, if `r==g==b==0` set them to `1.0` (this also fixes the broken plaza example in `authoring-static-scenes.md`, whose light set only `fBrightness` and would render black). (b) `fColor` is now authorable as an ordinary `0xRRGGBB` value — a decimal integer (e.g. `3368601`), a hex string `"0x336699"`, or `"#336699"`. The parser in `HostFunctions.cpp` reads the 24-bit int and `memcpy`s its bits into the `fColor` float field (the engine reads fColor's BITS, not its numeric value, as the colour); added `#include <cstring>`. **CORRECTION (2026-07-04): the original "verified via grep that no existing JSON relied on the old float-bits interpretation" claim was WRONG — it only covered in-repo JSON. The out-of-repo production fabrics (`E:\Dev\msf_convert\*.msf.json`) DID author `fColor` as legacy bit-floats (e.g. `6.29e-39`), and this parser change silently zeroed them to black (a sub-1.0 float casts to `(uint32)0`), causing the "dim planets" regression. Fixed by migrating that data to `"0xRRGGBB"` strings — see the World Coordinate System section below.**
+4. **`fColor`.** Lights default to white when `fColor` is unset. `fColor` is authored as `0xRRGGBB`: a decimal integer, `"0xRRGGBB"` or `"#RRGGBB"`; the parser stores the 24-bit value in the float field's bits (the engine reads the bits, not the number). Legacy bit-float values (e.g. `6.29e-39`) read as black; production fabrics were migrated to hex strings.
 
-5. **Spot-light support (engine builds clean; cone render was inert — now ROOT-CAUSED + FIXED 2026-07-07, see Parked).** The light-type enums were **renumbered and aligned** to `NONE=0, AMBIENT=1, DIRECTIONAL=2, POINT=3, SPOT=4` (POINT moved from 1 to 3). Added `kSPOT`, cone-angle fields (`fOpeningAngle`/`fFalloffAngle` -> `dOpeningAngle`/`dFalloffAngle`), spot direction derived from the node's world frame, an ANARI `"spot"` branch in `AnariRenderer.cpp`, and class-tagged `MAP_OBJECT_PROPERTIES`/`MAP_OBJECT_ORBIT` unions. Also `SetLights` (`AnariRenderer.cpp`) now marks the scene dirty when the light set's **contents** change (any field), not just its count — a correct fix, though NOT the spot-cone bug (authored lights never mutate at runtime). **Consequence — committing breaks lighting in every existing fabric:** the enum renumber (POINT 1->3) plus the white default means any fabric authored against the old numbers is misread. Dean's plan to minimize the broken window: **commit -> do the Y->Z-up conversion -> then rewrite ALL fabrics in one pass** covering both the new light numbering/values and Z-up. He will check in after a break to do this together.
+5. **Spot lights.** The node light enum (`MAP_OBJECT_TYPE_TYPE_LIGHT`, `include/Map_Object.h`) mirrors the renderer's `LIGHT_DATA::eTYPE`: `NONE=0, POINT=1, SPOT=2, POINT__DEPRECATED=3, SPOT__DEPRECATED=4` (ambient and directional are scene-global, not nodes). Cone fields are authored as `fAngleOpening`/`fAngleFalloff` (full cone, degrees; the compositor converts to radians); the spot aims along the node's local +X. Halogen `Light.cpp` passes Filament half-angles in radians (`outer = openingAngle / 2`, `inner = outer - falloffAngle`).
 
-**Parked / open:**
-- **Spot-light cone — ROOT-CAUSED + FIXED (2026-07-07), was two independent bugs.** The "cone inert through Halogen" symptom (a `"spot"` illuminating roughly omnidirectionally, `fOpeningAngle` ~40 deg vs ~7 deg looking identical) turned out to be **two** bugs, found by instrumenting Halogen's `Light::commitParameters` with a temporary `OutputDebugStringA` dump (subtype + incoming/computed cone values):
-  - **(1) Halogen units/half-angle bug (the actual cone-inert cause).** `deps/repos/Halogen/src/Light.cpp` converted the ANARI `openingAngle` **to degrees** (`* 180/Pi`) and passed the **full** angle to Filament's `spotLightCone(inner, outer)` — but Filament wants **radians** as **half-angles** (axis→edge, outer clamped to `π/2`). So any real cone (e.g. 53° = 0.927 rad) was handed to Filament as "53 radians", clamped to `π/2` → a 180° hemisphere → every opening angle looked the same/omnidirectional. Fix: `outerRad = openingAngle * 0.5`, `innerRad = openingAngle*0.5 - falloffAngle` (clamp ≥ 0), no degree conversion. Verified against `filament/.../LightManager.h:604-613` (radians, half-angles) and `khr_light_spot.json` (openingAngle = full cone, radians) and the Filament `lightbulb.cpp` sample Jonathan pointed at (`spotLightCone(M_PI/8, (M_PI/8)*1.1)`). **This is a genuine upstream Halogen bug — send the one-line fix to Jonathan.** The temporary logging was removed after confirming; only the cone-math fix remains in `Light.cpp`.
-  - **(2) Sneeze light-enum drift (why Dean's `bType:2` fabric rendered as a point).** The node/wire schema `MAP_OBJECT_TYPE_TYPE_LIGHT` (`include/Map_Object.h`) still carried the old `AMBIENT=1, DIRECTIONAL=2, POINT=3, SPOT=4` while the renderer enum `LIGHT_DATA::eTYPE` had been renumbered to `kPOINT=1, kSPOT=2, kPOINT__DEPRECATED=3, kSPOT__DEPRECATED=4`. `Type.bType` is read against the **node** enum, so authoring `bType:2` (intending kSPOT) meant `DIRECTIONAL`, which the compositor switch (only matched `SPOT`=4) sent to `default → kPOINT → "point"`. Fix: realigned the node enum to mirror `LIGHT_DATA::eTYPE` (`NONE=0, POINT=1, SPOT=2, POINT__DEPRECATED=3, SPOT__DEPRECATED=4`, dropping AMBIENT/DIRECTIONAL — those are scene-global now), and made the compositor switch fully explicit: `SPOT`/`SPOT__DEPRECATED`→kSPOT, `POINT`/`POINT__DEPRECATED`→kPOINT, anything else→kNONE (and not pushed into `aLight`). Existing production fabrics authored at `bType:3`/`4` still work via the `__DEPRECATED` values. Touched `include/Map_Object.h`, `src/sneeze/control/Compositor.cpp`, `src/context/scene/Scene.md`. **Verified live** — a `bType:2` spot now renders a real 53° cone (a crisp lit circle with a soft penumbra on the aimed cube face).
-- **Lightless-scene ambient / Halogen-Filament IBL — RESOLVED (2026-07-13).** This was previously parked on Jonathan Hale (no visible ambient fill at any `ambientRadiance`, cause unexplained). Dean reports lighting is now fully done and the lighting fixes are committed (git: `Lighting fixes ...`). The exact final mechanism is not captured here — if a future session needs the detail, read the current `Compositor.cpp`/`AnariRenderer.cpp` lighting path and the `Lighting fixes` commit rather than trusting the old parked notes above.
-- **Tooling — Cursor UTF-16 new-file write bug is still intermittently active** even after Dean updated Cursor. It silently wrote `docs/examples/index.md` and `docs/examples/01-stool.md` as UTF-16LE (an earlier `README.md` Write happened to come out clean). Keep byte-verifying writes (`ReadAllBytes`, check first bytes and no NUL) and re-encode to UTF-8-no-BOM via PowerShell `System.Text.UTF8Encoding($false)` when hit. NOTE (updated this session): it is no longer safe to assume `StrReplace` edits on existing UTF-8 files are unaffected — this session it flipped several `StrReplace` saves too (`EXAMPLES.md`, a wiki heading edit). Byte-verify after **any** write, not just new-file `Write`s. (2026-07-04 recurrence: it flipped the Example 03 `README.md` + `building-signmsf.md` and both wiki pages `docs/examples/03-signing.md` + `building-signmsf.md` to UTF-16LE — caught via `first8`/nulCount check and re-encoded each time. The one-line PowerShell re-encode used all session: `$t = [IO.File]::ReadAllText($p,[Text.Encoding]::Unicode); [IO.File]::WriteAllText($p,$t,(New-Object Text.UTF8Encoding($false)))`.)
-
-**Deferred / next:** a preview screenshot for Example 02's README (spot rendering now works — see the spot-cone fix in Parked — so this is unblocked); **Example 04** (attaching a separate fabric as a child — the topic bumped from the old Example 03 plan); Jonathan's answer on the ambient/IBL question (the spot-cone question is resolved — Sneeze now has the fix to send him). (Z-up conversion + light renumber + docs committed + pushed as `c9029f4` — see the World Coordinate System section below. **Example 03 signing/hashing is DONE** — see the Example 03 entry above; hashing and signing are now covered there, so future examples no longer owe them.)
+**Tooling: the Cursor UTF-16LE write bug** still turns up now and then, on new files and on edits. Byte-verify every written file (no NULs, no BOM); re-encode with `[IO.File]::WriteAllText($p, [IO.File]::ReadAllText($p, [Text.Encoding]::Unicode), (New-Object Text.UTF8Encoding($false)))`.
 
 ## World Coordinate System — Z-up Conversion (COMPLETE — engine, data, docs, and the signed-fabric recompose are all done and committed)
 
@@ -544,26 +464,26 @@ The Z-up effort is complete and committed; the former living working doc (`E:\De
 **Phase 1 — engine C++/.h rewrite (DONE, Debug build clean, verified live).** Every seam rewritten to intrinsic Z-up: `Compositor.cpp` camera orbit (azimuth sweeps XY, elevation lifts +Z), camera `up = (0,0,1)`, pose-seed (look dir = pose quat * (1,0,0); `Phi=asin(-dz)`, `Theta=atan2(-dy,-dx)`), spot default dir `(1,0,0)`, spot live aim = world-frame column 0 (local +X), billboard world-up `(0,0,1)`; `Map_Object.cpp` orbit in local XY plane `(dLX,dLY,0)` + celestial spin about +Z; `UVSphere.cpp` sphere poles on ±Z; `GltfMesh.cpp` `Rx(+90)` composed ahead of placement at import (D2); `AnariRenderer.cpp` fallback key light dir `{-0.4,-0.3,-1.0}` (down -Z). `GenerateUnitBox` correctly needs no change (cube maps onto itself under Rx90; box producer branch already deleted). Also fixed during Phase 1 testing: horizontal mouse-drag was inverted (`Viewport.cpp` `m_dTheta -= nDX`); and a UV-sphere inside-out/backwards-spin bug — normals must be `(x, -sinφsinθ, cosφ)` i.e. `(x,y,z)->(x,-z,y)`, a proper rotation; a bare Y/Z swap is a reflection that inverts winding.
 
 **Phase 2 — data (DONE).** Out-of-repo production fabrics live in `E:\Dev\msf_convert` (Dean edits there, then signs + publishes to CDN); conversion scripts (`convert_zup.py`, `camera_calc.py`, `fcolor_migrate.py`) live there too.
-- **Transforms + lights converted** (out-of-repo set): `convert_zup.py` applies `Rx(+90)` to Position/Rotation `(x,y,z)->(x,-z,y)` and Scale/Bound.Max `(w,h,d)->(w,d,h)`. Light `bType` bumped to the new enum (POINT 1->3), light transforms converted. `artemis` camera pose done by hand (`camera_calc.py`) because the pose-seed forward vector changed -Z -> +X (not a plain swap). Converted: just-earth, earth-system(.BAK), solar-system, artemis, artemis-logo, dfw. No-change: empty, panel, dave. Verified live per-fabric.
-- **`fColor` "dim planets" bug (root-caused + fixed this session).** After conversion, solar-system planets/trails were uniformly dim from ALL angles. Debugged **by logging only** (Dean's hard rule — no armchair theorizing): temporary `LIGHTDBG`/`SPHEREDBG` blocks showed the sun light correct (`POINT I=0.09` at origin) but every sphere `rgb(0,0,0)`. Empirical bisection (`git stash` -> still broken; `git checkout afe1ecd` -> perfect) pinned the regression to commit `b3d15ea`, whose `fColor` parser rewrite casts a JSON number to `uint32` — zeroing legacy bit-float colors (`6.29e-39 -> 0`). Dean chose **data migration** (not a parser change): `fcolor_migrate.py` rewrites any `fColor < 1.0` as a `"0xRRGGBB"` hex string (packs float32, reads bits, masks 24). Migrated 5 files (just-earth 2, earth-system 4, earth-system.BAK 4, solar-system 33, artemis 33); decoded colors sane (Sun `0xFFDD66`, Earth `0x4488FF`, Mars `0xFF6644`). The temporary debug logging was then removed from `Compositor.cpp`.
+- **Transforms + lights converted** (out-of-repo set): `convert_zup.py` applies `Rx(+90)` to Position/Rotation `(x,y,z)->(x,-z,y)` and Scale/Bound.Max `(w,h,d)->(w,d,h)`. Light `bType` bumped to the new enum (POINT 1->3), light transforms converted. One production fabric's camera pose was done by hand (`camera_calc.py`) because the pose-seed forward vector changed -Z -> +X (not a plain swap). Converted: just-earth, earth-system(.BAK), solar-system, dfw, and two branded production fabrics. No-change: empty, panel, dave. Verified live per-fabric.
+- **`fColor` "dim planets" bug (root-caused + fixed this session).** After conversion, solar-system planets/trails were uniformly dim from ALL angles. Debugged **by logging only** (Dean's hard rule — no armchair theorizing): temporary `LIGHTDBG`/`SPHEREDBG` blocks showed the sun light correct (`POINT I=0.09` at origin) but every sphere `rgb(0,0,0)`. Empirical bisection (`git stash` -> still broken; `git checkout afe1ecd` -> perfect) pinned the regression to commit `b3d15ea`, whose `fColor` parser rewrite casts a JSON number to `uint32` — zeroing legacy bit-float colors (`6.29e-39 -> 0`). Dean chose **data migration** (not a parser change): `fcolor_migrate.py` rewrites any `fColor < 1.0` as a `"0xRRGGBB"` hex string (packs float32, reads bits, masks 24). Migrated 5 files (just-earth 2, earth-system 4, earth-system.BAK 4, solar-system 33, a branded production fabric 33); decoded colors sane (Sun `0xFFDD66`, Earth `0x4488FF`, Mars `0xFF6644`). The temporary debug logging was then removed from `Compositor.cpp`.
 - **Git-recovery lesson:** a VS **undo after `git stash pop`** walked `Compositor.cpp` back past the Z-up work (reverted camera to Y-up -> all fabrics vertical). Recovered the one file from the dropped-stash commit (`git checkout <dropped-stash-sha> -- <path>`; the SHA is printed by `stash pop`; a dropped stash is a dangling commit). **Never VS-undo after a stash pop.**
 - **Example fabrics (DONE, in repo):** `01-stool` no change (no transform). `02-stool-and-bucket` — bucket `[0,0.428,0]->[0,0,0.428]`; three spot lights re-positioned (`Rx90`) and re-aimed with fresh quaternions preserving each world aim under the new +X-forward spot convention (old world aim `R*(0,0,-1)` -> `Rx90` -> shortest-arc quat from `(1,0,0)`).
 - **Framing observation (DEFERRED to camera-movement rework):** GLB models are bottom-origined (feet at Z=0), so all geometry sits in +Z, but the auto-frame targets the origin — content fills only the upper half and clips at the close default distance. Proper fix later: frame on the content's world AABB center/extent. Dean deferred it (moving the camera back now hurts other fabrics).
 
 **Phase 2 status (2026-07-04 — all three DONE):**
 1. **WASM generator (solar_system) — DONE.** `gen_solar_system.py` Z-up->Y-up swaps removed, `gen_moons.py` deleted (dead code), `src/*.rs` regenerated, `solar_system.wasm` rebuilt by hand via cargo (`cargo build --target wasm32-unknown-unknown --release --target-dir target`; a build-how-to comment was added to the top of each `lib.rs`), `tests/data/solar-system.{json,msf}` updated + re-signed + tested live. Also (this session earlier): the `map.wasm` scene path was made generic — the module now reads its scene from a configurable path within `data` (fabrics use `data.scene`) instead of assuming the scene sits directly at `data`; touched `HostFunctions.cpp`, `Wasm_Store.cpp`, `tests/wasm/map/src/lib.rs`, and all map-managed fabrics (`hash: sha256-96d4c0b6...`). The `solar_panel` crate + `tests/data/solar-panel.*` were DELETED (Dave's redundant solar_system-plus-panel clone); the standalone `panel` crate stays.
-2. **Re-sign the `.msf` artifacts — DONE for the fabrics that needed it.** Signed + verified via `SignMsf.exe` into `E:\Dev\msf_convert\`: `artemis-logo.msf`, `earth-system.msf`, `artemis.msf` (note: the container INSIDE `artemis.msf.json` is `solar-system` — intentional), plus `solar-system.msf` signed earlier the same day. **`earth.msf` was SKIPPED** — it is a very old map-service-descriptor format (plain unsigned 366-byte JSON: `map.sConnect`/`sService`/`sNamespace`/`sRootUrl` pointing at a live `MVIO` map service), carries no coordinates/lights/colors, so nothing to convert. That is "3 of 5 done, 2 of 5 not needed" (earth = old format; solar-system = done earlier). Dean handles the CDN upload of the signed files.
+2. **Re-sign the `.msf` artifacts — DONE for the fabrics that needed it.** Signed + verified via `SignMsf.exe` into `E:\Dev\msf_convert\`: `earth-system.msf` and two branded production fabrics, plus `solar-system.msf` signed earlier the same day. **`earth.msf` was SKIPPED** — it is a very old map-service-descriptor format (plain unsigned 366-byte JSON: `map.sConnect`/`sService`/`sNamespace`/`sRootUrl` pointing at a live `MVIO` map service), carries no coordinates/lights/colors, so nothing to convert. That is "3 of 5 done, 2 of 5 not needed" (earth = old format; solar-system = done earlier). Dean handles the CDN upload of the signed files.
 3. **Docs/wiki Z-up pass — DONE.** Full sweep of `docs/`: a "The coordinate frame" section was added near the top of `docs/guides/authoring-scene-reference.md` (states RH Z-up as current fact, +X/+Y/+Z, identity orientation faces +X / top +Z for camera + spot/directional lights, glTF imported-Y-up-then-rotated); coordinate values fixed across the guides (`first-fabric`, `static-scenes`, `dynamic-scenes`, `msf-and-signing` cameras at `[-8,0,2]` etc., objects on ±Y with an identity camera — see judgment call below) and `api/viewport/RENDERER.md` starless-fallback directional vector corrected to `{-0.4,-0.3,-1.0}`. Only surviving "Y-up" text is the intentional, correct statement that glTF/GLB files are authored Y-up per their format spec. Also fixed a **non-Z-up doc gap**: `docs/api/viewport/RENDERER.md` + `docs/systems/viewport.md` `LIGHT_DATA` now document `kSPOT`/`kNONE` and the spot aim (`dirX/Y/Z`) + `dOpeningAngle`/`dFalloffAngle` fields, matching `LIGHT_DATA` in `src/context/viewport/Viewport.h`. **Judgment call (Dean approved "Option A"):** teaching examples use an identity-rotation camera looking +X with side objects placed on ±Y (keeps `rotation [0,0,0,1]` and demonstrates the identity convention), rather than a rotated camera with X-axis objects.
 
 **COMMITTED + PUSHED (2026-07-04, commit `c9029f4` on `main`, pushed to origin/main).** One commit captured all of it: the Z-up engine conversion (Phase 1), the Z-up example + test fabrics, the generic map.wasm `data.scene` path, the `solar_panel` removal, the regenerated solar_system wasm, and the full docs Z-up sweep (63 files, +949/-5023). `Compositor.cpp` was committed **clean** — the temporary `LIGHTDBG`/`SPHEREDBG` logging was removed and the sun intensity restored to `0.09` (it had been left staged at the `9.0` debug value; caught + unstaged before commit). The old `Console work in progress` and `Network stuff` stashes (both pre-dated the network rearchitecture, ~6-7 weeks old, wouldn't apply) were **cleared** with `git stash clear`; a dropped Z-up-debug stash (`707d8b36 "On main: z-up work + light debug logging"`) survives only as an unreferenced dangling commit and self-GCs.
 
 **Status (all resolved as of 2026-07-13):**
-- **Signed-fabric recompose — DONE.** The 3 signed msf fabrics (`artemis-logo`, `earth-system`, `artemis`) were recomposed the way Dean wanted.
+- **Signed-fabric recompose — DONE.** The 3 signed msf fabrics (`earth-system` and the two branded ones) were recomposed the way Dean wanted.
 - **Examples — HANDED OFF** to another team member and removed from this repo (see the Examples Suite banner above). Example 04 and any further examples are that team member's scope now.
 - **Lighting — DONE.** Both items previously parked on **Jonathan Hale** (spot-light cone through Halogen; lightless-scene ambient/IBL fill) are resolved; lighting fixes are committed (git: `Lighting fixes ...`).
 - The `docs/` wiki has moved out of this repo to `MetaversalCorp/SneezeDoc`; the in-repo `verified:`/DocDrift maintenance loop no longer applies here. Fork-only guides remain at `docs/guides/dgx-spark.md` and `docs/guides/fork-sync.md`.
 
-## Date, Time & Timers — WASM guest clock + scheduler (CHRONO / MOMENT / PERFORMANCE / TIMER) — CODE COMPLETE (release commit in progress)
+## Date, Time & Timers — WASM guest clock + scheduler (CHRONO / MOMENT / PERFORMANCE / TIMER)
 
 A new WASM guest-facing API for wall time, monotonic time, calendar values, and scheduled callbacks, plus the host-side clock/civil logic and a dedicated timer agent pool. Code complete across the engine and all three SDKs; `--chrono` host suite + `testapi.wasm` guest tests pass. Being committed/pushed across five repos as this is written.
 
@@ -587,15 +507,15 @@ A new WASM guest-facing API for wall time, monotonic time, calendar values, and 
 - Getters/setters use **`int32_t`** at the interface (to carry JS-`Date` rollover: `Month_Set(13)`, `Date_Set(0)`, negatives); underlying storage stays native narrow types. (Dean noted 13 fits a `uint8_t` — the width is purely for rollover/negative inputs, accepted.)
 
 ### Host implementation — `src/deps/wasm/Chrono.{h,cpp}` (free functions in `namespace SNEEZE::DEP`)
-- C++17 `std::chrono` for wall + monotonic clocks. Wall clock: `GetSystemTimePreciseAsFileTime` (Windows) / `clock_gettime(CLOCK_REALTIME)` (POSIX). Monotonic: `std::chrono::steady_clock` via `SteadyNow100()`.
+- C++17 `std::chrono` for wall + monotonic clocks. Wall clock: `GetSystemTimePreciseAsFileTime` (Windows) / `clock_gettime(CLOCK_REALTIME)` (POSIX). Monotonic: `std::chrono::steady_clock` via `Steady_Now()`, in 100 ns (`dntx`).
 - Civil breakdown/format/parse from scratch on top of C stdlib: per-OS `gmtime_s`/`localtime_s`, `mktime`/`_mkgmtime`, `strftime`/`sscanf`. **Cross-platform; no IANA tz** (OS local only — accepted). All civil logic is host-side; MOMENT just caches the filled struct.
 - **Why the file is named `Chrono` even though it also holds PERFORMANCE code:** mirrors C++ `<chrono>` (which groups wall + monotonic + calendar); the two share epoch/civil helpers. Dean confirmed keeping `Chrono` (rejected `Time.h`/`Clock.h` — `Time.h` risks header collisions). **Naming convention clarified:** `Wasm_*.cpp` files implement `WASM_*` classes declared in the central `Wasm.h`; `Chrono.cpp` and `HostFunctions.cpp` are standalone modules (free functions), so they take no `Wasm_` prefix.
 
 ### PERFORMANCE origin is PER-FABRIC (mirrors browser `performance.timeOrigin`, which is per-document)
 - Design evolved: global+lazy → (Dean) eager → **per-fabric** after recognizing browsers scope `timeOrigin` per document/iframe. Two fabrics sharing one store each still get their own origin.
-- Stored on `FABRIC::Impl`: `m_tmPerfOrigin` (steady) + `m_ft100PerfOrigin` (wall), captured at fabric construction via `DEP::Performance_Origin_Capture(tmSteady, ft100)` (Fabric.cpp includes `wasm/Chrono.h`).
+- Stored on `FABRIC::Impl`: `m_dntxPerfOrigin` (steady) + `m_ntPerfOrigin` (wall), captured at fabric construction via `DEP::Performance_Origin_Capture(dntxOrigin, ntOrigin)` (Fabric.cpp includes `wasm/Chrono.h`).
 - `include/Scene.h` FABRIC gained `Performance_Origin_Steady()` / `Performance_Origin_Wall()`. **"Wall clock anchor" = `Performance_Origin_Wall()`** = the real-world date/time the monotonic zero corresponds to.
-- `Dispatch_Performance` (HostFunctions.cpp) resolves the fabric via `Scene(pWasm_Store)->Fabric_Find(twFabricIx)` and passes its origins into `Performance_Now(tmSteadyOrigin)` / `Performance_Origin(ft100Origin, moment)`. The old global `Performance_Initialize()` in `Wasm_Runtime.cpp` was removed. `tests/ChronoTest.cpp TestPerformance` uses the new per-fabric API (captures its own origin).
+- `Dispatch_Performance` (HostFunctions.cpp) resolves the fabric via `Scene(pWasm_Store)->Fabric_Find(twFabricIx)` and passes its origins into `Performance_Now(dntxOrigin)` / `Performance_Origin(ntOrigin, moment)`. The old global `Performance_Initialize()` in `Wasm_Runtime.cpp` was removed. `tests/ChronoTest.cpp TestPerformance` uses the new per-fabric API (captures its own origin).
 
 ### Timer service — `WASM_TIMERS` (engine-wide, owned by `WASM_RUNTIME`)
 - Declared in `Wasm.h`; implemented `src/deps/wasm/Wasm_Timers.cpp`. Entry keyed by **(store, twTimerIx)** — the **store**, not one instance, is the timer's home. Members: `std::vector<ENTRY> m_aEntry`, `m_mxTimer`, `m_cvTimer`, `m_twTimer_Next`.
@@ -609,8 +529,8 @@ A new WASM guest-facing API for wall time, monotonic time, calendar values, and 
 - `m_mutex` is **non-recursive** → a host function must never synchronously re-enter a locked store method on the same thread (would self-deadlock). This is why guest-triggered fabric spawns are deferred through an async fetch, not called inline. Keep the "post it, don't call it inline" discipline for any new guest-triggered store op.
 - `AGENT::TIMER::Tick`'s `Engine()->Wasm_Runtime()` / `->Timers()` null checks are **defensive only, never hit in practice**: the runtime is created (Engine.cpp:78) *before* CONTROL (Engine.cpp:98, which owns the TIMER agents), and CONTROL is deleted (~Impl:168) *before* the runtime (~Impl:184) — so an agent only exists while the runtime exists. If engine `Initialize()` succeeds, both `m_pWasm_Runtime` and `m_pTimers` are non-null for the whole initialized lifetime (a runtime `Initialize()` that returns true has already allocated `m_pTimers`). In the no-app-data-path / WASM-disabled config, CONTROL is never created, so no TIMER agent runs at all.
 
-### KNOWN ISSUE — TIMER-pool head-of-line blocking (PERF ONLY, DEFERRED — Dean: "fix that later")
-`Claim` picks the earliest-due entry **regardless of store**, and an agent marks its entry in-flight **before** it calls `Notify_Timer`. So if two due timers belong to the **same** store, two agents can claim them and the second **parks on that store's lock** — committed to its claimed fire, unable to help other stores — until the first delivery finishes. With the 4-agent pool that is **~25%** of timer-drain capacity lost per blocked agent (**up to ~75%** if three pile on one store). It is transient (clears when `Complete` runs), **same-store only** (different stores never contend), and **never a correctness bug or a stall**. **Fix (deferred):** give `Claim` **per-store single-flight** — skip any store that already has an in-flight entry, so a second agent finds other work (or returns to the metronome) instead of blocking. No lock-side change; purely a smarter `Claim`. Recorded in `src/deps/wasm/Wasm.md` ("Known limitation" para) and a `TODO(perf)` block on `WASM_TIMERS::Claim` in `Wasm_Timers.cpp`.
+### Per-store single-flight (TIMER and NETWORK pools)
+`Claim` skips any store that already has a fire in flight, so two due timers of one store never take two agents: the second agent finds another store's work or goes back to the metronome instead of parking on that store's lock. It also keeps one store's fires in order. `WASM_NETWORK` does the same (`m_apStore_InFlight`: `Claim` takes the oldest event whose store is idle, `Complete` frees the store, `Store_Close` waits only on its own store). What remains is cross-pool: a TIMER agent and a NETWORK agent can still meet on one store's lock. `--chrono` Test 10 covers the timer side. See `src/deps/wasm/Wasm.md`.
 
 ### The three SDKs (each a separate GitHub repo, git submodule of the `SneezeSDK` superproject)
 Remotes: `MetaversalCorp/SneezeSDK_Rust`, `MetaversalCorp/SneezeSDK_C`, `MetaversalCorp/SneezeSDK_CPP` (**note the remote is uppercase `_CPP`** even though the working dir is `Cpp/`). Checked out under `deps/repos/SneezeSDK/{Rust,C,Cpp}`.
@@ -634,16 +554,13 @@ The Rust wasm tool crates (`tools/wasm/*`) depend on the `sneeze` SDK crate. It 
 ### `.gitignore` change (Sneeze)
 Wasm build output is now excluded by a general **`**/wasm/**/target/`** rule (replaced the stale `tests/wasm/*/target/` — all wasm crates live under `tools/wasm/*` now). Verified via `git check-ignore`. A now-dead `sdk/rust/target/` line remains (harmless; optional cleanup). `*.wasm` binaries already ignored.
 
-### Release / commit plan for this work (five repos)
-All five on `main`, level with origin. **Commit order:** the three submodules first (`SneezeSDK_C`, `SneezeSDK_CPP`, `SneezeSDK_Rust`) + push each → the `SneezeSDK` superproject (records the new submodule SHAs + its own `sneeze_abi.h`/docs) + push → `Sneeze` last + push. **Note:** for this release Dean explicitly delegated the git commit/push work to the AI — a one-time exception to his standing rule that he always commits himself (the standing rule in `persona.mdc` is unchanged). Cargo.lock policy (commit for the tool, skip for the library crate) left to Dean.
-
 ## WASM ABI Overhaul — HOST Root Handle, FABRIC Node-Tree, SERVICES, Payload Validation (2026-08-05)
 
 An additive-but-breaking ABI/SDK restructure spanning `sneeze_abi.h` (SDK superproject), the three guest SDKs (C/Cpp/Rust submodules), and the Sneeze host (`HostFunctions.cpp` + MSF/scene support). Motivation: let a WASM module connect a fabric to a map service and pull nodes, and — while the spec is still young enough to break — fix the earliest-days mistake of hanging the node-tree methods off SCENE instead of FABRIC. Dean: "it's early enough in the spec that I don't want to carry a mistake ... forward for the next 50 years. I'll break it, it's just a matter of when and how." Few enough modules are in the wild that he accepts the break; there is deliberately **no ABI version** (additive-only), so the break is done by adding a new subsystem and deprecating (not removing yet) the old methods.
 
 ### The staged rollout (Dean's 4 stages)
 - **Stage 1 (DONE this session):** *Copy* the four existing `SCENE_NODE_*` methods into a new FABRIC subsystem and add the two new map-service methods there. Mark the SCENE node methods DEPRECATED (host keeps them working via a shim). The SDKs drop the SCENE node wrappers entirely, forcing new/recompiled modules onto FABRIC.
-- **Stage 2:** Deploy a new Artemis (this week).
+- **Stage 2:** Deploy a new host app (this week).
 - **Stage 3:** Migrate existing fabrics off the SCENE methods onto FABRIC.
 - **Stage 4:** Remove `SCENE_NODE_*`; then implement SCENE's ambient/directional/background methods numbered from 1 (today staged, commented out in the enum).
 
@@ -675,15 +592,15 @@ Dean's #1 concern: **host functions must validate payload size at every step —
 - **`Dispatch_Fabric`** added (forward-declared ahead of `Dispatch_Scene`, which shims the deprecated methods to it). Uses the `Scene()` helper consistently (Dean: "symmetry above all else"). `FABRIC_NODE_MAP_SERVICE` validates the guest-filled `twFabricIx` via `Fabric_Find`.
 
 ### MSF service model refactor (`include/Msf.h`, `src/context/msf/MsfFile.cpp`)
-- **`MSF::SERVICE` fixed-shape struct REMOVED** — a service can carry any author-chosen fields, so services are now generic `nlohmann::json`. New API: `Service_Add / Service_Remove / Service_Has / Service(name) / Service_Names()`. This is what `SERVICES_GET` serves guests and what Artemis's inspector renders.
+- **`MSF::SERVICE` fixed-shape struct REMOVED** — a service can carry any author-chosen fields, so services are now generic `nlohmann::json`. New API: `Service_Add / Service_Remove / Service_Has / Service(name) / Service_Names()`. This is what `SERVICES_GET` serves guests and what the host app's inspector renders.
 - **`MSF::Payload()` returns `const nlohmann::json&`** (was a by-value deep copy on a hot path). Call sites updated: `Scene.cpp` fabric-load now binds `const nlohmann::json&`. `CHAIN` accessor names cleaned up in the same pass.
 
 ### Consumers updated
 - **`tools/wasm/map/src/lib.rs`** (the stock `map.wasm`) migrated to `HOST`/`Fabric()`. `tools/SignMsf/main.cpp`, `tools/ConvertDfw/convert_dfw.py`, and `tests/JwsTest.cpp` touched for the MSF service API.
-- **ArtemisLogo module** (`E:\Dev\WASM\ArtemisLogo` — **NOT a git repo**): C source migrated (`HFABRIC s_twFabric` → `HOST* s_pHost`, `Scene_Node_*` → `Fabric_Node_*`, all calls take `pHost`), recompiled; new module hash **`sha256-f09ff7ae0c982f78fcd2349893039948fbbea53b489e95ce9728c726f98bb507`** written into `ArtemisLogo.msf.json` and the manifest re-signed. Runs live ("It works!").
-- **Artemis (host app)** — two build breaks caused by the Sneeze changes, fixed by Dean:
-  - `VIEWPORT::Input_Key` grew from 3 → 8 bool params (WASD + Ctrl camera, from Dave's merge). `Canvas.h/.cpp` track/pass `bKeySpace,bKeyPlus,bKeyMinus,bKeyA,bKeyS,bKeyD,bKeyW,bKeyCtrl`. Canvas is already committed on Artemis `main` (Dave's) — **not** in this session's Artemis diff.
-  - `MSF::SERVICE` gone → `src/inspector/network/Network_Detail_Preview.cpp` and `src/cli/MsfCli.cpp` rewritten onto `Service_Names()`/`Service(name)`. **These two files ARE the uncommitted Artemis changes.**
+- **A branded logo module** (outside any repo): C source migrated (`HFABRIC s_twFabric` → `HOST* s_pHost`, `Scene_Node_*` → `Fabric_Node_*`, all calls take `pHost`), recompiled, new module hash written into its fabric and the manifest re-signed. Runs live ("It works!").
+- **Host app** — two build breaks caused by the Sneeze changes, fixed by Dean:
+  - `VIEWPORT::Input_Key` grew from 3 → 8 bool params (WASD + Ctrl camera, from Dave's merge). `Canvas.h/.cpp` track/pass `bKeySpace,bKeyPlus,bKeyMinus,bKeyA,bKeyS,bKeyD,bKeyW,bKeyCtrl`.
+  - `MSF::SERVICE` gone → `src/inspector/network/Network_Detail_Preview.cpp` and `src/cli/MsfCli.cpp` rewritten onto `Service_Names()`/`Service(name)`.
 - **Known live issue (NOT this work):** the fabric-authored camera pose is being overwritten; Dean attributes it to Dave's new WASD camera code — Dave to fix.
 
 ### Include hygiene (Dave's rule: no unnecessary includes — slows compiles)
@@ -693,9 +610,9 @@ Dean's #1 concern: **host functions must validate payload size at every step —
 1–3. SDK submodules under `deps/repos/SneezeSDK/`: **C, Cpp, Rust** (each its own GitHub repo: `SneezeSDK_C`, `SneezeSDK_CPP`, `SneezeSDK_Rust`). Rust adds new `src/mapservice.rs`.
 4. **SneezeSDK superproject** — `include/sneeze_abi.h` + docs: new `docs/api/HOST.md` + `docs/api/SERVICES.md`; **deleted** `docs/api/SCENE.md` + `docs/api/SERVICE.md`; ~20 updated `docs/api/*.md` + `docs/incorporating-the-abi.md` + `docs/api/overview.md` + `docs/README.md`; and the three submodule pointers.
 5. **Sneeze** — 16 files: `src/deps/wasm/HostFunctions.cpp`, `src/deps/wasm/Wasm.md`, `include/Msf.h`, `src/context/msf/MsfFile.cpp` + `.md`, `src/context/msf/Chain.cpp`, `include/Map_Object.h`, `src/context/scene/Map_Object.cpp`, `src/context/scene/RmcObject.cpp`, `src/context/scene/Scene.cpp` + `Scene.md`, `src/context/scene/Fabric.cpp`, `tests/JwsTest.cpp`, `tools/SignMsf/main.cpp`, `tools/ConvertDfw/convert_dfw.py`, `tools/wasm/map/src/lib.rs`.
-6. **Artemis** — `src/inspector/network/Network_Detail_Preview.cpp`, `src/cli/MsfCli.cpp`.
-- **ArtemisLogo is not version-controlled** (nothing to commit; the rebuilt `.wasm` + re-signed `.msf` just live on disk).
-- **Commit order** (so submodule pointers resolve): C → Cpp → Rust → SneezeSDK superproject → Sneeze → Artemis. Per Dean's explicit "commit everything" instruction this release, the AI committed (mirrors the prior SDK-release one-off; the standing "Dean commits himself" rule in `persona.mdc` is unchanged). **Push was left to Dean** (submodule commits must be pushed before the superproject pointers resolve for anyone else).
+6. **The host app** — `src/inspector/network/Network_Detail_Preview.cpp`, `src/cli/MsfCli.cpp`.
+- **The logo module is not version-controlled** (nothing to commit; the rebuilt `.wasm` + re-signed `.msf` just live on disk).
+- **Commit order** (so submodule pointers resolve): C → Cpp → Rust → SneezeSDK superproject → Sneeze → the host app. Per Dean's explicit "commit everything" instruction this release, the AI committed (mirrors the prior SDK-release one-off; the standing "Dean commits himself" rule in `persona.mdc` is unchanged). **Push was left to Dean** (submodule commits must be pushed before the superproject pointers resolve for anyone else).
 
 ## WASM NETWORK Subsystem - REQUEST (XHR) + SOCKET (WebSocket) (2026-09)
 
@@ -807,8 +724,8 @@ packets it decodes and dispatches, not new exports.
   `src/sneeze/control/AgentNetwork.cpp`. `Tick()` is the timer pool's shape against a
   different service: `Claim` -> `WASM_STORE::Notify_Network` -> `Complete`. The
   per-store lock inside `Notify_Network` serializes same-store deliveries while
-  different stores proceed in parallel - and it inherits the TIMER pool's known
-  head-of-line blocking characteristic (see that section; same deferred fix applies).
+  different stores proceed in parallel; `Claim` is single-flight per store, like the
+  timer pool's (see "Per-store single-flight").
 - `m_mxNetwork` (the table lock) is a **leaf lock**: never held while calling into a
   `FILE`, a `CACHE`, a `SOCKET`, or a store's wasmtime context.
 - **Requests are snapshotted, not read live.** Status, headers, and body are copied
@@ -987,12 +904,77 @@ left behind by the earlier HOST/SERVICES/FABRIC work:
   the RMAP/socket.io path, not about `NETWORK`. Worth raising with whoever owns RMAP.
 - **`REQUEST_PROGRESS` (method 19) is reserved but never emitted.** The number is
   allocated so adding progress later does not renumber anything.
-- **The NETWORK agent pool inherits the TIMER pool's head-of-line blocking.** `Claim`
-  picks the earliest event regardless of store, so two events for one store can park
-  two agents. Same deferred fix: per-store single-flight in `Claim`.
 - **Sneeze's own `VERSION` file still reads `0.0.0`.** It is tracked but nothing in
   this release touched it - an open question whether the engine gets a version number
   of its own at this point.
 - **`SneezeDoc` (the wiki that moved to `MetaversalCorp/SneezeDoc`) has not been
   updated** for any of this work. Dean deferred it explicitly: "We can do SneezeDoc
   later."
+
+## Celestial work (2026-12)
+
+The celestial work is described as it stands in the module docs; read those, not
+this file:
+
+- `src/context/scene/Scene.md` - node data, the celestial contract (orbits, spin,
+  counterweights, rings), the fabric keys, `Primary.Celestial`.
+- `src/sneeze/control/Control.md` - the compositor: spread, trails, the camera
+  anchor, which way is up, guides, labels, resources.
+- `src/context/viewport/Viewport.md` - `VIEW` (free-fly camera), the simulation
+  clock (TT ticks since J2000.0), the per-tab presentation values.
+- `src/sneeze/resource/Resource.md` - the resource manager.
+
+### Working rules
+
+- Commits: the AI commits and pushes only when Dean says so - never on its own.
+  Commit Map first (the engine builds against it), then Sneeze, then the app.
+- If a file edit needs permission while Dean is away, stop and wait for him.
+- Dean: "I don't like question cards. Let's discuss in the conversation." Never use
+  the AskQuestion tool; ask in prose.
+- Dean: "I can't stand background agents. They take 10x longer than they should."
+  Never run subagents in the background; do the work directly.
+- No Python for new tooling (Node is fine). Debug by logging, not by theorizing.
+  Don't alter CI files.
+- Build commands must run on their own: the auto-review classifier blocks compound
+  build-plus-check commands. `LNK1104` on the exe = the app is still running.
+- Byte-verify edited files: ASCII, UTF-8 without BOM, CRLF.
+- **No placeholders (Dean, repeated several times - do not propose them).** A body
+  or model is drawn only once its resource has arrived; nothing stands in for it
+  while it loads. A star is the one exception: its colour comes from its
+  temperature, not from a resource.
+
+### Remaining work
+
+1. Confirm `fColor` arrives correctly from the live map service. The database
+   stores colours as numbers while the engine reads `fColor`'s bits, so Map's
+   `Source_IO_RMCObject.cpp` reader likely needs to convert.
+2. Which way is up: replace the app's message box with a small panel the engine
+   owns - an HTML/CSS panel held in front of the camera whose button accepts the
+   new up (`VIEWPORT::Reorient`), clicked through the same ray test fabric panels
+   use.
+3. Guest SDK `tmPeriod`/`tmOrigin` -> `dttx`, all five SDKs (with Dave).
+4. A camera position relative to an arbitrary object, and in URLs.
+5. 1 px line primitives (Halogen `"line"` geometry, drawn from `v1.1.30`;
+   `MESH_DATA::eTopology`) for guides, label ticks and perhaps trails: give
+   `CURVE_DATA` a line option in `AnariRenderer`, keyed and synced like curves.
+   Check stair-stepping (hardware lines get no MSAA coverage) and high-DPI
+   faintness.
+6. Test failures not yet investigated: `SneezeTest --storage` Test 10 (four
+   meta-sidecar checks); `--gltf` Tests 3 and 4 (`tests/data/model.glb` was
+   deleted).
+
+Reminders, not scheduled:
+- Eclipse and ring shadows: analytic shadows in Halogen's lit materials (per
+  pixel, the fraction of the Sun's disk covered by each nearby sphere caster, plus
+  a ray to the ring plane sampling ring alpha). Directional lights are ruled out.
+- Stars and galaxies in the sky: a star-filled sky for the current galaxy, real map
+  stars still findable, galaxies drawn from afar.
+- Panels break the bounds rule. Agreed shape: front faces +X, `Bound.y` wide,
+  `Bound.z` tall, `Bound.x` thickness, standing on its origin in every billboard
+  mode. Touches picking, `Scene.md`, `Control.md`, `Panel.md`, the old-format
+  converter, `panel.wasm` and every authored panel.
+- Nodes may evolve toward HTML-like elements, where a property such as an orbit
+  can attach to any node, applied by stylesheet selectors.
+
+Settled: surfaces never declare sphere-ness; the star-field path and the dead box
+code stay; anchoring the camera to a system's barycentre was decided against.

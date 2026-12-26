@@ -16,6 +16,7 @@
 #define SNEEZE_UI_PANEL_H
 
 #include <cstdint>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -38,7 +39,7 @@ namespace SNEEZE
       // holds one of these; a scene may hold many. Global RmlUi lifecycle (init,
       // fonts) and the single shared render interface live in UI_CONTEXT; each
       // panel drives its own document through that shared interface (panels
-      // render sequentially on the compositor thread) and copies the result out.
+      // render one at a time under the UI lock) and copies the result out.
       class UI_PANEL
       {
       public:
@@ -49,12 +50,13 @@ namespace SNEEZE
          // Render rasterizes. If never called, a built-in default document is
          // used (the current test panel).
          void Source (const std::string& sSource);
+         const std::string& Source () const;
 
          // Rasterize the document into the canvas at the given pixel size.
          // dDensity is RmlUi's dp-to-px ratio (1 = CSS px is one texture pixel).
-         // Lazily creates the RmlUi context/document on the first call. Must be
-         // called on the render (compositor) thread. Re-rasterizes only when
-         // dirty, so calling every frame is cheap. Returns true if Pixels() is valid.
+         // Lazily creates the RmlUi context/document on the first call. Runs on
+         // a RESOURCE agent. Re-rasterizes only when dirty, so calling every
+         // frame is cheap. Returns true if Pixels() is valid.
          bool Render (ENGINE* pEngine, int nWidth, int nHeight, float dDensity);
 
          // Pointer sample in raster pixels, origin at the top left. A negative
@@ -66,12 +68,19 @@ namespace SNEEZE
          int            Height () const { return m_nHeight; }
          uint32_t       Serial () const { return m_nSerial; }
          const uint8_t* Pixels () const;   // straight-alpha RGBA8, row-major, top-down
+         bool           Dirty  () const;
+         void           Snapshot (const uint8_t*& pbPixels, int& nWidth, int& nHeight, uint32_t& nSerial) const;
+
+         // Age out replaced pixel buffers. Called after EndFrame. Keeps the
+         // last few so a deferred GPU read cannot hit a freed buffer.
+         static void Retire ();
 
       private:
          class CLICK;
 
          bool EnsureDocument ();
          void Straighten (UI_RENDER* pUi_Render);   // premultiplied canvas -> straight-alpha output
+         void Publish (int nWidth, int nHeight);
          void DetachClick ();
 
          ENGINE*               m_pEngine;
@@ -82,6 +91,9 @@ namespace SNEEZE
          std::string           m_sName;
          std::string           m_sClick;
          std::vector<uint8_t>  m_aStraight;
+         std::vector<uint8_t>  m_aStraight_Draw;
+         std::vector<std::vector<uint8_t>> m_aRetired;
+         mutable std::mutex    m_mxPanel;
          int                   m_nWidth;
          int                   m_nHeight;
          float                 m_dDensity;

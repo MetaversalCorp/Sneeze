@@ -23,6 +23,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <mutex>
+#include <vector>
 
 using namespace SNEEZE::DEP;
 
@@ -39,6 +41,9 @@ namespace
    // stale image stayed on screen. One counter for all panels means no two rasters
    // anywhere ever share a generation.
    std::atomic<uint32_t> s_nSerialSeq { 0 };
+
+   std::mutex              s_mxRetire;
+   std::vector<UI_PANEL*>  s_apRetire;
 
    // Default panel document: a translucent, bordered panel with Inter text and
    // a glow on the heading -- proves real RML+CSS (background alpha, borders,
@@ -142,6 +147,11 @@ UI_PANEL::~UI_PANEL ()
 {
    SNEEZE::ENGINE::UI_GUARD uiGuard;   // serialize process-global RmlUi access
 
+   {
+      std::lock_guard<std::mutex> lock (s_mxRetire);
+      s_apRetire.erase (std::remove (s_apRetire.begin (), s_apRetire.end (), this), s_apRetire.end ());
+   }
+
    DetachClick ();
 
    if (m_pDocument)
@@ -163,6 +173,11 @@ UI_PANEL::~UI_PANEL ()
    }
 }
 
+const std::string& UI_PANEL::Source () const
+{
+   return m_sSource;
+}
+
 void UI_PANEL::Source (const std::string& sSource)
 {
    // Close() mutates the process-global RmlUi tree. The compositor renders
@@ -170,15 +185,18 @@ void UI_PANEL::Source (const std::string& sSource)
    // the host (the failure a live RML rewrite used to hit).
    SNEEZE::ENGINE::UI_GUARD uiGuard;
 
-   m_sSource = sSource;
-   DetachClick ();
-   if (m_pDocument)
+   if (sSource != m_sSource)
    {
-      m_pDocument->Close ();
-      m_pDocument = nullptr;
+      m_sSource = sSource;
+      DetachClick ();
+      if (m_pDocument)
+      {
+         m_pDocument->Close ();
+         m_pDocument = nullptr;
+      }
+      m_bOver = false;
+      m_bDirty = true;
    }
-   m_bOver = false;
-   m_bDirty = true;
 }
 
 void UI_PANEL::DetachClick ()
@@ -326,9 +344,24 @@ bool UI_PANEL::Render (ENGINE* pEngine, int nWidth, int nHeight, float dDensity)
          // software raster of the panel is what drops a 60 Hz compositor.
          // A size or density change sets m_bDirty and must take the full path,
          // because the stamp writes into the previous canvas.
-         if (bLive  &&  !m_bDirty  &&  !m_aStraight.empty ()  &&  pUi_Render->LiveTexture_Stamp (m_aStraight.data (), m_nWidth, m_nHeight))
+         bool bStamp = false;
+         int  nStampW = 0;
+         int  nStampH = 0;
          {
-            m_nSerial = ++s_nSerialSeq;
+            std::lock_guard<std::mutex> lock (m_mxPanel);
+            bStamp = bLive  &&  !m_bDirty  &&  !m_aStraight.empty ();
+            if (bStamp)
+            {
+               m_aStraight_Draw = m_aStraight;
+               nStampW = m_nWidth;
+               nStampH = m_nHeight;
+            }
+         }
+
+         if (bStamp)
+         {
+            if (pUi_Render->LiveTexture_Stamp (m_aStraight_Draw.data (), nStampW, nStampH))
+               Publish (nStampW, nStampH);
          }
          else
          {
@@ -359,6 +392,7 @@ bool UI_PANEL::Render (ENGINE* pEngine, int nWidth, int nHeight, float dDensity)
          }
          else
          {
+            std::lock_guard<std::mutex> lock (m_mxPanel);
             bResult = !m_aStraight.empty ();
          }
       }
@@ -372,37 +406,106 @@ void UI_PANEL::Straighten (UI_RENDER* pUi_Render)
    // The UI canvas is premultiplied alpha; the renderer's unlit "blend" material
    // expects straight alpha, so convert here -- the panel owns the UI-format
    // knowledge so the renderer stays UI-agnostic.
-   m_nWidth  = pUi_Render->Width ();
-   m_nHeight = pUi_Render->Height ();
+   const int      nWidth  = pUi_Render->Width ();
+   const int      nHeight = pUi_Render->Height ();
+   const uint8_t* pSrc    = pUi_Render->Pixels ();
+   const size_t   nPixel  = static_cast<size_t> (nWidth) * static_cast<size_t> (nHeight);
 
-   const uint8_t* pSrc  = pUi_Render->Pixels ();
-   const size_t   nPixel = static_cast<size_t> (m_nWidth) * m_nHeight;
-
-   m_aStraight.resize (nPixel * 4);
+   m_aStraight_Draw.resize (nPixel * 4);
 
    for (size_t i = 0; i < nPixel; i++)
    {
       const uint32_t nA = pSrc[i * 4 + 3];
       if (nA == 0)
       {
-         m_aStraight[i * 4 + 0] = 0;
-         m_aStraight[i * 4 + 1] = 0;
-         m_aStraight[i * 4 + 2] = 0;
-         m_aStraight[i * 4 + 3] = 0;
+         m_aStraight_Draw[i * 4 + 0] = 0;
+         m_aStraight_Draw[i * 4 + 1] = 0;
+         m_aStraight_Draw[i * 4 + 2] = 0;
+         m_aStraight_Draw[i * 4 + 3] = 0;
       }
       else
       {
-         m_aStraight[i * 4 + 0] = static_cast<uint8_t> (std::min<uint32_t> (255, pSrc[i * 4 + 0] * 255 / nA));
-         m_aStraight[i * 4 + 1] = static_cast<uint8_t> (std::min<uint32_t> (255, pSrc[i * 4 + 1] * 255 / nA));
-         m_aStraight[i * 4 + 2] = static_cast<uint8_t> (std::min<uint32_t> (255, pSrc[i * 4 + 2] * 255 / nA));
-         m_aStraight[i * 4 + 3] = static_cast<uint8_t> (nA);
+         m_aStraight_Draw[i * 4 + 0] = static_cast<uint8_t> (std::min<uint32_t> (255, pSrc[i * 4 + 0] * 255 / nA));
+         m_aStraight_Draw[i * 4 + 1] = static_cast<uint8_t> (std::min<uint32_t> (255, pSrc[i * 4 + 1] * 255 / nA));
+         m_aStraight_Draw[i * 4 + 2] = static_cast<uint8_t> (std::min<uint32_t> (255, pSrc[i * 4 + 2] * 255 / nA));
+         m_aStraight_Draw[i * 4 + 3] = static_cast<uint8_t> (nA);
       }
    }
 
-   m_nSerial = ++s_nSerialSeq;
+   Publish (nWidth, nHeight);
+}
+
+void UI_PANEL::Publish (int nWidth, int nHeight)
+{
+   {
+      std::lock_guard<std::mutex> lock (m_mxPanel);
+
+      if (!m_aStraight.empty ())
+         m_aRetired.push_back (std::move (m_aStraight));
+      m_aStraight = std::move (m_aStraight_Draw);
+      m_nWidth    = nWidth;
+      m_nHeight   = nHeight;
+      m_nSerial   = ++s_nSerialSeq;
+   }
+
+   std::lock_guard<std::mutex> lockRetire (s_mxRetire);
+   if (std::find (s_apRetire.begin (), s_apRetire.end (), this) == s_apRetire.end ())
+      s_apRetire.push_back (this);
+}
+
+void UI_PANEL::Retire ()
+{
+   // Keep a few replaced buffers alive. EndFrame copies into ANARI, but the
+   // device may still read the host bytes for a frame or two afterwards.
+   static constexpr size_t nRetireKeep = 3;
+
+   std::vector<UI_PANEL*> apPanel;
+
+   {
+      std::lock_guard<std::mutex> lock (s_mxRetire);
+      apPanel = s_apRetire;
+   }
+
+   std::vector<UI_PANEL*> apKeep;
+   apKeep.reserve (apPanel.size ());
+
+   for (UI_PANEL* pPanel : apPanel)
+   {
+      bool bPending = false;
+
+      {
+         std::lock_guard<std::mutex> lock (pPanel->m_mxPanel);
+         while (pPanel->m_aRetired.size () > nRetireKeep)
+            pPanel->m_aRetired.erase (pPanel->m_aRetired.begin ());
+         bPending = !pPanel->m_aRetired.empty ();
+      }
+
+      if (bPending)
+         apKeep.push_back (pPanel);
+   }
+
+   std::lock_guard<std::mutex> lock (s_mxRetire);
+   s_apRetire.swap (apKeep);
 }
 
 const uint8_t* UI_PANEL::Pixels () const
 {
+   std::lock_guard<std::mutex> lock (m_mxPanel);
+
    return m_aStraight.empty () ? nullptr : m_aStraight.data ();
+}
+
+bool UI_PANEL::Dirty () const
+{
+   return m_bDirty;
+}
+
+void UI_PANEL::Snapshot (const uint8_t*& pbPixels, int& nWidth, int& nHeight, uint32_t& nSerial) const
+{
+   std::lock_guard<std::mutex> lock (m_mxPanel);
+
+   pbPixels = m_aStraight.empty () ? nullptr : m_aStraight.data ();
+   nWidth   = m_nWidth;
+   nHeight  = m_nHeight;
+   nSerial  = m_nSerial;
 }
