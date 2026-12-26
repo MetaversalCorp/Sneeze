@@ -482,6 +482,7 @@ public:
       if (VIEWPORT* pViewport = m_pContext->Viewport ())
       {
          CameraFrame_Bind (Frame, pViewport);
+         m_CameraFrame = Frame;
          pViewport->Scene_Invalidate ();
 
          // Open the camera-placement gate: the primary presentation block has
@@ -789,6 +790,12 @@ public:
       return m_Scene_Light_Directional;
    }
 
+   CAMERA_FRAME CameraFrame () const
+   {
+      std::lock_guard<std::recursive_mutex> Lock (m_mxScene);
+      return m_CameraFrame;
+   }
+
 // -----------------------------------------------------------------------
 // Standalone glTF/GLB preview
 //
@@ -900,6 +907,7 @@ public:
 
    SCENE_LIGHT                           m_Scene_Light_Ambient;
    SCENE_LIGHT                           m_Scene_Light_Directional;
+   CAMERA_FRAME                          m_CameraFrame;
 };
 
 
@@ -953,6 +961,7 @@ void        SCENE::Ambient         (const SCENE_LIGHT& Light)                   
 void        SCENE::Directional     (const SCENE_LIGHT& Light)                            {        m_pImpl->Directional (Light); }
 SCENE_LIGHT SCENE::Ambient         () const                                              { return m_pImpl->Ambient (); }
 SCENE_LIGHT SCENE::Directional     () const                                              { return m_pImpl->Directional (); }
+CAMERA_FRAME SCENE::CameraFrame    () const                                              { return m_pImpl->CameraFrame (); }
 bool        SCENE::Gltf_Preview     (const uint8_t* pData, size_t nLen)                   { return m_pImpl->Gltf_Preview (pData, nLen); }
 void        SCENE::Fabric_Spawn    (NODE* pNode_Attach, const std::string& sUrl)         {        m_pImpl->Fabric_Spawn (pNode_Attach, sUrl); }
 FABRIC*     SCENE::Fabric_Close    (FABRIC* pFabric)                                     { return m_pImpl->Fabric_Close (pFabric); }

@@ -13,6 +13,7 @@
 // limitations under the License.
 
 #include "sneeze/Types.h"
+#include "CameraFrame.h"
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -131,14 +132,47 @@ namespace SNEEZE
       const float*             BonePalette (uint32_t nSkin, uint32_t& nBone) const;
       void                     BonePalette (uint32_t nSkin, const float* pfMatrix, uint32_t nBone);
 
+      // Replace this node's glTF/VRM from memory. outScale becomes the factor
+      // that makes the model about 1.8 m tall (1 when bounds are missing).
+      bool                     LoadGltfBytes (const uint8_t* pData, size_t nLen, double& outScale);
+
+      // Host loco bank: Idle / Walk / Run / Wave (OpenNexus Immersive Mixamo → VRMA).
+      // Retargets onto the current humanoid; hips translation stripped (foot plant).
+      static constexpr uint32_t kVrmaSlotIdle = 0;
+      static constexpr uint32_t kVrmaSlotWalk = 1;
+      static constexpr uint32_t kVrmaSlotRun  = 2;
+      static constexpr uint32_t kVrmaSlotWave = 3;
+      static constexpr uint32_t kVrmaSlotCount = 4;
+      bool                     LoadVrmaBytes (const uint8_t* pData, size_t nLen, uint32_t nSlot);
+      bool                     SetVrmaClip (uint32_t nSlot);
+      void                     SetVrmaTime (double dTime);
+      bool                     HasVrmaClip (uint32_t nSlot) const;
+      double                   VrmaClipDuration (uint32_t nSlot) const;
+
+      // Microphone mouth weights (0..1) for the VRM shapes A/I/U/E/O.
+      // Stored until the next Animation_Tick, which rewrites those blend shapes.
+      void                     SetLipSync (float fAa, float fIh, float fEe, float fOh, float fOu);
+
+      // 72 face channels: 0..51 XrFaceExpressionBD, 52..71 XrLipExpressionBD.
+      void                     SetFaceWeights (const float* pWeight, int nWeight);
+
+      // Replace one humanoid bone's local rotation after the locomotion clip.
+      // Name is the VRM humanoid bone (leftEye, leftUpperArm, spine, …).
+      void                     SetHumanoidRotation (const char* sName, float qx, float qy, float qz, float qw);
+      void                     ClearHumanoidRotations ();
+
+      // Model-space feet (min Z) and standing height (Z extent), before node scale.
+      bool                     WalkStandMetrics (double& footZ, double& height) const;
+
+      // World-space triangle soup from this node's rigid draws (xyz triplets, 9 floats each).
+      // Same walk source SpaceTime XR uses: the Hello World capsule mesh.
+      size_t                   AppendWalkTriangles (std::vector<float>& xyz) const;
+
       // Per-instance rigid draw worlds (column-major, same space as MESH_DATA::mWorld).
       // Filled by Animation_Tick so two nodes sharing a cached model can pose
       // independently without rewriting the shared aMesh rest transforms.
       bool                     MeshWorld (uint32_t nDrawIx, ECLIPS3::DMATRIX44& mWorld) const;
 
-      // Loop clip 0 of the bound model (glTF / VRM-embedded glTF TRS), or the
-      // bound retargeted VRMA clip. No-op when the model has no clip. Bind
-      // palettes and rest aMesh stay. Compositor thread, after Model_Bind.
       void                     Animation_Tick ();
 
       // Accept a glTF/GLB held in memory and build it on a RESOURCE agent.
@@ -259,6 +293,7 @@ namespace SNEEZE
       RGBA               Background         () const;
       SCENE_LIGHT        Ambient            () const;
       SCENE_LIGHT        Directional        () const;
+      CAMERA_FRAME       CameraFrame        () const;
 
       // Mutators
       bool               Url                (const std::string& sUrl);

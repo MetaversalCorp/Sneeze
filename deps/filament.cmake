@@ -76,10 +76,16 @@ endif ()
 set (FILAMENT_PATCH_COMMAND
    ${CMAKE_COMMAND} "-DSOURCE_DIR=<SOURCE_DIR>" -P "${CMAKE_CURRENT_SOURCE_DIR}/filament-view-job.cmake")
 if (IMPORT_EXECUTABLES_HOST_FILE AND EXISTS "${IMPORT_EXECUTABLES_HOST_FILE}")
+   # Filament's cross-compile branch includes ImportExecutables-${CONFIG}.cmake.
+   # Host tools are always the Release export; stage both names so Debug Android
+   # / iOS configs find the file too.
    list (APPEND FILAMENT_PATCH_COMMAND
       COMMAND ${CMAKE_COMMAND} -E copy
          "${IMPORT_EXECUTABLES_HOST_FILE}"
-         "<SOURCE_DIR>/ImportExecutables-Release.cmake")
+         "<SOURCE_DIR>/ImportExecutables-Release.cmake"
+      COMMAND ${CMAKE_COMMAND} -E copy
+         "${IMPORT_EXECUTABLES_HOST_FILE}"
+         "<SOURCE_DIR>/ImportExecutables-Debug.cmake")
 endif ()
 
 set (_repo "${SNEEZE_DEP_REPO}/${DEP_FOLDER_filament}")

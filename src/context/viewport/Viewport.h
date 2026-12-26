@@ -196,6 +196,8 @@ namespace SNEEZE
       float                                                 aBoundMin[3]    = { 0.0f, 0.0f, 0.0f };
       float                                                 aBoundMax[3]    = { 0.0f, 0.0f, 0.0f };
       bool                                                  bBound          = false;
+      bool                                                  bViseme         = false;     // mouth blend shapes rewrite pfPosition
+      uint32_t                                              uPositionGen    = 0;         // bumps when lip sync rewrites positions
       bool                                                  bTile           = false;     // 3D Tiles ground, admitted ahead of other meshes
    };
 
@@ -339,6 +341,9 @@ namespace SNEEZE
    // draw's own space, so the light agrees across triangles, skirts and tile edges.
    void Gltf_Tile_Normals (GLTF_RENDER_MODEL& Model);
 
+   // Writes the five VRM vowel weights into the viseme meshes. Returns how many draws changed.
+   int Gltf_Render_ApplyLipSync (GLTF_RENDER_MODEL& render, const float* pWeight, int nWeight);
+
    // Samples clip nClip at time dTime (seconds, not wrapped here), reapplies
    // VRMC_node_constraint, and writes one packed palette per skin into aPalette.
    // Rigid draws also write posed worlds into pMeshWorld (one FMATRIX44 per aMesh
@@ -351,12 +356,37 @@ namespace SNEEZE
    bool Gltf_Render_Model_Pose (const GLTF_RENDER_MODEL& render, const DEP::GLTF_ANIMATION& anim, double dTime, std::vector<std::vector<float>>& aPalette);
    bool Gltf_Render_Model_Pose (const GLTF_RENDER_MODEL& render, const DEP::GLTF_ANIMATION& anim, double dTime, std::vector<DEP::GLTF_NODE>& aNode, std::vector<std::vector<float>>& aPalette, std::vector<ECLIPS3::FMATRIX44>* pMeshWorld = nullptr);
 
+   // One humanoid bone whose local rotation replaces the clip pose for this frame.
+   // Legs stay on the locomotion clip when they are not in the list.
+   struct GLTF_HUMANOID_ROT
+   {
+      const char* sName;
+      double      qx;
+      double      qy;
+      double      qz;
+      double      qw;
+   };
+
+   // After Gltf_Render_Model_Pose, write these local rotations and rebuild the palette.
+   bool Gltf_Render_ApplyHumanoidRotations (const GLTF_RENDER_MODEL& render, std::vector<DEP::GLTF_NODE>& aNode, std::vector<std::vector<float>>& aPalette, std::vector<ECLIPS3::FMATRIX44>* pMeshWorld, const GLTF_HUMANOID_ROT* pRot, int nRot);
+
    // Retarget clip 0 of a VRMA (VRMC_vrm_animation) onto modelDst's humanoid
    // nodes. Rotation uses the spec rest-pose sandwich; hips translation is
    // scaled by dest/src rest hips height. Expressions and lookAt are skipped.
    // animOut node indices refer to modelDst. Returns false when nothing mapped.
    bool Gltf_Vrma_Retarget (const DEP::GLTF_MODEL& modelSrc, const DEP::GLTF_MODEL& modelDst, DEP::GLTF_ANIMATION& animOut);
 
+   // Process-wide refcounted cache of built models, keyed by resolved URL.
+   // Acquire bumps an existing entry (skips parse). Publish inserts a newly
+   // built model, or adopts a winner if another thread published first
+   // (deletes the loser). Release drops a ref and deletes at zero; uncached
+   // models (empty key, e.g. Gltf_Preview) are deleted immediately.
+   bool Gltf_Render_Model_Acquire (const std::string& sKey, GLTF_RENDER_MODEL*& pOut);
+   void Gltf_Render_Model_Publish (GLTF_RENDER_MODEL* pModel, const std::string& sKey, GLTF_RENDER_MODEL*& pOut);
+   void Gltf_Render_Model_Release (GLTF_RENDER_MODEL* pModel);
+
+   /** Drop all URL-cached glTF models (call on fabric reload). */
+   void Gltf_Render_Model_ClearCache ();
    struct CAMERA_DATA
    {
       ECLIPS3::DPOINT3                                      dp3Position;

@@ -262,6 +262,10 @@ routed to `SCENE::Fabric_Spawn` at `Initialize`, and `Resource_Url` is empty.
 An `action:` reference is a logic volume and also leaves `Resource_Url`
 empty.
 
+`LoadGltfBytes` replaces that node’s glTF/VRM from memory and returns the scale
+that makes the Z-up bounds about **1.8 m** tall. `WalkStandMetrics` reports the
+model-space feet (`min Z`) and that standing height, before the node scale.
+
 Optional extra files sit in fabric JSON as `Resource.aSupplementary`, an array
 of key/value pairs that do **not** enter the 128-byte `sReference` wire field.
 Each element is `{ "sKey": "vrma", "sReference": "idle.vrma" }` (an older

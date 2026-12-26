@@ -18,9 +18,23 @@ else ()
       )
    endif ()
 
-   # glslang is a build tool -- always build for the host, not the target
+   # glslang is a build tool -- always build for the host, not the target.
+   # When the parent project is Android/iOS cross-compile with Ninja+NDK, the
+   # default ExternalProject generator is still Ninja but WITHOUT a toolchain,
+   # so no C/CXX compiler is found. Force a host generator on Windows.
+   set (_glslang_host_gen)
+   if (ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "iOS" OR CMAKE_CROSSCOMPILING)
+      if (CMAKE_HOST_WIN32)
+         set (_glslang_host_gen
+            CMAKE_GENERATOR "Visual Studio 16 2019"
+            CMAKE_GENERATOR_PLATFORM x64
+         )
+      endif ()
+   endif ()
+
    ExternalProject_Add (glslang
       ${_git_args}
+      ${_glslang_host_gen}
       SOURCE_DIR       "${_repo}"
       BINARY_DIR       "${LIBS_DIR}/glslang/build"
       INSTALL_DIR      "${LIBS_DIR}/glslang/install"
