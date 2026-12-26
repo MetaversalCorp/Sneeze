@@ -1203,8 +1203,8 @@ bool NODE::WalkStandMetrics (double& footZ, double& height) const
          const double px = (nCorner & 1) ? mesh.aBoundMax[0] : mesh.aBoundMin[0];
          const double py = (nCorner & 2) ? mesh.aBoundMax[1] : mesh.aBoundMin[1];
          const double pz = (nCorner & 4) ? mesh.aBoundMax[2] : mesh.aBoundMin[2];
-         const double wy = mesh.mWorld.f[1] * px + mesh.mWorld.f[5] * py + mesh.mWorld.f[9] * pz + mesh.mWorld.f[13];
-         const double wz = mesh.mWorld.f[2] * px + mesh.mWorld.f[6] * py + mesh.mWorld.f[10] * pz + mesh.mWorld.f[14];
+         const double wy = mesh.mWorld.afElement[1] * px + mesh.mWorld.afElement[5] * py + mesh.mWorld.afElement[9] * pz + mesh.mWorld.afElement[13];
+         const double wz = mesh.mWorld.afElement[2] * px + mesh.mWorld.afElement[6] * py + mesh.mWorld.afElement[10] * pz + mesh.mWorld.afElement[14];
          if (wy < yMin) yMin = wy;
          if (wy > yMax) yMax = wy;
          if (wz < zMin) zMin = wz;
@@ -1244,9 +1244,9 @@ size_t NODE::AppendWalkTriangles (std::vector<float>& xyz) const
          const float px = mesh.pfPosition[v * 3 + 0];
          const float py = mesh.pfPosition[v * 3 + 1];
          const float pz = mesh.pfPosition[v * 3 + 2];
-         x = m.f[0] * px + m.f[4] * py + m.f[8]  * pz + m.f[12];
-         y = m.f[1] * px + m.f[5] * py + m.f[9]  * pz + m.f[13];
-         z = m.f[2] * px + m.f[6] * py + m.f[10] * pz + m.f[14];
+         x = m.afElement[0] * px + m.afElement[4] * py + m.afElement[8]  * pz + m.afElement[12];
+         y = m.afElement[1] * px + m.afElement[5] * py + m.afElement[9]  * pz + m.afElement[13];
+         z = m.afElement[2] * px + m.afElement[6] * py + m.afElement[10] * pz + m.afElement[14];
       };
       const uint32_t nTri = mesh.uCount_Index / 3;
       for (uint32_t t = 0; t < nTri; ++t)
