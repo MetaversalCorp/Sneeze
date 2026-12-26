@@ -112,9 +112,12 @@ reads an optional `"Primary"` block from the MSF payload:
 
 - `Primary.Camera.dp3Position` (3-element array) and
   `Primary.Camera.dq4Rotation` (4-element quaternion) set the viewport's
-  initial camera pose via `VIEWPORT::Camera`. The opening URL's query
-  (`Position`/`Rotation`, see `CameraFrame.h`) overrides them. The browser
-  never reads a camera from `Data`, which belongs to the fabric's modules.
+  initial camera pose via `VIEWPORT::Camera`; a camera with neither sets no
+  pose. The opening URL's query (`Position`/`Rotation`, see `CameraFrame.h`)
+  overrides them. The browser never reads a camera from `Data`, which belongs
+  to the fabric's modules.
+- `Primary.Camera.fZoom` (float) seeds the tab's zoom (`VIEWPORT::Zoom`, 1 =
+  the world the size the eye sees it).
 - `Primary.rgbBackground` (an `"RRGGBB"` hex string) sets the backdrop via
   `Background()`.
 - `Primary.Ambient` and `Primary.Directional` (objects with `fBrightness` and
@@ -137,24 +140,33 @@ A value the fabric does not author takes the user's saved default
 (`ENGINE::CONFIG::Default`, an `ENGINE::USER_DEFAULT` the host app fills from
 its Settings "Save as my defaults" button), and failing that the built-in
 default: ambient `SCENE_DEFAULT_AMBIENT = 1.0` (the top of the viewport's
-ambient scale), spread and time scale 1, trail length 1/3. Each of the four
-values has its own flag in `USER_DEFAULT`, so a value the user never saved
-uses the built-in default.
+ambient scale), zoom `SCENE_DEFAULT_ZOOM = 0.35` (about 60 degrees across 1080
+pixels at a display scale of 1), spread and time scale 1, trail length 1/3.
+Each of the five values has its own flag in `USER_DEFAULT`, so a value the
+user never saved uses the built-in default.
 - `Primary.Celestial.ttNow` (integer, ticks since J2000.0 TT) or
   `Primary.Celestial.sNow` (ISO-8601 UTC string, e.g. `"2027-01-01T00:00:00Z"`)
   is the instant the simulation clock starts at. `ttNow` wins if both are
   given; a malformed `sNow` logs a warning. With neither, the clock starts at
   the wall clock.
 
-After reading the block, `Primary_Apply` seeds the tab's viewport with the
-resolved ambient intensity, the spread, the time scale and the trail length, and restarts its
-simulation clock at the fabric's start time or the wall clock (`Viewport.md`
-"Presentation values"), so every load starts from the fabric's values whatever
-the sliders were left at.
+After reading the block, `Primary_Apply` records which of the five
+presentation values the fabric authors, its start time and the two scene
+lights as resolved (`PRESENTATION`; a fabric that authors only the
+directional authors an ambient of 0), seeds the tab's viewport with the
+resolved ambient intensity, zoom, spread, time scale and trail length, seats
+the lights and restarts its simulation clock at the fabric's start time or the
+wall clock (`Presentation_Apply`; `Viewport.md` "Presentation values"), so
+every load starts from the fabric's values whatever the sliders were left at.
+`SCENE::Presentation_Reset ()` runs `Presentation_Apply` again from what was
+recorded, against the user's saved defaults as they are at the call, and
+leaves the camera alone; the host's Settings "Reset my defaults" button clears
+the saved defaults and calls it. The error page records only the
+default zoom it forces.
 
 All keys are optional; a fabric with no `"Primary"` block keeps the default
-camera, the black backdrop, the default white ambient, and the default spread,
-time scale and trail length. Non-primary (attached child) fabrics never touch
+camera, the black backdrop, the default white ambient, and the default zoom,
+spread, time scale and trail length. Non-primary (attached child) fabrics never touch
 presentation.
 
 ### Object Identity — OBJECTIX

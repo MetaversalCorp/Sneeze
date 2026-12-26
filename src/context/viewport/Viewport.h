@@ -473,6 +473,7 @@ namespace SNEEZE
          ECLIPS3::DPOINT3                  dp3Eye                = { 0.0, 0.0, 0.0 };   // camera position the build saw, metres
          double                            dEyeNear              = 0.0;      // nearest trail point to dp3Eye, metres
          double                            dFactor               = 0.0;      // spread factor on the orbit points
+         double                            dScreenFrac           = 0.0;      // tube radius as a fraction of camera distance
          double                            dTrailLength          = 0.0;      // share of a full orbit it covers
       };
 
@@ -489,6 +490,7 @@ namespace SNEEZE
          double                            dReach                = 0.0;      // how far the guides reach from the centre, metres
          ECLIPS3::DPOINT3                  dp3Eye                = { 0.0, 0.0, 0.0 };   // camera at build, metres
          double                            dNear                 = 0.0;      // guides' nearest distance to the camera at build, metres
+         double                            dScreenFrac           = 0.0;      // tube radius as a fraction of camera distance at build
       };
 
       // One ring: its unit geometry (see GenerateUnitRing), rebuilt only when
@@ -559,6 +561,12 @@ namespace SNEEZE
       // Terrestrial cull ratio for this tab (see Cull_Terrestrial_Adjust).
       // 0 means the next frame starts it at TERRESTRIAL_LOAD_ANGULAR_RATIO.
       double                               m_dCull_Terrestrial   = 0.0;
+
+      // Tile screen-space error cutoff for this tab (see Tile_Sse_Adjust),
+      // and the bytes of the tiles this frame's selection asks for, which
+      // drive it. 0 means the next frame starts it at TILESET_SSE_MAX.
+      double                               m_dTile_Sse           = 0.0;
+      size_t                               m_nTile_Bytes_Select  = 0;
 
       std::unordered_map<uint64_t, double>        m_mapExtent;
       std::unordered_map<uint64_t, TRAIL_CACHE>   m_mapTrail;

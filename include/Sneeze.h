@@ -148,6 +148,8 @@ namespace SNEEZE
       {
          bool                          bAmbient     = false;
          float                         fAmbient     = 0.0f;
+         bool                          bZoom        = false;
+         float                         fZoom        = 0.0f;
          bool                          bSpread      = false;
          float                         fSpread      = 0.0f;
          bool                          bTimeScale   = false;

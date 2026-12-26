@@ -292,7 +292,7 @@ namespace
       double                                                       dFromBody;      // its length
       double                                                       dOccluder;      // radius of a sphere wholly inside the body, or 0 when the test is off
       double                                                       dAltitude;      // height above the body surface, or < 0 when unknown
-      double                                                       dSseMax;        // TILESET_SSE_MAX: refine while the screen-space error exceeds it
+      double                                                       dSseMax;        // the caller's cutoff: refine while the screen-space error exceeds it
       bool                                                         bKeepReplaced;  // keep a replaced parent loaded while its children are admitted
       FN_TILESET_CONTENT                                           fnContent;
       FN_TILESET_HELD                                              fnHeld;
@@ -1199,7 +1199,7 @@ eTILESET_PARSE SNEEZE::Tileset_Load (const uint8_t* pData, size_t nLen, const st
    return eResult;
 }
 
-void SNEEZE::Tileset_Select (const TILESET& Tileset, const DMATRIX44& mNode, const DPOINT3* pdp3Eye, double dPixelPerRad, double dOccluder, double dAltitude, const TILESET_FRUSTUM* pFrustum, FN_TILESET_CONTENT fnContent, FN_TILESET_HELD fnHeld, FN_TILESET_HELD fnShown, void* pUser, std::vector<TILESET_DRAW>& aDraw, double* pdReach, bool bKeepReplaced)
+void SNEEZE::Tileset_Select (const TILESET& Tileset, const DMATRIX44& mNode, const DPOINT3* pdp3Eye, double dPixelPerRad, double dSseMax, double dOccluder, double dAltitude, const TILESET_FRUSTUM* pFrustum, FN_TILESET_CONTENT fnContent, FN_TILESET_HELD fnHeld, FN_TILESET_HELD fnShown, void* pUser, std::vector<TILESET_DRAW>& aDraw, double* pdReach, bool bKeepReplaced)
 {
    if (pdReach)
       *pdReach = 0.0;
@@ -1226,7 +1226,7 @@ void SNEEZE::Tileset_Select (const TILESET& Tileset, const DMATRIX44& mNode, con
       Sel.dFromBody    = 0.0;
       Sel.dOccluder    = 0.0;
       Sel.dAltitude    = dAltitude;
-      Sel.dSseMax      = TILESET_SSE_MAX;
+      Sel.dSseMax      = dSseMax;
       Sel.bKeepReplaced = bKeepReplaced;
       Sel.fnContent    = nullptr;
       Sel.fnHeld       = fnHeld;

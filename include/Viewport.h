@@ -138,7 +138,7 @@ namespace SNEEZE
          // turbo: the keys travel as fast as a steady spin of the wheel.
          void Update (int nDX, int nDY, float dScrollY, double dPointerX, double dPointerY, bool bMouseLeft, bool bMouseRight,
                       bool bKeyA, bool bKeyS, bool bKeyD, bool bKeyW,
-                      bool bKeySpace, bool bKeyCtrl, bool bKeyShift, float dMoveScale, float dDeltaSeconds);
+                      bool bKeySpace, bool bKeyQ, bool bKeyE, bool bKeyShift, float dMoveScale, float dDeltaSeconds);
 
          // Sets the up frame (see m_dm33Frame). bKeepLook keeps the look
          // pointing where it was in the world; otherwise the look turns by the
@@ -291,7 +291,8 @@ namespace SNEEZE
          bool  bKeyS       = false;
          bool  bKeyD       = false;
          bool  bKeyW       = false;
-         bool  bKeyCtrl    = false;
+         bool  bKeyQ       = false;
+         bool  bKeyE       = false;
          bool  bKeyShift   = false;
 
          // Host-supplied WASD travel multiplier (application-owned preference).
@@ -352,7 +353,7 @@ namespace SNEEZE
       // nX, nY: the pointer's viewport pixel (as for Ray_From_Pointer).
       void  Input_Mouse   (int nX, int nY, int nDX, int nDY, float dScrollY, bool bMouseLeft, bool bMouseRight);
       void  Input_Key     (bool bKeySpace, bool bKeyPlus, bool bKeyMinus,
-                           bool bKeyA, bool bKeyS, bool bKeyD, bool bKeyW, bool bKeyCtrl, bool bKeyShift);
+                           bool bKeyA, bool bKeyS, bool bKeyD, bool bKeyW, bool bKeyQ, bool bKeyE, bool bKeyShift);
 #ifdef TEMPORARY_DIGIT_KEYS
       void  Input_Digit   (unsigned nDigits);
       void  Input_KeyEdge (unsigned nCode);
@@ -392,6 +393,11 @@ namespace SNEEZE
 
       void Size   (int& nWidth, int& nHeight);
       void Resize (int  nWidth, int  nHeight);
+
+      // Physical pixels per logical pixel on the display the view is shown on:
+      // the OS display scale, 1 at 96 DPI. The host sets it; any thread.
+      void  DisplayScale (float fDisplayScale);
+      float DisplayScale () const;
 
       // --- Camera ---
 
@@ -433,13 +439,18 @@ namespace SNEEZE
       // --- Presentation (per tab) ---
       //
       // How this tab presents its scene. SCENE seeds every value from the
-      // primary fabric each time it loads (Primary.Ambient, Primary.Celestial);
-      // the host's Settings sliders read and write them afterwards. Set from any
-      // thread; the compositor reads them every frame.
+      // primary fabric each time it loads (Primary.Ambient, Primary.Camera,
+      // Primary.Celestial); the host's Settings sliders read and write them
+      // afterwards. Set from any thread; the compositor reads them every frame.
       //
       //   Ambient    scene-ambient intensity in [AMBIENT_MIN, AMBIENT_MAX]. The
       //              compositor maps AMBIENT_MAX to the brightest useful
       //              renderer ambient and keeps the fabric-authored colour.
+      //   Zoom       magnification in [ZOOM_MIN, ZOOM_MAX]. At 1 the world looks
+      //              the size the eye sees it: a logical pixel (see
+      //              DisplayScale) covers the angle of a 1/96 inch pixel seen
+      //              from 28 inches, the CSS reference pixel. Under 1 is a wider
+      //              view, over 1 a narrower one.
       //   Spread     celestial distance multiplier in [SPREAD_MIN, SPREAD_MAX].
       //              The compositor scales each celestial system's position in
       //              its parent by a power of it that depends on the type.
@@ -451,6 +462,8 @@ namespace SNEEZE
 
       static constexpr float AMBIENT_MIN      = 0.0f;
       static constexpr float AMBIENT_MAX      = 1.0f;
+      static constexpr float ZOOM_MIN         = 0.1f;
+      static constexpr float ZOOM_MAX         = 10.0f;
       static constexpr float SPREAD_MIN       = 0.1f;
       static constexpr float SPREAD_MAX       = 1.0f;
       static constexpr float TRAIL_LENGTH_MIN = 0.0f;
@@ -458,6 +471,8 @@ namespace SNEEZE
 
       void    Ambient     (float fAmbient);
       float   Ambient     () const;
+      void    Zoom        (float fZoom);
+      float   Zoom        () const;
       void    Spread      (float fSpread);
       float   Spread      () const;
       void    TimeScale   (float fTimeScale);

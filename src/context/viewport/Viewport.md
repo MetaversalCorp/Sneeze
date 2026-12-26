@@ -119,6 +119,7 @@ any thread (one mutex) and read by the compositor every frame:
 | Accessor | Range | Meaning |
 |---|---|---|
 | `Ambient (float)` / `Ambient ()` | [`AMBIENT_MIN`, `AMBIENT_MAX`] = [0, 1] | Scene ambient intensity; the compositor maps 1 to the renderer's useful maximum (`Control.md` "Lighting"). |
+| `Zoom (float)` / `Zoom ()` | [`ZOOM_MIN`, `ZOOM_MAX`] = [0.1, 10] | Magnification; 1 shows the world the size the eye sees it, under 1 is wider, over 1 narrower (`Control.md` "Field of view"). |
 | `Spread (float)` / `Spread ()` | [`SPREAD_MIN`, `SPREAD_MAX`] = [0.1, 1] | Celestial spread; pulls celestial systems toward their parents (`Control.md` "Celestial spread"). |
 | `TimeScale (float)` / `TimeScale ()` | any finite value | Simulated seconds per real second; 0 freezes, negative runs backward. |
 | `TrailLength (float)` / `TrailLength ()` | [`TRAIL_LENGTH_MIN`, `TRAIL_LENGTH_MAX`] = [0, 1] | Share of a full orbit each orbit trail covers; 0 draws no trails (`Control.md` "Orbit trails"). |
@@ -128,11 +129,17 @@ any thread (one mutex) and read by the compositor every frame:
 The setters clamp to the range and ignore non-finite values. Changing the time
 scale rebases the clock at the current simulated time, so the clock never jumps.
 `SCENE::Primary_Apply` seeds all of them on every primary-fabric load: the
-ambient from the resolved `Primary.Ambient`, spread and time scale from
-`Primary.Celestial` (default 1), and a clock reset (`Scene.md`). A host's
-Settings sliders read them when shown and write them on change; nothing is
-persisted. The compositor copies `Time ()` into the public `m_ttNow` once per
+ambient from the resolved `Primary.Ambient`, the zoom from `Primary.Camera`,
+spread, time scale and trail length from `Primary.Celestial`, each falling back
+to the user's saved default and then the built-in one, and a clock reset
+(`Scene.md`). A host's Settings sliders read them when shown and write them on
+change. The compositor copies `Time ()` into the public `m_ttNow` once per
 frame so every reader in that frame sees the same instant.
+
+`DisplayScale (float)` / `DisplayScale ()` is the display's physical pixels per
+logical pixel (the OS display scale, 1 at 96 DPI), set by the host each frame
+for the display the view is on; it is not seeded or saved. Together with the
+zoom it sets the field of view.
 
 In `BuildScene` the ANARI backend switches on each placed light's `eType`:
 
@@ -530,7 +537,7 @@ The camera is a free-fly model. Its state is an eye position plus a facing:
 | Scroll wheel | Glide the eye forward/back along the ray through the pointer (the view centre while dragging), so the point under the pointer stays under it |
 | W / S | Move forward / back along the facing ray |
 | A / D | Strafe left / right |
-| Space / Ctrl | Rise / descend along up |
+| Space or E / Q | Rise / descend along up |
 | Shift + keys | Turbo: the keys travel as fast as a steady spin of the wheel |
 
 `Update()` evolves this state from one frame of input. Each wheel notch covers
@@ -544,7 +551,7 @@ nearest body's surface or unloaded system's bounding sphere, so travel is fast i
 to a crawl at any surface, whatever the eye is anchored to. A
 hard floor stops the eye on the surface ellipsoid of Root's body, keeping the
 step's full length as travel along the surface. Forward and right come from
-yaw and pitch in the up frame; Space and Ctrl move along its +Z.
+yaw and pitch in the up frame; Space, E and Q move along its +Z.
 `MOUSE_SENSITIVITY` is `0.002`.
 
 `Frame (dm33Frame, bKeepLook)` sets the up frame. With `bKeepLook` the look keeps

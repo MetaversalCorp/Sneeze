@@ -277,6 +277,15 @@ namespace SNEEZE
       // the model up on its next traversal.
       bool               Gltf_Preview       (const uint8_t* pData, size_t nLen);
 
+      // Re-seeds the tab's viewport with its ambient intensity, zoom, spread,
+      // time scale and trail length, re-seats the scene's ambient and
+      // directional lights, and restarts its clock, as the primary fabric's
+      // load did: each from the fabric, else the user's saved default
+      // (ENGINE::CONFIG::Default, as it is now), else the built-in; the clock
+      // at the fabric's start time, else the wall clock. The camera is left
+      // alone. Any thread.
+      void               Presentation_Reset ();
+
       // Internal functions
       bool               Background_Consume (RGBA& rgbaBackground);
       bool               Frame_Consume      ();

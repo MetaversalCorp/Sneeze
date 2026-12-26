@@ -200,7 +200,7 @@ public:
    }
 
    void Input_Key (bool bKeySpace, bool bKeyPlus, bool bKeyMinus,
-                   bool bKeyA, bool bKeyS, bool bKeyD, bool bKeyW, bool bKeyCtrl, bool bKeyShift)
+                   bool bKeyA, bool bKeyS, bool bKeyD, bool bKeyW, bool bKeyQ, bool bKeyE, bool bKeyShift)
    {
       std::lock_guard<std::mutex> guard (m_mxInput);
 
@@ -211,7 +211,8 @@ public:
       m_Input.bKeyS     = bKeyS;
       m_Input.bKeyD     = bKeyD;
       m_Input.bKeyW     = bKeyW;
-      m_Input.bKeyCtrl  = bKeyCtrl;
+      m_Input.bKeyQ     = bKeyQ;
+      m_Input.bKeyE     = bKeyE;
       m_Input.bKeyShift = bKeyShift;
    }
 
@@ -442,11 +443,13 @@ public:
    // Presentation (set from any thread, read by the compositor). The clock
    // read m_ttBase at m_tpBase and advances at m_fTimeScale from there.
    mutable std::mutex                    m_mxPresent;
-   float                                 m_fAmbient     = 0.0f;
-   float                                 m_fSpread      = 1.0f;
-   float                                 m_fTimeScale   = 1.0f;
-   float                                 m_fTrailLength = 1.0f / 3.0f;
-   int64_t                               m_ttBase       = 0;
+   float                                 m_fAmbient      = 0.0f;
+   float                                 m_fZoom         = 1.0f;
+   float                                 m_fDisplayScale = 1.0f;
+   float                                 m_fSpread       = 1.0f;
+   float                                 m_fTimeScale    = 1.0f;
+   float                                 m_fTrailLength  = 1.0f / 3.0f;
+   int64_t                               m_ttBase        = 0;
    std::chrono::steady_clock::time_point m_tpBase;
 
    int64_t Time_Locked () const
@@ -639,6 +642,21 @@ float VIEWPORT::Ambient () const
    return m_pImpl->m_fAmbient;
 }
 
+void VIEWPORT::Zoom (float fZoom)
+{
+   std::lock_guard<std::mutex> guard (m_pImpl->m_mxPresent);
+
+   if (std::isfinite (fZoom))
+      m_pImpl->m_fZoom = std::clamp (fZoom, ZOOM_MIN, ZOOM_MAX);
+}
+
+float VIEWPORT::Zoom () const
+{
+   std::lock_guard<std::mutex> guard (m_pImpl->m_mxPresent);
+
+   return m_pImpl->m_fZoom;
+}
+
 void VIEWPORT::Spread (float fSpread)
 {
    std::lock_guard<std::mutex> guard (m_pImpl->m_mxPresent);
@@ -800,6 +818,21 @@ void VIEWPORT::Resize (int nWidth, int nHeight)
    m_pImpl->m_nHeight = nHeight;
 }
 
+void VIEWPORT::DisplayScale (float fDisplayScale)
+{
+   std::lock_guard<std::mutex> guard (m_pImpl->m_mxPresent);
+
+   if (std::isfinite (fDisplayScale)  &&  fDisplayScale > 0.0f)
+      m_pImpl->m_fDisplayScale = fDisplayScale;
+}
+
+float VIEWPORT::DisplayScale () const
+{
+   std::lock_guard<std::mutex> guard (m_pImpl->m_mxPresent);
+
+   return m_pImpl->m_fDisplayScale;
+}
+
 // ---------------------------------------------------------------------------
 // Input
 // ---------------------------------------------------------------------------
@@ -810,9 +843,9 @@ void VIEWPORT::Input_Mouse (int nX, int nY, int nDX, int nDY, float dScrollY, bo
 }
 
 void VIEWPORT::Input_Key (bool bKeySpace, bool bKeyPlus, bool bKeyMinus,
-                          bool bKeyA, bool bKeyS, bool bKeyD, bool bKeyW, bool bKeyCtrl, bool bKeyShift)
+                          bool bKeyA, bool bKeyS, bool bKeyD, bool bKeyW, bool bKeyQ, bool bKeyE, bool bKeyShift)
 {
-   m_pImpl->Input_Key (bKeySpace, bKeyPlus, bKeyMinus, bKeyA, bKeyS, bKeyD, bKeyW, bKeyCtrl, bKeyShift);
+   m_pImpl->Input_Key (bKeySpace, bKeyPlus, bKeyMinus, bKeyA, bKeyS, bKeyD, bKeyW, bKeyQ, bKeyE, bKeyShift);
 }
 
 #ifdef TEMPORARY_DIGIT_KEYS
@@ -1084,7 +1117,7 @@ void VIEWPORT::VIEW::Frame (const DMATRIX33& dm33Frame, bool bKeepLook)
 
 void VIEWPORT::VIEW::Update (int nDX, int nDY, float dScrollY, double dPointerX, double dPointerY, bool bMouseLeft, bool bMouseRight,
                              bool bKeyA, bool bKeyS, bool bKeyD, bool bKeyW,
-                             bool bKeySpace, bool bKeyCtrl, bool bKeyShift, float dMoveScale, float dDeltaSeconds)
+                             bool bKeySpace, bool bKeyQ, bool bKeyE, bool bKeyShift, float dMoveScale, float dDeltaSeconds)
 {
    // Free-fly camera. The eye (m_dv3Position) is the state; the facing is yaw
    // (m_dTheta, about the up frame's +Z) and pitch (m_dPhi), so the horizon
@@ -1099,7 +1132,8 @@ void VIEWPORT::VIEW::Update (int nDX, int nDY, float dScrollY, double dPointerX,
       bKeyD     = false;
       bKeyW     = false;
       bKeySpace = false;
-      bKeyCtrl  = false;
+      bKeyQ     = false;
+      bKeyE     = false;
    }
 
    // Mouse-left drag turns the view in place -- no positional change. Left/right
@@ -1115,8 +1149,8 @@ void VIEWPORT::VIEW::Update (int nDX, int nDY, float dScrollY, double dPointerX,
    // Facing basis from yaw/pitch in the up frame, carried into world axes.
    // Forward is the full look ray (carries pitch) and drives both the wheel and
    // W/S, so forward always goes where you look -- face the ground and W dives
-   // toward it, same as Ctrl. Right stays level (strafe); Space and Ctrl lift
-   // along the frame's up.
+   // toward it, same as Q. Right stays level (strafe); Space and E rise and Q
+   // descends along the frame's up.
    double dCosT = std::cos (static_cast<double> (m_dTheta));
    double dSinT = std::sin (static_cast<double> (m_dTheta));
 
@@ -1164,19 +1198,19 @@ void VIEWPORT::VIEW::Update (int nDX, int nDY, float dScrollY, double dPointerX,
       m_dv3Position += dv3Ray.Unit () * dGlide;
    }
 
-   // WASD slides relative to facing; Space / Ctrl lift along the frame's up. A
-   // diagonal combination is normalised so it is not faster.
-   if (bKeyA  ||  bKeyS  ||  bKeyD  ||  bKeyW  ||  bKeySpace  ||  bKeyCtrl)
+   // WASD slides relative to facing; Space / E rise and Q descends along the
+   // frame's up. A diagonal combination is normalised so it is not faster.
+   if (bKeyA  ||  bKeyS  ||  bKeyD  ||  bKeyW  ||  bKeySpace  ||  bKeyQ  ||  bKeyE)
    {
       double   dStep   = dSpeedMps * static_cast<double> (dDeltaSeconds);
       DVECTOR3 dv3Move = { 0.0, 0.0, 0.0 };
 
-      if (bKeyW)     dv3Move += dv3Fwd;
-      if (bKeyS)     dv3Move -= dv3Fwd;
-      if (bKeyD)     dv3Move += dv3Right;
-      if (bKeyA)     dv3Move -= dv3Right;
-      if (bKeySpace) dv3Move += dv3Up;
-      if (bKeyCtrl)  dv3Move -= dv3Up;
+      if (bKeyW)                dv3Move += dv3Fwd;
+      if (bKeyS)                dv3Move -= dv3Fwd;
+      if (bKeyD)                dv3Move += dv3Right;
+      if (bKeyA)                dv3Move -= dv3Right;
+      if (bKeySpace  ||  bKeyE) dv3Move += dv3Up;
+      if (bKeyQ)                dv3Move -= dv3Up;
 
       if (dv3Move.Length () > 1e-6)
          m_dv3Position += dv3Move.Unit () * dStep;

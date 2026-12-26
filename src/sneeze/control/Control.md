@@ -268,6 +268,15 @@ contains it, so a pose 1.5 AU from the Sun in the universe fabric stays 1.5 AU
 from the Solar System whatever the spread. Roll is discarded. Afterwards the camera is the user's. A new `SCENE*`
 re-arms it; a `Scene_Invalidate` does not.
 
+**Field of view.** The vertical field of view is
+`2 atan ((height / 2) / (EYE_FOCAL_PX * DisplayScale * Zoom))`, from the tab's
+zoom and the display scale (`Viewport.md` "Presentation values"). At zoom 1 a
+logical pixel covers the angle of the CSS reference pixel, 1/96 inch seen from
+28 inches (about 0.0213 degrees), so `EYE_FOCAL_PX` is 28 * 96 = 2688 logical
+pixels and a pixel covers the same angle at any window size. The body load gate
+and every pixel gate measure in this frame's pixels, so zooming in draws and
+loads small things sooner.
+
 **Travel speed.** After traversal, `View_Altitude` measures the eye's height
 above the nearest surface among the same candidates as the camera root, or
 above the bounding sphere of any celestial node whose children the walk did
@@ -384,10 +393,10 @@ passes. A celestial node is gated on its bounding sphere (the largest of its
 bound's semi-axes, never less than the body's own radius), with one ratio for
 loading and unloading alike. A **body** (`Celestial_GatedAsBody`: a star, planet,
 moon, debris, satellite or transport, or the planet, moon, debris or satellite
-system wrapped around one) uses `CELESTIAL_BODY_ANGULAR_RATIO = 0.001`: a pixel
-covers the same angle at any window size (the field of view grows with the
-window's height), so a body streams in once it would be about two pixels
-across. Its system uses the same ratio because the body exists only once the
+system wrapped around one) streams in once its sphere's radius covers
+`CELESTIAL_BODY_PX` (1) pixels, a disc about two pixels across; the ratio is
+that many pixels at this frame's field of view, so zooming in loads a body
+sooner. Its system uses the same ratio because the body exists only once the
 system is loaded, and a system's bound can be as small as its body. Every
 other celestial node is a **container** (universe, clusters, galaxies, sectors,
 nebulae, star systems, surfaces), whose sphere is mostly empty space; it uses
@@ -465,10 +474,12 @@ star systems carry none (a galaxy view streams in thousands of them, and a trail
 each exhausts Filament's handle pool). A trail runs back along the orbit from
 the body for the tab's trail length (`VIEWPORT::TrailLength`, a share of a full
 turn, with `TRAIL_SEGMENTS = 128` points per full turn before splitting); at 0
-no trail is drawn. Each point's tube radius is a fraction of
-that point's distance from the eye -- `TRAIL_SCREEN_PLANET = 0.0010`,
-`TRAIL_SCREEN_MOON = 0.0005` (moon/debris/satellite systems use the thinner one) -- so a
-trail is a constant on-screen width along its whole length, tapering to its tail.
+no trail is drawn. A trail is a fixed width on screen -- `TRAIL_WIDTH_PX_PLANET = 2`,
+`TRAIL_WIDTH_PX_MOON = 1` pixels (moon/debris/satellite systems use the thinner one) --
+along its whole length, tapering to its tail, at any distance and zoom: each
+point's tube radius is half that width in this frame's pixels times the point's
+distance from the eye. A zoom change rebuilds the trails, since their width in
+radians changes.
 A trail's colour is the system's `fColor` times `ORBIT_TRAIL_DIM = 0.4` times an
 intensity per system type -- `TRAIL_OPACITY_PLANET = 0.45`,
 `TRAIL_OPACITY_MOON = 0.20` (moon and satellite systems), `TRAIL_OPACITY_DEBRIS = 0.25` -- matching the
@@ -751,7 +762,8 @@ bound, or the body's own when it has no surface child). Inside a volume the
 gap is 0, which would refine to the leaves from any height; the altitude holds
 the coarser tile until the eye is nearer the ground. On the ground the
 altitude is 0, so the leaves are selected. With no body in this frame's walk
-the altitude is not applied. The cutoff is `TILESET_SSE_MAX` (32). A 2.0 tileset's geometric error is already metres and is not
+the altitude is not applied. The cutoff is the tab's `m_dTile_Sse`:
+`TILESET_SSE_MAX` (32), raised while memory is short (below). A 2.0 tileset's geometric error is already metres and is not
 scaled, and the tileset's own error hides the whole tree while it is at or
 under that cutoff. Above the cutoff the tile refines. A
 finer level that is already loaded stays until the error falls under half of
@@ -760,8 +772,10 @@ drawn, and the coarser tile is requested so it can take their place. Leaving
 them up until the coarser model reloaded kept the near-ground set on screen
 for the whole trip back out.
 A tile whose bounding sphere lies outside the view frustum (`Tile_Frustum`:
-the four sides and a near plane through the eye, widened by about 8 degrees
-so a tile starts loading before a turn brings it in) is skipped: it asks for
+the four sides and a near plane through the eye, widened on every side by
+`TILE_FRUSTUM_PAD` (a quarter) of the half field of view, about 7.5 degrees at
+the default zoom, so a tile starts loading before a turn brings it in; the pad
+narrows as the view zooms in) is skipped: it asks for
 nothing and counts as drawn, so its parent still refines to the children in
 view. The compositor gives the selection an occluder (`Body_Occluder`): a
 sphere about the tileset origin that lies inside the body the node sits on,
@@ -858,7 +872,18 @@ first, so turning or stepping back draws them again without reopening the
 file. Once the replacement tiles are drawn and the renderer has admitted
 them, a parent kept underneath is no longer asked for and joins that spare
 set. Spare holds are also released, oldest first, while the tile models this
-viewport holds exceed `TILESET_MEMORY_MAX_MB` (512). A returned model
+viewport holds exceed `TILESET_MEMORY_MAX_MB` (512). The cap never releases a
+tile asked for in the frame, so what the selection asks for is kept under
+`TILESET_MEMORY_SELECT_MB` (384) instead (`Tile_Sse_Adjust`): the bytes of the
+holds each tileset node asks for that frame (drawn, loading in view, and
+parents kept under their children; lingering tiles aside) are summed into
+`m_nTile_Bytes_Select`, and while they exceed it the cutoff rises by
+`TILESET_SSE_RAISE` (1.05) a frame, up to `TILESET_SSE_CEILING` (256), so the
+view settles a level coarser rather than the cap releasing tiles it still
+needs and the selection falling back to their ancestors. Under half of it the
+cutoff eases back by `TILESET_SSE_EASE` (0.98) toward `TILESET_SSE_MAX`
+(Cesium's memory-adjusted screen-space error). A new scene starts at
+`TILESET_SSE_MAX`. A returned model
 is drawn under the node's world frame times the tile's accumulated transform,
 with its own Y-up conversion still inside the model. `asset.gltfUpAxis` `"Z"`
 cancels that conversion. The tileset's root volume extends `dMaxReach` before

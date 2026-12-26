@@ -215,11 +215,11 @@ static constexpr double TRAIL_SPLIT_RATIO   = 0.25;
 static constexpr int    TRAIL_SPLIT_DEPTH   = 40;
 static constexpr size_t TRAIL_POINT_MAX     = 2048;
 
-// Orbit trails are a visual aid, not scene geometry, so their tube radius is a
-// fraction of each point's distance from the camera -- a constant on-screen
-// thickness at any scale.
-static constexpr double TRAIL_SCREEN_PLANET = 0.0010;    // tube radius as a fraction of camera distance
-static constexpr double TRAIL_SCREEN_MOON   = 0.0005;
+// Orbit trails are a visual aid, not scene geometry, so their tube is a fixed
+// width on screen at any distance and zoom: each point's radius is half that
+// width in this frame's pixels, times the point's distance from the camera.
+static constexpr double TRAIL_WIDTH_PX_PLANET = 2.0;     // tube width on screen, pixels
+static constexpr double TRAIL_WIDTH_PX_MOON   = 1.0;
 static constexpr float  ORBIT_TRAIL_DIM     = 0.4f;      // orbit-trail colour dim factor
 
 // Orbit-trail intensity per orbiting system type, the SolarSystem app's
@@ -377,8 +377,11 @@ static constexpr double STAR_MIN_PX           = 2.0;     // least drawn diameter
 // sizes frustum culling + shadow cascades. Geometry submits in true metres
 // relative to a submit origin near the eye, near is a small local floor, and far
 // is the true scene reach (culling + shadows).
-static constexpr double DEFAULT_FOVY_DEG    = 60.0;      // base vertical field of view, degrees
-static constexpr int    REFERENCE_HEIGHT_PX = 1080;      // viewport height the base FOV assumes
+//
+// The field of view follows the tab's zoom (VIEWPORT::Zoom). At zoom 1 a
+// logical pixel covers the angle of the CSS reference pixel, 1/96 inch seen
+// from 28 inches, so the focal length is 28 * 96 logical pixels.
+static constexpr double EYE_FOCAL_PX        = 2688.0;    // focal length at zoom 1, logical pixels
 static constexpr double FAR_PLANE_MIN       = 1000.0;    // far-plane floor, world metres (~1 km)
 static constexpr double REVERSE_Z_NEAR_M    = 0.05;      // near plane (world metres); larger = more reverse-Z precision, but clips closer approaches
 
@@ -802,16 +805,16 @@ static constexpr double TERRESTRIAL_CULL_EASE  = 0.97;
 // its bound's semi-axes, never less than the body's own radius) over its
 // distance from the camera, against one ratio for showing and hiding alike.
 //
-// A body (see Celestial_GatedAsBody) loads once it would be big enough to see. A
-// pixel covers the same angle at any window size (the field of view grows with
-// the window's height, see REFERENCE_HEIGHT_PX), about 0.00107 rad, so 0.001 is
-// a disc about two pixels across.
+// A body (see Celestial_GatedAsBody) loads once it would be big enough to see:
+// once its sphere's radius covers CELESTIAL_BODY_PX pixels, a disc about two
+// pixels across. The ratio follows the field of view, so zooming in loads a
+// body sooner.
 //
 // Every other celestial node is a container, whose sphere is mostly empty
 // space: a galaxy's looks large long before anything in it could be seen. A
 // container loads as the eye approaches it, once its sphere's radius is a tenth
 // of its distance.
-static constexpr double CELESTIAL_BODY_ANGULAR_RATIO      = 0.001;
+static constexpr double CELESTIAL_BODY_PX                 = 1.0;
 static constexpr double CELESTIAL_CONTAINER_ANGULAR_RATIO = 0.1;
 
 static int64_t s_nGlobalFrameSeq = 0;
@@ -1928,8 +1931,9 @@ static void Guides_Orbit_Nearest (std::vector<GUIDE_BUILD>& aGuide_Build, const 
 // The centre's motion, the axes' turn and the reach's change bound how far any
 // guide point moved. A camera move changes each point's tube thickness by up to
 // its length times the thickness fraction, which shows most at the nearest
-// point; it also moves where the guides pack their points. dNear is the
-// guides' nearest distance to the eye (Guide_Near). Metres.
+// point; it also moves where the guides pack their points. A zoom change alters
+// the thickness by the change in its fraction. dNear is the guides' nearest
+// distance to the eye (Guide_Near). Metres.
 static double Guide_Error (const VIEWPORT::COMPOSITOR_STATE::SURFACE_CACHE& Surface_Cache, const DPOINT3& dp3Center, const DVECTOR3 adv3Axis[4], double dReach, const DPOINT3& dp3Eye, double dNear, double dScreenFrac, double dPixelPerRad)
 {
    double dError = CURVE_UNBUILT_PX;
@@ -1945,7 +1949,7 @@ static double Guide_Error (const VIEWPORT::COMPOSITOR_STATE::SURFACE_CACHE& Surf
 
       double dMove    = dp3Center.Distance (Surface_Cache.dp3Center) + dTurn * dReach + std::fabs (dReach - Surface_Cache.dReach);
       double dShapePx = dMove / dNear * dPixelPerRad;
-      double dThickPx = 2.0 * dScreenFrac * dPixelPerRad * dp3Eye.Distance (Surface_Cache.dp3Eye) / dNear;
+      double dThickPx = 2.0 * dPixelPerRad * (dScreenFrac * dp3Eye.Distance (Surface_Cache.dp3Eye) / dNear + std::fabs (dScreenFrac - Surface_Cache.dScreenFrac));
 
       dError = std::max (dShapePx, dThickPx);
    }
@@ -2027,8 +2031,9 @@ static double Trail_Fade (const TRAIL_BUILD& Trail_Build, const DPOINT3& dp3Eye)
 // tube thickness. Each point's thickness was set from its distance to the eye at
 // build time, and no point's distance can have changed by more than the eye has
 // moved since, so the worst point is the one that was nearest: the eye's move
-// over that nearest distance bounds the thickness change. A trail never built,
-// or built at another spread or length, has CURVE_UNBUILT_PX of drift. Metres.
+// over that nearest distance bounds the thickness change. A zoom change alters
+// the thickness by the change in its fraction. A trail never built, or built
+// at another spread or length, has CURVE_UNBUILT_PX of drift. Metres.
 static double Trail_Error (const TRAIL_BUILD& Trail_Build, const VIEWPORT::COMPOSITOR_STATE::TRAIL_CACHE& Trail_Cache, const DPOINT3& dp3Eye, double dPixelPerRad, double dTrailLength)
 {
    double dError = CURVE_UNBUILT_PX;
@@ -2051,7 +2056,7 @@ static double Trail_Error (const TRAIL_BUILD& Trail_Build, const VIEWPORT::COMPO
       double dMove    = dp3Origin.Distance (Trail_Cache.dp3Origin) + (dv3Head - Trail_Cache.dv3Head).Length () + dTurn * Trail_Cache.dReach;
       double dRatio   = std::max ((dNearWas + dShift) / dNearWas, dNearWas / dNear);
       double dShapePx = dMove / std::max (dNear, Trail_Cache.dReach * CURVE_NEAR_FLOOR) * dPixelPerRad;
-      double dThickPx = 2.0 * Trail_Build.dScreenFrac * dPixelPerRad * (dRatio - 1.0);
+      double dThickPx = 2.0 * dPixelPerRad * (Trail_Build.dScreenFrac * (dRatio - 1.0) + std::fabs (Trail_Build.dScreenFrac - Trail_Cache.dScreenFrac));
 
       dError = std::max (dShapePx, dThickPx);
    }
@@ -2166,6 +2171,7 @@ static void Trail_Compute (const TRAIL_BUILD& Trail_Build, int64_t ttNow, double
    Trail_Cache.dp3Eye       = dp3Eye;
    Trail_Cache.dEyeNear     = dEyeNear;
    Trail_Cache.dFactor      = Trail_Build.dFactor;
+   Trail_Cache.dScreenFrac  = Trail_Build.dScreenFrac;
    Trail_Cache.dTrailLength = dTrailLength;
    Trail_Cache.bBuilt       = true;
    Trail_Cache.dm33Basis    = Mat4_Basis (Trail_Build.mParent);
@@ -2481,6 +2487,12 @@ static bool Tile_Shown (const std::string& sUrl, void* pUser)
    return bShown;
 }
 
+// The share of the half field of view the tile frustum reaches past the
+// screen on every side, so a tile starts loading before a turn brings it in:
+// about 7.5 degrees at the default zoom. It narrows with the view, so a
+// zoomed-in view does not select several times what it shows.
+static constexpr double TILE_FRUSTUM_PAD = 0.25;
+
 // The view frustum in world metres: four side planes through the eye and a
 // near plane through it, normals pointing in.
 static void Tile_Frustum (const DPOINT3& dp3Eye, const CAMERA_DATA& Camera, TILESET_FRUSTUM& Frustum)
@@ -2488,8 +2500,7 @@ static void Tile_Frustum (const DPOINT3& dp3Eye, const CAMERA_DATA& Camera, TILE
    DVECTOR3 dv3Forward = Vec3_Unit (Camera.dv3Direction, { 1.0, 0.0, 0.0 });
    DVECTOR3 dv3Up      = Camera_ScreenUp (Camera.dv3Direction, Camera.dv3Up);
    DVECTOR3 dv3Right   = Vec3_Unit (dv3Forward.Cross (dv3Up), { 0.0, 1.0, 0.0 });
-   // A few degrees past the screen, so a tile starts loading before a turn brings it in.
-   double   dPad    = 8.0 * DEG_TO_RAD;
+   double   dPad    = TILE_FRUSTUM_PAD * static_cast<double> (Camera.fFovY) * 0.5;
    double   dHalfY  = std::min (static_cast<double> (Camera.fFovY) * 0.5 + dPad, 1.5);
    double   dHalfX  = std::atan (std::tan (static_cast<double> (Camera.fFovY) * 0.5) * static_cast<double> (Camera.fAspect)) + dPad;
    double   dTanY   = std::tan (dHalfY);
@@ -2635,7 +2646,7 @@ static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset
    Query.pRenderer = pRenderer;
    Query.pNode    = pNode;
 
-   Tileset_Select (Tileset, Model_Build.mWorld, &dp3Eye, dPixelPerRad, Body_Occluder (pNode), dAltitude, pFrustum, Tile_Content, Tile_Held, Tile_Shown, &Query, aDraw, &dReach, bStreaming);
+   Tileset_Select (Tileset, Model_Build.mWorld, &dp3Eye, dPixelPerRad, rState.m_dTile_Sse, Body_Occluder (pNode), dAltitude, pFrustum, Tile_Content, Tile_Held, Tile_Shown, &Query, aDraw, &dReach, bStreaming);
    if (dReach > dMaxReach)
       dMaxReach = dReach;
 
@@ -2795,6 +2806,7 @@ static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset
    // each other. The whole tile is scaled about the origin so that its centre
    // moves by exactly the drop, whatever the body's size.
    const DPOINT3 dp3Origin = { Model_Build.mWorld.adElement[12], Model_Build.mWorld.adElement[13], Model_Build.mWorld.adElement[14] };
+   size_t        nBytes_Linger = 0;
 
    uint64_t& nAllShown = rState.m_mapTile_Shown[pNode];
 
@@ -2833,6 +2845,7 @@ static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset
 
          Emit (Tile, mTile);
          Tile.Hold.nFrame = rState.m_nFrame;
+         nBytes_Linger   += Tile.Hold.pResource->nBytes;
       }
    }
 
@@ -2851,6 +2864,18 @@ static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset
             Tile.Hold.nFrame = 0;
       }
    }
+
+   // What the selection asks for this frame, lingering tiles aside, drives
+   // the tile cutoff (Tile_Sse_Adjust).
+   size_t nBytes_Asked = 0;
+
+   for (std::pair<const std::string, VIEWPORT::COMPOSITOR_STATE::TILE_HOLD>& Entry : mapHold)
+   {
+      if (Entry.second.Hold.nFrame == rState.m_nFrame  &&  Entry.second.Hold.pResource != nullptr)
+         nBytes_Asked += Entry.second.Hold.pResource->nBytes;
+   }
+
+   rState.m_nTile_Bytes_Select += nBytes_Asked - std::min (nBytes_Asked, nBytes_Linger);
 }
 
 // glTF 2.1 external assets of a model already in hand. A node with a bounding
@@ -3069,6 +3094,29 @@ static int Terrestrial_Count (NODE* pNode)
    return nCount;
 }
 
+// Raises the tile cutoff while the tiles the selection asks for exceed
+// TILESET_MEMORY_SELECT_MB, and eases it back toward TILESET_SSE_MAX once they
+// fall under half of it (see Tileset.h).
+static void Tile_Sse_Adjust (double& dSse, size_t nBytes)
+{
+   const size_t nBytes_Select = static_cast<size_t> (TILESET_MEMORY_SELECT_MB) * 1024 * 1024;
+
+   if (nBytes > nBytes_Select)
+   {
+      dSse *= TILESET_SSE_RAISE;
+
+      if (dSse > TILESET_SSE_CEILING)
+         dSse = TILESET_SSE_CEILING;
+   }
+   else if (nBytes < nBytes_Select / 2  &&  dSse > TILESET_SSE_MAX)
+   {
+      dSse *= TILESET_SSE_EASE;
+
+      if (dSse < TILESET_SSE_MAX)
+         dSse = TILESET_SSE_MAX;
+   }
+}
+
 static void Cull_Terrestrial_Adjust (double& dCull, int nNode)
 {
    if (nNode > TERRESTRIAL_NODE_MAX)
@@ -3087,7 +3135,7 @@ static void Cull_Terrestrial_Adjust (double& dCull, int nNode)
    }
 }
 
-static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, double dSpread, SNEEZE::ENGINE* pEngine, std::vector<SPHERE_BUILD>& aSphere, std::vector<TRAIL_BUILD>& aTrail_Build, std::vector<GUIDE_BUILD>& aGuide, std::vector<LIGHT_BUILD>& aLight, std::vector<BOX_BUILD>& aBox, std::vector<PANEL_BUILD>& aPanel, std::vector<MODEL_BUILD>& aModel, std::vector<RING_BUILD>& aRing, std::vector<BOUND_BUILD>& aBound, std::vector<FRAME_BUILD>& aFrame, std::vector<LABEL_BUILD>& aLabel, std::vector<CUT_BUILD>& aCut, double& dMaxReach, const DPOINT3& dp3EyeMetre, double dAngularRatio, double dCull_Terrestrial, std::vector<std::pair<CONTAINER*, uint64_t>>& aExpand, std::vector<std::pair<CONTAINER*, uint64_t>>& aCollapse, bool bGuides_Body, bool bGuides_Orbit, bool bLabels_Body, std::unordered_map<uint64_t, double>& mapExtent)
+static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, double dSpread, SNEEZE::ENGINE* pEngine, std::vector<SPHERE_BUILD>& aSphere, std::vector<TRAIL_BUILD>& aTrail_Build, std::vector<GUIDE_BUILD>& aGuide, std::vector<LIGHT_BUILD>& aLight, std::vector<BOX_BUILD>& aBox, std::vector<PANEL_BUILD>& aPanel, std::vector<MODEL_BUILD>& aModel, std::vector<RING_BUILD>& aRing, std::vector<BOUND_BUILD>& aBound, std::vector<FRAME_BUILD>& aFrame, std::vector<LABEL_BUILD>& aLabel, std::vector<CUT_BUILD>& aCut, double& dMaxReach, const DPOINT3& dp3EyeMetre, double dAngularRatio, double dPixelAngle, double dCull_Terrestrial, std::vector<std::pair<CONTAINER*, uint64_t>>& aExpand, std::vector<std::pair<CONTAINER*, uint64_t>>& aCollapse, bool bGuides_Body, bool bGuides_Orbit, bool bLabels_Body, std::unordered_map<uint64_t, double>& mapExtent)
 {
    RMAP::MAP::MAP_OBJECT* pObj = pNode->Map_Object ();
    WORLD_FRAME wfChild = frame;
@@ -3234,17 +3282,18 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
          // stars and sub-containers with it.
          bool bForced = (nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_STAR)  ||  Node_IsSubContainer (pNode);
 
-         // A celestial body shows and hides at CELESTIAL_BODY_ANGULAR_RATIO,
-         // any other celestial node at CELESTIAL_CONTAINER_ANGULAR_RATIO;
-         // terrestrial tiles use the adaptive cull; every other node keeps the
-         // standard proximity thresholds. dAngularRatio is
-         // PROXIMITY_LOAD_ANGULAR_RATIO threaded in from the caller.
+         // A celestial body shows and hides at CELESTIAL_BODY_PX of this
+         // frame's pixels (dPixelAngle, radians per pixel), any other celestial
+         // node at CELESTIAL_CONTAINER_ANGULAR_RATIO; terrestrial tiles use the
+         // adaptive cull; every other node keeps the standard proximity
+         // thresholds. dAngularRatio is PROXIMITY_LOAD_ANGULAR_RATIO threaded
+         // in from the caller.
          double dLoadRatio   = dAngularRatio;
          double dUnloadRatio = PROXIMITY_UNLOAD_ANGULAR_RATIO;
 
          if (nType >= 0)
          {
-            dLoadRatio   = Celestial_GatedAsBody (nType) ? CELESTIAL_BODY_ANGULAR_RATIO : CELESTIAL_CONTAINER_ANGULAR_RATIO;
+            dLoadRatio   = Celestial_GatedAsBody (nType) ? CELESTIAL_BODY_PX * dPixelAngle : CELESTIAL_CONTAINER_ANGULAR_RATIO;
             dUnloadRatio = dLoadRatio;
          }
          else if (pObj->m_wClass == RMAP::MAP::MAP_OBJECT_CLASS_TERRESTRIAL)
@@ -3415,7 +3464,7 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
                Trail_Build.dq4Orbit       = pCelestial->OrbitOrientation (ttNow);
                Trail_Build.dp3Head        = dp3World;
                Trail_Build.dFactor        = dFactor;
-               Trail_Build.dScreenFrac    = (bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_PLANETSYSTEM) ? TRAIL_SCREEN_PLANET : TRAIL_SCREEN_MOON;
+               Trail_Build.dScreenFrac    = 0.5 * dPixelAngle * ((bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_PLANETSYSTEM) ? TRAIL_WIDTH_PX_PLANET : TRAIL_WIDTH_PX_MOON);
                Trail_Build.dRatio         = (wfParent.dSize > 0.0) ? wfChild.dSize / wfParent.dSize : 0.0;
                Trail_Build.dSize_Parent   = (wfParent.dSize > 0.0) ? wfParent.dSize * dFactor * Mat4_Scale (wfParent.mWorld) : wfParent.dExtent;
                Trail_Build.bApparent      = (wfParent.nType != RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_STARSYSTEM);
@@ -3838,7 +3887,7 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
       {
          NODE* pChild = pNode->Child (i);
          if (pChild)
-            TraverseNode (pChild, wfChild, ttNow, dSpread, pEngine, aSphere, aTrail_Build, aGuide, aLight, aBox, aPanel, aModel, aRing, aBound, aFrame, aLabel, aCut, dMaxReach, dp3EyeMetre, dAngularRatio, dCull_Terrestrial, aExpand, aCollapse, bGuides_Body, bGuides_Orbit, bLabels_Body, mapExtent);
+            TraverseNode (pChild, wfChild, ttNow, dSpread, pEngine, aSphere, aTrail_Build, aGuide, aLight, aBox, aPanel, aModel, aRing, aBound, aFrame, aLabel, aCut, dMaxReach, dp3EyeMetre, dAngularRatio, dPixelAngle, dCull_Terrestrial, aExpand, aCollapse, bGuides_Body, bGuides_Orbit, bLabels_Body, mapExtent);
       }
 
       // An attachment point spawns a child fabric; traverse it in this node's own
@@ -3846,7 +3895,7 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
       FABRIC* pAttached = pNode->Fabric_Attachment ();
 
       if (pAttached  &&  pAttached->Node_Root ())
-         TraverseNode (pAttached->Node_Root (), wfChild, ttNow, dSpread, pEngine, aSphere, aTrail_Build, aGuide, aLight, aBox, aPanel, aModel, aRing, aBound, aFrame, aLabel, aCut, dMaxReach, dp3EyeMetre, dAngularRatio, dCull_Terrestrial, aExpand, aCollapse, bGuides_Body, bGuides_Orbit, bLabels_Body, mapExtent);
+         TraverseNode (pAttached->Node_Root (), wfChild, ttNow, dSpread, pEngine, aSphere, aTrail_Build, aGuide, aLight, aBox, aPanel, aModel, aRing, aBound, aFrame, aLabel, aCut, dMaxReach, dp3EyeMetre, dAngularRatio, dPixelAngle, dCull_Terrestrial, aExpand, aCollapse, bGuides_Body, bGuides_Orbit, bLabels_Body, mapExtent);
    }
 }
 
@@ -4962,7 +5011,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
 
       View.Update (Input.nMouseDX, Input.nMouseDY, Input.dScrollY, Input.dPointerX, Input.dPointerY, bLook, Input.bMouseRight,
                    Input.bKeyA, Input.bKeyS, Input.bKeyD, Input.bKeyW,
-                   Input.bKeySpace, Input.bKeyCtrl, Input.bKeyShift, Input.dMoveScale, dDeltaSeconds);
+                   Input.bKeySpace, Input.bKeyQ, Input.bKeyE, Input.bKeyShift, Input.dMoveScale, dDeltaSeconds);
 
       // TEMPORARY -- publish the movement diagnostic for the host's inspector.
       {
@@ -5006,6 +5055,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
          rState.m_bFramed     = false;
          rState.m_mapExtent.clear ();
          rState.m_dCull_Terrestrial = TERRESTRIAL_LOAD_ANGULAR_RATIO;
+         rState.m_dTile_Sse         = TILESET_SSE_MAX;
          rState.m_mapTrail.clear ();
          rState.m_mapSurface.clear ();
 
@@ -5040,14 +5090,16 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       int nW = pRenderer->GetWidth ();
       int nH = pRenderer->GetHeight ();
 
-#if (1)
-      float dBaseFovY = static_cast<float> (DEFAULT_FOVY_DEG * DEG_TO_RAD);
-      int   nRefH     = REFERENCE_HEIGHT_PX;
-      Camera.fFovY    = 2.0f * std::atan (std::tan (dBaseFovY * 0.5f) * static_cast<float> (nH) / static_cast<float> (nRefH));
-#else
-      Camera.fFovY    = static_cast<float> (DEFAULT_FOVY_DEG * DEG_TO_RAD);
-#endif
+      // The eye's focal length (EYE_FOCAL_PX) in physical pixels, magnified by
+      // the tab's zoom, so a pixel covers the same angle at any window size.
+      double dFocalPx = EYE_FOCAL_PX * pViewport->DisplayScale () * pViewport->Zoom ();
+
+      Camera.fFovY    = static_cast<float> (2.0 * std::atan (0.5 * std::max (nH, 1) / dFocalPx));
       Camera.fAspect  = (nW > 0  &&  nH > 0) ? static_cast<float> (nW) / static_cast<float> (nH) : 1.0f;
+
+      // Pixels per radian at the centre of the view, for the body load gate,
+      // the pixel gates and the curve drift measures.
+      double dPixelPerRad = static_cast<double> (nH) / (2.0 * std::tan (static_cast<double> (Camera.fFovY) * 0.5));
 
       // Camera.fNear / fFar are set below, once the scene reach is known, so the
       // clip range can be expressed in rational world metres and the camera
@@ -5154,7 +5206,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
          if (rState.m_dCull_Terrestrial < TERRESTRIAL_LOAD_ANGULAR_RATIO)
             rState.m_dCull_Terrestrial = TERRESTRIAL_LOAD_ANGULAR_RATIO;
 
-         TraverseNode (pSomRoot, rootFrame, ttNow, dSpread, pEngine, aSphereBuild, aTrail_Build, aGuide_Build, aLightBuild, aBoxBuild, aPanelBuild, aModelBuild, aRingBuild, aBoundBuild, aFrameBuild, aLabel_Build, aCutBuild, dMaxReach, dp3EyeMetre, PROXIMITY_LOAD_ANGULAR_RATIO, rState.m_dCull_Terrestrial, aExpand, aCollapse, bGuides_Body, bGuides_Orbit, bLabels_Body, rState.m_mapExtent);
+         TraverseNode (pSomRoot, rootFrame, ttNow, dSpread, pEngine, aSphereBuild, aTrail_Build, aGuide_Build, aLightBuild, aBoxBuild, aPanelBuild, aModelBuild, aRingBuild, aBoundBuild, aFrameBuild, aLabel_Build, aCutBuild, dMaxReach, dp3EyeMetre, PROXIMITY_LOAD_ANGULAR_RATIO, 1.0 / dPixelPerRad, rState.m_dCull_Terrestrial, aExpand, aCollapse, bGuides_Body, bGuides_Orbit, bLabels_Body, rState.m_mapExtent);
 
          Cull_Terrestrial_Adjust (rState.m_dCull_Terrestrial, Terrestrial_Count (pSomRoot));
       }
@@ -5195,10 +5247,6 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       UP        Up      = View_Up (aFrameBuild, dp3Eye);
       DMATRIX33 dm33Up  = Up_Frame (Up);
 
-      // Pixels per radian at the centre of the view, for the pixel gates and the
-      // curve drift measures.
-      double dPixelPerRad = static_cast<double> (nH) / (2.0 * std::tan (static_cast<double> (Camera.fFovY) * 0.5));
-
       RESOURCE_MANAGER* pResource_Manager = pEngine->Resource_Manager ();
       TILESET_FRUSTUM   Frustum;
 
@@ -5216,8 +5264,14 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
          aCut.push_back (Prism);
       }
 
+      if (rState.m_dTile_Sse < TILESET_SSE_MAX)
+         rState.m_dTile_Sse = TILESET_SSE_MAX;
+      rState.m_nTile_Bytes_Select = 0;
+
       for (const MODEL_BUILD& Model_Build : aModelBuild)
          Model_Emit (Model_Build, rState, pResource_Manager, pViewport, pRenderer->Mesh_Streaming (), dp3Eye, dPixelPerRad, Tile_Altitude (Model_Build.pNode, aFrameBuild, dp3Eye), &Frustum, bPoseReady, aCut, aMeshBuild, dMaxReach);
+
+      Tile_Sse_Adjust (rState.m_dTile_Sse, rState.m_nTile_Bytes_Select);
 
       // Collapse/Expand drain after EndFrame. Collapsed meshes are omitted from
       // this frame's submit list so incremental ANARI sync releases their
@@ -5502,10 +5556,11 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
                Surface_Cache.aGuide.clear ();
                Guides_Build (Guide_Build, dp3Eye, dScreenFrac, Surface_Cache.aGuide);
 
-               Surface_Cache.dp3Center = dp3Center;
-               Surface_Cache.dReach    = dReach;
-               Surface_Cache.dp3Eye    = dp3Eye;
-               Surface_Cache.dNear     = dNear;
+               Surface_Cache.dp3Center   = dp3Center;
+               Surface_Cache.dReach      = dReach;
+               Surface_Cache.dp3Eye      = dp3Eye;
+               Surface_Cache.dNear       = dNear;
+               Surface_Cache.dScreenFrac = dScreenFrac;
                std::copy (adv3Axis, adv3Axis + 4, Surface_Cache.adv3Axis);
             }
 
@@ -6091,7 +6146,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
          const NODE* pRegion   = Up.pRegion ? Region_Key (Up.pRegion->pNode) : nullptr;
          const NODE* pSource   = Up.pSource ? Up.pSource->pNode : nullptr;
          bool        bAccept   = pViewport->Reorient_Consume ()  &&  View.m_bHalted;
-         bool        bMove     = Input.bKeyA  ||  Input.bKeyS  ||  Input.bKeyD  ||  Input.bKeyW  ||  Input.bKeySpace  ||  Input.bKeyCtrl  ||  Input.dScrollY != 0.0f;
+         bool        bMove     = Input.bKeyA  ||  Input.bKeyS  ||  Input.bKeyD  ||  Input.bKeyW  ||  Input.bKeySpace  ||  Input.bKeyQ  ||  Input.bKeyE  ||  Input.dScrollY != 0.0f;
 
          if (bMove  &&  !View.m_bHalted)
             rState.m_bUp_Settled = true;
