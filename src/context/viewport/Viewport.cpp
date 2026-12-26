@@ -462,9 +462,6 @@ public:
    // Set once the primary fabric's presentation block has been applied (with or
    // without an authored camera). Gates all camera placement in the compositor.
    std::atomic<bool>       m_bPrimary_Resolved { false };
-
-   // Set by the host when the user accepts a new up; consumed by the compositor.
-   std::atomic<bool>       m_bReorient { false };
 };
 
 
@@ -750,16 +747,6 @@ void VIEWPORT::Primary_Resolved ()
 bool VIEWPORT::IsPrimaryResolved () const
 {
    return m_pImpl->m_bPrimary_Resolved.load (std::memory_order_acquire);
-}
-
-void VIEWPORT::Reorient ()
-{
-   m_pImpl->m_bReorient.store (true);
-}
-
-bool VIEWPORT::Reorient_Consume ()
-{
-   return m_pImpl->m_bReorient.exchange (false);
 }
 
 void VIEWPORT::Camera_Live (DPOINT3& dp3Position, DQUAT4& dq4Rotation) const
@@ -1122,19 +1109,7 @@ void VIEWPORT::VIEW::Update (int nDX, int nDY, float dScrollY, double dPointerX,
    // Free-fly camera. The eye (m_dv3Position) is the state; the facing is yaw
    // (m_dTheta, about the up frame's +Z) and pitch (m_dPhi), so the horizon
    // never rolls. Dragging turns the head in place; the wheel and the keys
-   // slide the eye, except while halted at a boundary (m_bHalted), when they
-   // do nothing. Everything here is in world axes and Root-centred.
-   if (m_bHalted)
-   {
-      dScrollY  = 0.0f;
-      bKeyA     = false;
-      bKeyS     = false;
-      bKeyD     = false;
-      bKeyW     = false;
-      bKeySpace = false;
-      bKeyQ     = false;
-      bKeyE     = false;
-   }
+   // slide the eye. Everything here is in world axes and Root-centred.
 
    // Mouse-left drag turns the view in place -- no positional change. Left/right
    // yaws, up/down pitches; pitch is clamped just shy of the poles so the look
@@ -1180,6 +1155,8 @@ void VIEWPORT::VIEW::Update (int nDX, int nDY, float dScrollY, double dPointerX,
    // The pre-move eye: the surface floor below needs it for the skim normal.
    DVECTOR3 dv3Start = m_dv3Position;
 
+   m_dTravelSeconds = std::fabs (static_cast<double> (dScrollY)) / NAV_TURBO_NOTCHES;
+
    // Wheel glides the eye along the ray through the pointer (the view centre
    // while the drag turns the head): moving straight toward a point keeps it
    // under the pointer. Each notch covers a fixed fraction of the same altitude
@@ -1213,7 +1190,10 @@ void VIEWPORT::VIEW::Update (int nDX, int nDY, float dScrollY, double dPointerX,
       if (bKeyQ)                dv3Move -= dv3Up;
 
       if (dv3Move.Length () > 1e-6)
-         m_dv3Position += dv3Move.Unit () * dStep;
+      {
+         m_dv3Position    += dv3Move.Unit () * dStep;
+         m_dTravelSeconds += static_cast<double> (dDeltaSeconds);
+      }
    }
 
    // Hard floor on the surface ellipsoid. The stop distance is the ellipsoid

@@ -348,24 +348,46 @@ moves nodes, not the space inside them).
   nebulae and clusters are ignored.
 
 An attached fabric's root and its attachment point are one region
-(`Region_Key`), and a tie in size goes to the node below. At the end of each
-frame:
+(`Region_Key`), and a tie in size goes to the node below.
 
-- Within the region the view has accepted, a new source (the nearest
-  terrestrial object changed) snaps up at once, turning the look by the
-  shortest arc between the two ups; otherwise the up follows the source.
-- Crossing into another region (a body's, star system's or galaxy's bound,
-  either way, even straight back, no margin) halts the view (`VIEW::m_bHalted`:
-  wheel and keys do nothing) and calls `IVIEWPORT::OnReorient (true, sFrom,
-  sTo)` with the two regions' names ("the surface of Earth", "Solar System",
-  "open space"). The old up stays until the host calls `VIEWPORT::Reorient`
-  on the user's click; then the new up is taken and the look turns by the
-  shortest arc between the two ups, keeping its angle to up. Returning to the accepted region first ends the halt and calls
-  `OnReorient (false, ...)`.
-- A placement (pose, or a preview re-frame) takes whatever up it lands in, and
-  so does any change before the user first moves after it (`m_bUp_Settled`):
-  that is the scene streaming in, not a crossing. A new scene forgets the
-  regions.
+The view's up frame turns across a transition zone just inside each region's
+bound, so travel never stops at a boundary (`Up_Blend`). Every region holding
+the eye is taken from the outside in -- the universe, galaxies, star systems,
+then bodies, larger before smaller -- and each turns up, starting from the
+walk's +Z, toward its own source's +Z by its share (`Up_Share`). The share is
+0 on the region's bound and 1 once the eye is `UP_TRANSITION_DEPTH` (0.25) of
+the way in, eased at both ends. The way in runs along the line from the
+region's centre through the eye: for a body, from its bound to its surface
+ellipsoid (the outer quarter of its atmosphere); for a star system or galaxy, from
+its bound to its centre. So on a bound the up is still the outer region's, and
+past the zone it is the inner one's, in both directions and between siblings
+(moon to space to planet). Each turn is the shortest arc; exactly opposite ups
+have none, and turn about the look instead (made perpendicular to the old up),
+which keeps up as far from the line of sight as it can be, so the picture rolls
+over rather than flipping. The frame is the innermost source's, turned by the
+shortest arc onto the resulting up. The walk's axes are the world's, so the
+blend is the up frame in world axes.
+
+At the end of each frame:
+
+- The look stays where it is in the world while the up frame turns under it
+  (`VIEW::Frame (dm33Up, true)`): the body turns, not the head, and the look
+  and the direction of travel need not agree. Up turns from last frame's
+  only while the eye travels, and no faster than `UP_TURN_RATE_MAX` (30 deg
+  per second of travel; `Up_Limit`). Travel time is `VIEW::m_dTravelSeconds`:
+  the frame's time while a key moves the eye, plus a tenth of a second per
+  wheel notch (a steady spin, `NAV_TURBO_NOTCHES`). So a fast pass through a
+  zone (Shift, the wheel) turns smoothly, and stopping leaves up short of the
+  zone's up until the eye moves again. While the eye is still, up turns only
+  as far as the up it is turning toward has moved since last frame
+  (`m_dv3Up_Target`), so the scene streaming in (an attached fabric arriving
+  after placement) still sets up, and the lag is kept. The first frame after a
+  placement or a new scene is not limited.
+- Within one body, a new source (the nearest terrestrial object changed)
+  snaps up at once, turning the look by the shortest arc between the two ups,
+  as someone standing on the ground tilts with it.
+- A placement (pose, or a preview re-frame) takes whatever up it lands in on
+  the next frame. A new scene forgets the regions.
 
 **Proximity-driven lazy loading (map-managed fabrics).** Deeper tiers of a
 map-managed scene stream in as the camera approaches, rather than all at once.

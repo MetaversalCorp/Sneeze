@@ -49,9 +49,10 @@ namespace SNEEZE
          //                (metres). The compositor re-roots as the eye moves,
          //                so the eye travels with its body while it orbits.
          //   m_dm33Frame  the up frame, in WORLD axes: unit columns X, Y and Z
-         //                (Z is up). The compositor sets it from the node that
-         //                says which way is up (see "Which way is up" in
-         //                Viewport.md). Identity until then.
+         //                (Z is up). The compositor sets it each frame from the
+         //                regions holding the eye, turning it across the zone
+         //                just inside each region's bound (see "Which way is
+         //                up" in Control.md). Identity until then.
          //   m_dTheta     yaw (azimuth about the frame's +Z); m_dPhi pitch from
          //                its XY plane. The view has no roll, so the horizon
          //                never tips. The look direction derives from these; the
@@ -60,11 +61,6 @@ namespace SNEEZE
          float              m_dPhi        = 0.4f;
          ECLIPS3::DVECTOR3  m_dv3Position = { 0.0, 0.0, 0.0 };
          ECLIPS3::DMATRIX33 m_dm33Frame   = { { 1.0, 0.0, 0.0,  0.0, 1.0, 0.0,  0.0, 0.0, 1.0, } };
-
-         // Set when the eye has crossed into a region whose up differs: the
-         // wheel and keys do nothing until the user accepts the new up
-         // (VIEWPORT::Reorient). Looking around still works.
-         bool m_bHalted = false;
 
          // Root: the compositor's identity key for the root node (0 = none;
          // m_dv3Position is then relative to m_dp3Root as it last stood), and the
@@ -119,6 +115,12 @@ namespace SNEEZE
          // (not from yaw/pitch) so the view and WASD share one frame.
          ECLIPS3::DVECTOR3 m_dv3LookForward = { 0.0, 0.0, -1.0 };
          ECLIPS3::DVECTOR3 m_dv3LookUp      = { 0.0, 0.0,  1.0 };
+
+         // How long the eye travelled this frame, in seconds, set by Update:
+         // the frame's time while a key moves it, plus a steady wheel spin's
+         // time for each notch (NAV_TURBO_NOTCHES a second). 0 while it is
+         // still. The compositor turns up only while the eye travels.
+         double m_dTravelSeconds = 0.0;
 
          // TEMPORARY movement diagnostics -- set each Update, published by the
          // compositor in MOVEMENT. Remove when settled.
@@ -229,7 +231,6 @@ namespace SNEEZE
          ECLIPS3::DVECTOR3 dv3Forward_Local     = { 1.0, 0.0, 0.0 };        // look direction in Root's axes
          ECLIPS3::DQUAT4   dq4Rotation_Local    = { 0.0, 0.0, 0.0, 1.0, };  // the camera's turn in Root's axes
 
-         bool              bHalted              = false;                    // movement waits for the user to accept a new up
          ECLIPS3::DVECTOR3 dv3Up                = { 0.0, 0.0, 1.0 };        // the up frame's +Z, world axes
          ECLIPS3::DVECTOR3 dv3Up_Local          = { 0.0, 0.0, 1.0 };        // the up frame's +Z in Root's axes
       };
@@ -494,13 +495,6 @@ namespace SNEEZE
       // Time_Format writes whole seconds.
       static bool        Time_Parse  (const std::string& sTime, int64_t& ttTime);
       static std::string Time_Format (int64_t ttTime);
-
-      // The user accepts the new up after crossing a boundary (see
-      // IVIEWPORT::OnReorient). The compositor applies it on its next frame
-      // and movement resumes; a call while nothing is waiting does nothing.
-      // Any thread.
-      void   Reorient             ();
-      bool   Reorient_Consume     ();
 
       // Primary-fabric gate. The compositor makes no attempt to place or frame
       // the camera until the primary fabric has been resolved -- i.e. its

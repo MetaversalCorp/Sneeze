@@ -506,14 +506,12 @@ The camera is a free-fly model. Its state is an eye position plus a facing:
   origin in world metres as of the last frame. The compositor keeps both
   current (see Control.md "Camera root").
 - `m_dm33Frame` -- the up frame in WORLD axes: unit columns X, Y, Z (Z is up),
-  set by the compositor from the node that says which way is up (see
-  Control.md "Which way is up"). Identity until then.
+  set by the compositor each frame from the regions holding the eye, turning
+  across the zone just inside each region's bound (see Control.md "Which way
+  is up"). Identity until then.
 - `m_dTheta` / `m_dPhi` -- yaw (azimuth about the up frame's +Z) and pitch
   from its XY plane. The look direction derives from these; the eye never
   derives from a pivot + distance.
-- `m_bHalted` -- set while the eye has crossed into a region whose up differs
-  and the user has not yet accepted it (`VIEWPORT::Reorient`): the wheel and
-  keys do nothing; looking around still works.
 - `m_dv3RootBody` (the centre of Root's body as an offset from Root, world
   axes), `m_dRootDistance` (the eye's distance from it), `m_dRootSurfaceRadius`
   (surface sphere) --
@@ -530,6 +528,11 @@ The camera is a free-fly model. Its state is an eye position plus a facing:
   as the ground. Never negative once measured; -1 until then.
 - `m_dv3LookForward` / `m_dv3LookUp` -- the final look basis in world axes, written by
   `Update()`. The compositor builds the camera from these.
+- `m_dTravelSeconds` -- how long the eye travelled this frame, written by
+  `Update()`: the frame's time while a key moves it, plus a tenth of a second
+  per wheel notch (`NAV_TURBO_NOTCHES`, a steady spin); 0 while it is still.
+  The compositor turns up only while the eye travels (see Control.md "Which
+  way is up").
 
 | Input | Action |
 |-------|--------|
@@ -555,11 +558,10 @@ yaw and pitch in the up frame; Space, E and Q move along its +Z.
 `MOUSE_SENSITIVITY` is `0.002`.
 
 `Frame (dm33Frame, bKeepLook)` sets the up frame. With `bKeepLook` the look keeps
-pointing where it was in the world (used at placement and while the scene
-streams in); without it the look turns by the shortest arc that carries the
+pointing where it was in the world (every frame, as the up turns across a
+region's zone); without it the look turns by the shortest arc that carries the
 old up onto the new, as someone standing on the ground tilts with it (used
-when the user accepts a new up, and when the nearest terrestrial object
-changes). Yaw and pitch are re-derived in
+when the nearest terrestrial object changes). Yaw and pitch are re-derived in
 the new frame, pitch held short of the poles. `Forward ()` is the look in world
 axes.
 
@@ -573,12 +575,6 @@ whole-scene frame) happens once, after the primary fabric resolves
 (`IsPrimaryResolved()`); thereafter the state is the user's and is never
 overridden, except that inside a body the eye rides its spin and the up follows
 the ground (see `Control.md` "Which way is up").
-
-When the view halts at a boundary the compositor calls
-`IVIEWPORT::OnReorient (true, sFrom, sTo)` on the compositor thread; the host
-tells the user their orientation will change from `sFrom` to `sTo` and calls
-`VIEWPORT::Reorient ()` on their click. `OnReorient (false, ...)` means the
-halt ended on its own (the eye is back in the region it came from).
 
 ## INPUT
 

@@ -935,18 +935,14 @@ this file:
 1. Confirm `fColor` arrives correctly from the live map service. The database
    stores colours as numbers while the engine reads `fColor`'s bits, so Map's
    `Source_IO_RMCObject.cpp` reader likely needs to convert.
-2. Which way is up: replace the app's message box with a small panel the engine
-   owns - an HTML/CSS panel held in front of the camera whose button accepts the
-   new up (`VIEWPORT::Reorient`), clicked through the same ray test fabric panels
-   use.
-3. Guest SDK `tmPeriod`/`tmOrigin` -> `dttx`, all five SDKs (with Dave).
-4. A camera position relative to an arbitrary object, and in URLs.
-5. 1 px line primitives (Halogen `"line"` geometry, drawn from `v1.1.30`;
+2. Guest SDK `tmPeriod`/`tmOrigin` -> `dttx`, all five SDKs (with Dave).
+3. A camera position relative to an arbitrary object, and in URLs.
+4. 1 px line primitives (Halogen `"line"` geometry, drawn from `v1.1.30`;
    `MESH_DATA::eTopology`) for guides, label ticks and perhaps trails: give
    `CURVE_DATA` a line option in `AnariRenderer`, keyed and synced like curves.
    Check stair-stepping (hardware lines get no MSAA coverage) and high-DPI
    faintness.
-6. Test failures not yet investigated: `SneezeTest --storage` Test 10 (four
+5. Test failures not yet investigated: `SneezeTest --storage` Test 10 (four
    meta-sidecar checks); `--gltf` Tests 3 and 4 (`tests/data/model.glb` was
    deleted).
 

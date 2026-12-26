@@ -535,19 +535,15 @@ namespace SNEEZE
       // renderer scene."
       SCENE*                               m_pScene_Last         = nullptr;
 
-      // Which way is up (see View_Up in Compositor.cpp). The region whose up
-      // the view has accepted, the node whose axes gave it, and its name for
-      // the host's message; while the view is halted at a boundary, the region
-      // crossed into. Nodes are compared, never dereferenced. Until the user
-      // first moves after a placement (m_bUp_Settled), a region change is
-      // taken without a halt: it comes from the scene streaming in, not from
-      // the user crossing anything.
-      bool                                 m_bUp_Known           = false;
-      bool                                 m_bUp_Settled         = false;
+      // Which way is up (see View_Up in Compositor.cpp): last frame's region
+      // and the node whose axes gave its up, so a new source within one body
+      // can be told from a crossing. Compared, never dereferenced; null after
+      // a placement. m_dv3Up_Target is the up the view was turning toward
+      // last frame (WORLD axes): while the eye is still, up turns only as far
+      // as that has moved since (see Up_Limit).
       const NODE*                          m_pUp_Region          = nullptr;
       const NODE*                          m_pUp_Source          = nullptr;
-      const NODE*                          m_pUp_Pending         = nullptr;
-      std::string                          m_sUp_Region;
+      ECLIPS3::DVECTOR3                    m_dv3Up_Target        = { 0.0, 0.0, 1.0 };
 
       // Inside a body the eye rides it: the root it rode last frame and that
       // node's world rotation then (unit columns), so the next frame can turn

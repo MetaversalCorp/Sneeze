@@ -124,14 +124,6 @@ namespace SNEEZE
       virtual bool  FrameSize (int& nWidth, int& nHeight) = 0;
 
       virtual void  OnFrameReady (const uint32_t* pFB, int nFbW, int nFbH) = 0;
-
-      // The eye crossed a boundary into a region whose up differs (bHalted
-      // true): movement has stopped, and the host tells the user their
-      // orientation will change from sFrom to sTo, then calls
-      // VIEWPORT::Reorient on their click. bHalted false means the halt ended
-      // without a click (the eye is back in the region it came from), so any
-      // message still waiting can be dropped. Compositor thread.
-      virtual void  OnReorient (bool bHalted, const std::string& sFrom, const std::string& sTo) {}
    };
 
    // ------------------------------------------------------------------------

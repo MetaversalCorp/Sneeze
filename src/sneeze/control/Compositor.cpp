@@ -200,6 +200,18 @@ static constexpr float  AMBIENT_RADIANCE_MAX = 0.5f;
 // times larger (see View_Anchor).
 static constexpr double ROOT_HANDOFF        = 1.25;
 
+// Up turns to a region's up across a zone just inside its bound, this share of
+// the way in (see Up_Share): a body's from its bound to its surface, any other
+// region's from its bound to its centre. The same both ways.
+static constexpr double UP_TRANSITION_DEPTH = 0.25;
+
+// Up turns no faster than this while the eye travels (radians per second of
+// travel, VIEW::m_dTravelSeconds; see Up_Limit). While it is still, up turns
+// only as far as the up it is turning toward has moved (the scene streaming
+// in): a fast pass through a zone turns smoothly, and stopping leaves up
+// short of the zone's rather than letting it catch up.
+static constexpr double UP_TURN_RATE_MAX    = 30.0 * DEG_TO_RAD;
+
 // Points along a full orbit's trail before splitting; a trail covering part of
 // the orbit (VIEWPORT::TrailLength) gets that share of them.
 static constexpr int    TRAIL_SEGMENTS      = 128;
@@ -4101,25 +4113,33 @@ static bool Node_IsBelow (NODE* pNode, NODE* pAncestor)
    return bBelow;
 }
 
-static bool Frame_Inside (const FRAME_BUILD& Frame_Build, const DPOINT3& dp3Eye)
+// The eye's offset from a node's centre in units of its bound's semi-axes,
+// squared: under 1 inside the bound, 1 on it. -1 when the node has no bound.
+static double Frame_Sum (const FRAME_BUILD& Frame_Build, const DPOINT3& dp3Eye)
 {
-   bool bInside = false;
+   double dSum = -1.0;
 
    if (Frame_Build.ad3Bound[0] > 0.0  &&  Frame_Build.ad3Bound[1] > 0.0  &&  Frame_Build.ad3Bound[2] > 0.0)
    {
       DVECTOR3 dv3Rel = { dp3Eye.dX - Frame_Build.mWorld.adElement[12], dp3Eye.dY - Frame_Build.mWorld.adElement[13], dp3Eye.dZ - Frame_Build.mWorld.adElement[14] };
-      double   dSum   = 0.0;
+
+      dSum = 0.0;
 
       for (int i = 0; i < 3; i++)
       {
          double d = dv3Rel.Dot (Vec3_Unit (Frame_Build.mWorld.Column (i).Cartesian (), { 0.0, 0.0, 0.0 })) / Frame_Build.ad3Bound[i];
          dSum += d * d;
       }
-
-      bInside = (dSum <= 1.0);
    }
 
-   return bInside;
+   return dSum;
+}
+
+static bool Frame_Inside (const FRAME_BUILD& Frame_Build, const DPOINT3& dp3Eye)
+{
+   double dSum = Frame_Sum (Frame_Build, dp3Eye);
+
+   return dSum >= 0.0  &&  dSum <= 1.0;
 }
 
 // Seeing a star and being lit by one are different tests. A star is a light
@@ -4165,6 +4185,45 @@ static bool Frame_Smaller (const FRAME_BUILD& Frame_Build, const FRAME_BUILD& Fr
    return dSize < dOther * (1.0 - 1.0e-12)  ||  (dSize <= dOther * (1.0 + 1.0e-12)  &&  Node_IsBelow (Frame_Build.pNode, Frame_Other.pNode));
 }
 
+// A body's surface among the walk's frames, or null.
+static const FRAME_BUILD* Frame_Surface (const std::vector<FRAME_BUILD>& aFrameBuild, const FRAME_BUILD& Body)
+{
+   const FRAME_BUILD* pSurface = nullptr;
+
+   for (size_t i = 0; i < aFrameBuild.size ()  &&  pSurface == nullptr; i++)
+   {
+      if (aFrameBuild[i].nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_SURFACE  &&  aFrameBuild[i].pNode->Parent () == Body.pNode)
+         pSurface = &aFrameBuild[i];
+   }
+
+   return pSurface;
+}
+
+// The node whose axes give up inside a body (see UP): the terrestrial object
+// under it whose origin is nearest the eye, else its surface, else the body.
+static const FRAME_BUILD* Body_Up_Source (const std::vector<FRAME_BUILD>& aFrameBuild, const FRAME_BUILD& Body, const DPOINT3& dp3Eye)
+{
+   const FRAME_BUILD* pTerrestrial = nullptr;
+   const FRAME_BUILD* pSurface     = Frame_Surface (aFrameBuild, Body);
+   double             dNearest     = 0.0;
+
+   for (const FRAME_BUILD& Frame_Build : aFrameBuild)
+   {
+      if (Frame_Build.nType < 0  &&  Node_IsBelow (Frame_Build.pNode, Body.pNode))
+      {
+         double dDistance = DPOINT3 { Frame_Build.mWorld.adElement[12], Frame_Build.mWorld.adElement[13], Frame_Build.mWorld.adElement[14] }.Distance (dp3Eye);
+
+         if (pTerrestrial == nullptr  ||  dDistance < dNearest)
+         {
+            pTerrestrial = &Frame_Build;
+            dNearest     = dDistance;
+         }
+      }
+   }
+
+   return pTerrestrial ? pTerrestrial : (pSurface ? pSurface : &Body);
+}
+
 static UP View_Up (const std::vector<FRAME_BUILD>& aFrameBuild, const DPOINT3& dp3Eye)
 {
    UP                 Up;
@@ -4198,28 +4257,8 @@ static UP View_Up (const std::vector<FRAME_BUILD>& aFrameBuild, const DPOINT3& d
 
    if (pBody)
    {
-      const FRAME_BUILD* pTerrestrial = nullptr;
-      const FRAME_BUILD* pSurface     = nullptr;
-      double             dNearest     = 0.0;
-
-      for (const FRAME_BUILD& Frame_Build : aFrameBuild)
-      {
-         if (Frame_Build.nType < 0  &&  Node_IsBelow (Frame_Build.pNode, pBody->pNode))
-         {
-            double dDistance = DPOINT3 { Frame_Build.mWorld.adElement[12], Frame_Build.mWorld.adElement[13], Frame_Build.mWorld.adElement[14] }.Distance (dp3Eye);
-
-            if (pTerrestrial == nullptr  ||  dDistance < dNearest)
-            {
-               pTerrestrial = &Frame_Build;
-               dNearest     = dDistance;
-            }
-         }
-         else if (Frame_Build.nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_SURFACE  &&  Frame_Build.pNode->Parent () == pBody->pNode)
-            pSurface = &Frame_Build;
-      }
-
       Up.pRegion = pBody;
-      Up.pSource = pTerrestrial ? pTerrestrial : (pSurface ? pSurface : pBody);
+      Up.pSource = Body_Up_Source (aFrameBuild, *pBody, dp3Eye);
       Up.bBody   = true;
    }
    else
@@ -4362,23 +4401,159 @@ static NODE* View_Anchor (const std::vector<SPHERE_BUILD>& aSphereBuild, const s
    return pAnchor;
 }
 
-// The region's name for the host's message.
-static std::string Region_Name (const UP& Up)
+// The order the eye's up is built in (see Up_Blend): the universe, galaxies,
+// star systems (star subsystems included), then bodies. -1 for a node that
+// never sets up.
+static int Up_Rank (int nType)
 {
-   std::string sName = "open space";
+   int nRank = -1;
 
-   if (Up.pRegion)
+   if (nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_UNIVERSE)
+      nRank = 0;
+   else if (nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_GALAXY)
+      nRank = 1;
+   else if (nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_STARSYSTEM)
+      nRank = 2;
+   else if (Celestial_IsBody (nType))
+      nRank = 3;
+
+   return nRank;
+}
+
+// Whether one region holding the eye lies outside another: a lower Up_Rank,
+// or the same and larger.
+static bool Up_Outside (const FRAME_BUILD& Frame_Build, const FRAME_BUILD& Frame_Other)
+{
+   int nRank  = Up_Rank (Frame_Build.nType);
+   int nOther = Up_Rank (Frame_Other.nType);
+
+   return nRank < nOther  ||  (nRank == nOther  &&  Frame_Smaller (Frame_Other, Frame_Build));
+}
+
+// How far the eye is through the zone just inside a region's bound
+// (UP_TRANSITION_DEPTH), eased at both ends: 0 on the bound, 1 from the
+// zone's inner edge in. Depth is measured along the line from the region's
+// centre through the eye, from the bound to a body's surface, or to the
+// centre for any other region and for a body whose surface has not arrived.
+static double Up_Share (const std::vector<FRAME_BUILD>& aFrameBuild, const FRAME_BUILD& Region, const DPOINT3& dp3Eye)
+{
+   double dSum   = Frame_Sum (Region, dp3Eye);
+   double dDepth = 1.0;
+
+   if (dSum > 0.0)
    {
-      sName = Up.pRegion->pNode->Name ();
+      DVECTOR3           dv3Rel    = { dp3Eye.dX - Region.mWorld.adElement[12], dp3Eye.dY - Region.mWorld.adElement[13], dp3Eye.dZ - Region.mWorld.adElement[14] };
+      double             dDistance = dv3Rel.Length ();
+      double             dBound    = dDistance / std::sqrt (dSum);
+      double             dInner    = 0.0;
+      const FRAME_BUILD* pSurface  = Celestial_IsBody (Region.nType) ? Frame_Surface (aFrameBuild, Region) : nullptr;
 
-      if (sName.empty ())
-         sName = Up.pRegion->pNode->TypeName ();
+      if (pSurface)
+      {
+         DELLIPSOID6 de6Surface = { { 0.0, 0.0, 0.0 }, { 0.0, 0.0, 0.0 } };
+         DMATRIX33   dm33Orient = DMATRIX33::Identity ();
 
-      if (Up.bBody)
-         sName = "the surface of " + sName;
+         Surface_Ellipsoid (pSurface->ad3Bound, &pSurface->mWorld, de6Surface, dm33Orient);
+         dInner = Surface_Radius (de6Surface, dm33Orient, dv3Rel);
+      }
+
+      if (dBound > dInner)
+         dDepth = (dBound - dDistance) / (dBound - dInner);
    }
 
-   return sName;
+   double dShare = std::max (0.0, std::min (1.0, dDepth / UP_TRANSITION_DEPTH));
+
+   return dShare * dShare * (3.0 - 2.0 * dShare);
+}
+
+// The turn carrying dv3From dShare (0 to 1) of the way to dv3To by the
+// shortest arc. Opposite directions have no shortest arc; they turn about the
+// look made perpendicular to dv3From, which keeps up as far from the look as
+// it can be, so the picture rolls over instead of flipping when up passes
+// through the look.
+static DQUAT4 Up_Turn (const DVECTOR3& dv3From, const DVECTOR3& dv3To, double dShare, const DVECTOR3& dv3Look)
+{
+   DVECTOR3 dv3Axis = dv3From.Cross (dv3To);
+   double   dAngle  = dv3From.Angle (dv3To) * dShare;
+   DQUAT4   dq4Turn = DQUAT4::Identity ();
+
+   if (dv3Axis.Length () <= 1.0e-12)
+      dv3Axis = Vec3_Unit (dv3Look - dv3From * dv3Look.Dot (dv3From), dv3From.Perpendicular ());
+
+   if (dAngle > 0.0)
+      dq4Turn = DQUAT4::Axis_Angle (dv3Axis, dAngle);
+
+   return dq4Turn;
+}
+
+// The up frame in the walk's axes, turning smoothly across the zones just
+// inside region bounds (see Up_Share). Every region holding the eye (see
+// View_Up) is taken from the outside in -- the universe, galaxies, star
+// systems, bodies, larger before smaller -- and each turns up from the
+// walk's +Z toward its own source's +Z by its share. So on a bound up is
+// still the outer region's, and past the zone it is the inner one's, both
+// ways and between siblings. The frame is the innermost source's, turned by
+// the shortest arc onto that up. An attached fabric's root and its
+// attachment point count once (Region_Key). dv3Look is the camera's look in
+// the walk's axes.
+static DMATRIX33 Up_Blend (const std::vector<FRAME_BUILD>& aFrameBuild, const DPOINT3& dp3Eye, const DVECTOR3& dv3Look)
+{
+   std::vector<const FRAME_BUILD*> apRegion;
+   bool                            bUniverse = false;
+
+   for (const FRAME_BUILD& Frame_Build : aFrameBuild)
+   {
+      int nRank = Up_Rank (Frame_Build.nType);
+
+      if ((nRank == 0  &&  !bUniverse)  ||  (nRank > 0  &&  Frame_Inside (Frame_Build, dp3Eye)))
+      {
+         size_t nAt = 0;
+
+         while (nAt < apRegion.size ()  &&  Up_Outside (*apRegion[nAt], Frame_Build))
+            nAt++;
+
+         apRegion.insert (apRegion.begin () + nAt, &Frame_Build);
+         bUniverse = bUniverse  ||  (nRank == 0);
+      }
+   }
+
+   DVECTOR3  dv3Up     = { 0.0, 0.0, 1.0 };
+   DMATRIX33 dm33Inner = DMATRIX33::Identity ();
+
+   for (size_t i = 0; i < apRegion.size (); i++)
+   {
+      if (i + 1 == apRegion.size ()  ||  Region_Key (apRegion[i]->pNode) != Region_Key (apRegion[i + 1]->pNode))
+      {
+         const FRAME_BUILD* pSource = Celestial_IsBody (apRegion[i]->nType) ? Body_Up_Source (aFrameBuild, *apRegion[i], dp3Eye) : apRegion[i];
+         double             dShare  = (Up_Rank (apRegion[i]->nType) == 0) ? 1.0 : Up_Share (aFrameBuild, *apRegion[i], dp3Eye);
+
+         dm33Inner = Mat4_Basis (Mat4_OrientOnly (pSource->mWorld));
+         dv3Up     = Up_Turn (dv3Up, dm33Inner.Column (2), dShare, dv3Look).Rotate (dv3Up);
+      }
+   }
+
+   return DMATRIX33::Rotation (Up_Turn (dm33Inner.Column (2), dv3Up, 1.0, dv3Look)) * dm33Inner;
+}
+
+// The up frame to show this frame: dm33Up, unless its up is more than
+// dTurnMax (radians) from last frame's (dm33Frame), in which case up turns
+// only that far toward it (as Up_Turn does) and the frame is dm33Up turned
+// by the shortest arc onto that up. All in world axes.
+static DMATRIX33 Up_Limit (const DMATRIX33& dm33Frame, const DMATRIX33& dm33Up, const DVECTOR3& dv3Look, double dTurnMax)
+{
+   DVECTOR3  dv3From  = dm33Frame.Column (2);
+   DVECTOR3  dv3To    = dm33Up.Column (2);
+   double    dAngle   = dv3From.Angle (dv3To);
+   DMATRIX33 dm33Show = dm33Up;
+
+   if (dAngle > dTurnMax)
+   {
+      DVECTOR3 dv3Up = Up_Turn (dv3From, dv3To, dTurnMax / dAngle, dv3Look).Rotate (dv3From);
+
+      dm33Show = DMATRIX33::Rotation (Up_Turn (dv3To, dv3Up, 1.0, dv3Look)) * dm33Up;
+   }
+
+   return dm33Show;
 }
 
 // The region holding a node: its nearest ancestor that is a region
@@ -4655,8 +4830,9 @@ static void Labels_Build (const std::vector<LABEL_BUILD>& aLabel_Build, const st
    }
 }
 
-// The up frame in WORLD axes (see VIEW::m_dm33Frame): the source's rotation
-// (the walk's frame is the world's).
+// The up source's frame in WORLD axes: its rotation (the walk's frame is the
+// world's). The view's own frame turns across zones (Up_Blend) and settles on
+// this one.
 static DMATRIX33 Up_Frame (const UP& Up)
 {
    DMATRIX44 mFrame = Up.pSource ? Mat4_OrientOnly (Up.pSource->mWorld) : DMATRIX44::Identity ();
@@ -5063,18 +5239,9 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
          View.m_qwRoot = 0;
 
          // The regions the up came from are gone with the tree.
-         rState.m_bUp_Known   = false;
-         rState.m_bUp_Settled = false;
-         rState.m_pUp_Region  = nullptr;
-         rState.m_pUp_Source  = nullptr;
-         rState.m_pUp_Pending = nullptr;
-         rState.m_pRide_Node  = nullptr;
-
-         if (View.m_bHalted)
-         {
-            View.m_bHalted = false;
-            pHost->OnReorient (false, std::string (), std::string ());
-         }
+         rState.m_pUp_Region = nullptr;
+         rState.m_pUp_Source = nullptr;
+         rState.m_pRide_Node = nullptr;
       }
 
       rState.m_nFrame++;
@@ -5231,7 +5398,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
 
             View.m_dv3Position = mTurn * View.m_dv3Position;
 
-            if (!View.m_bHalted  &&  rState.m_pUp_Source == pRoot_Frame->pNode)
+            if (rState.m_pUp_Source == pRoot_Frame->pNode)
             {
                View.m_dm33Frame      = Mat4_Basis (mTurn * View.m_dm33Frame.Homogeneous ());
                View.m_dv3LookForward = View.Forward ();
@@ -5242,10 +5409,10 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
 
       DPOINT3 dp3Eye = View.m_dp3Root + View.m_dv3Position;
 
-      // Which way is up here, and that up in world axes (applied at the end of
-      // the frame; see "Which way is up" there).
+      // Which way is up here, and the up frame in world axes (applied at the
+      // end of the frame; see "Which way is up" there).
       UP        Up      = View_Up (aFrameBuild, dp3Eye);
-      DMATRIX33 dm33Up  = Up_Frame (Up);
+      DMATRIX33 dm33Up  = Up_Blend (aFrameBuild, dp3Eye, View.m_dv3LookForward);
 
       RESOURCE_MANAGER* pResource_Manager = pEngine->Resource_Manager ();
       TILESET_FRUSTUM   Frustum;
@@ -5382,7 +5549,6 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
          Position.dv3Eye_Local      = dm33World_Local * View.m_dv3Position;
          Position.dv3Forward_Local  = dm33World_Local * View.m_dv3LookForward;
          Position.dq4Rotation_Local = Diag_Rotation (Position.dv3Forward_Local, dm33World_Local * View.m_dv3LookUp);
-         Position.bHalted           = View.m_bHalted;
          Position.dv3Up             = View.m_dm33Frame.Column (2);
          Position.dv3Up_Local       = dm33World_Local * Position.dv3Up;
 
@@ -6131,70 +6297,32 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
 
       pResource_Manager->Frame_End ();
 
-      // Which way is up (see View_Up). Crossing into a region whose up differs
-      // -- a body's bound, a star system's or a galaxy's, either way, even
-      // straight back -- halts the view: the wheel and keys do nothing and the
-      // host tells the user their orientation will change. Until they click
-      // (VIEWPORT::Reorient) the old up stays; on the click the camera turns by
-      // the shortest arc from the old up to the new, so the look keeps its
-      // angle to up. Within one region a new source (the nearest terrestrial
-      // object changed) snaps up at once, tilting the look with the ground in
-      // the same way. A placement takes whatever up it lands in, and so does
-      // any change before the user first moves, with the look kept where it
-      // was: that is the scene streaming in, not a crossing.
+      // Which way is up (see View_Up and Up_Blend). Up turns across the zone
+      // just inside a region's bound -- a body's, a star system's or a
+      // galaxy's, either way -- while the look stays where it is in the
+      // world: the body turns under the head, and travel never stops. That
+      // turn is held to UP_TURN_RATE_MAX while the eye travels, and while it
+      // is still follows only the target's own motion (Up_Limit). Within one
+      // body a new source (the nearest terrestrial object changed) snaps up
+      // at once, tilting the look with the ground by the shortest arc. A
+      // placement takes whatever up it lands in on the next frame.
+      if (bPlaced)
+      {
+         rState.m_pUp_Region = nullptr;
+         rState.m_pUp_Source = nullptr;
+      }
+      else
       {
          const NODE* pRegion   = Up.pRegion ? Region_Key (Up.pRegion->pNode) : nullptr;
          const NODE* pSource   = Up.pSource ? Up.pSource->pNode : nullptr;
-         bool        bAccept   = pViewport->Reorient_Consume ()  &&  View.m_bHalted;
-         bool        bMove     = Input.bKeyA  ||  Input.bKeyS  ||  Input.bKeyD  ||  Input.bKeyW  ||  Input.bKeySpace  ||  Input.bKeyQ  ||  Input.bKeyE  ||  Input.dScrollY != 0.0f;
+         bool        bKeepLook = !(Up.bBody  &&  pRegion == rState.m_pUp_Region  &&  pSource != rState.m_pUp_Source);
+         double      dTurnMax  = (View.m_dTravelSeconds > 0.0) ? UP_TURN_RATE_MAX * View.m_dTravelSeconds : rState.m_dv3Up_Target.Angle (dm33Up.Column (2));
 
-         if (bMove  &&  !View.m_bHalted)
-            rState.m_bUp_Settled = true;
+         View.Frame ((bKeepLook  &&  rState.m_pUp_Source) ? Up_Limit (View.m_dm33Frame, dm33Up, View.m_dv3LookForward, dTurnMax) : dm33Up, bKeepLook);
 
-         if (bPlaced)
-         {
-            rState.m_bUp_Known   = false;
-            rState.m_bUp_Settled = false;
-
-            if (View.m_bHalted)
-            {
-               View.m_bHalted = false;
-               pHost->OnReorient (false, std::string (), std::string ());
-            }
-         }
-         else if (!rState.m_bUp_Known  ||  bAccept  ||  (pRegion != rState.m_pUp_Region  &&  !rState.m_bUp_Settled))
-         {
-            View.Frame (dm33Up, !bAccept);
-            View.m_bHalted        = false;
-            rState.m_bUp_Known    = true;
-            rState.m_pUp_Region   = pRegion;
-            rState.m_pUp_Source   = pSource;
-            rState.m_pUp_Pending  = nullptr;
-            rState.m_sUp_Region   = Region_Name (Up);
-         }
-         else if (pRegion == rState.m_pUp_Region)
-         {
-            if (View.m_bHalted)
-            {
-               View.m_bHalted       = false;
-               rState.m_pUp_Pending = nullptr;
-               pHost->OnReorient (false, std::string (), std::string ());
-            }
-
-            if (pSource != rState.m_pUp_Source)
-            {
-               View.Frame (dm33Up, false);
-               rState.m_pUp_Source = pSource;
-            }
-            else
-               View.m_dm33Frame = dm33Up;
-         }
-         else if (!View.m_bHalted  ||  pRegion != rState.m_pUp_Pending)
-         {
-            View.m_bHalted       = true;
-            rState.m_pUp_Pending = pRegion;
-            pHost->OnReorient (true, rState.m_sUp_Region, Region_Name (Up));
-         }
+         rState.m_pUp_Region   = pRegion;
+         rState.m_pUp_Source   = pSource;
+         rState.m_dv3Up_Target = dm33Up.Column (2);
       }
 
       // Inside a body the eye rides its root (see the walk above): record the
