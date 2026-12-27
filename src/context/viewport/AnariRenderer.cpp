@@ -48,6 +48,7 @@
 #include "ui/Ui_Context.h"
 #include <anari/anari.h>
 #include <algorithm>
+#include <set>
 #include <unordered_set>
 
 #define ANARI_RENDERER_TYPE ANARI_DATA_TYPE_DEFINE(514)
@@ -144,7 +145,8 @@ struct RENDERER::ANARI::SCENE_STATE
    // Spheres and curves are keyed by their data's qwKey. nSync is the last
    // sync pass that saw the entry; an entry left behind by a pass is retired.
    // bEmissive and rgbColor are fixed into the material when the entry is
-   // created, so a change to either recreates that one entry.
+   // created, and a textured entry's vertex colours are baked for its shape,
+   // so a change to any of them recreates that one entry.
    struct SPHERE_ENTRY
    {
       uint64_t       nSync        = 0;
@@ -159,16 +161,20 @@ struct RENDERER::ANARI::SCENE_STATE
       ANARIGroup     pGroup       = nullptr;
       ANARIInstance  pInstance    = nullptr;
 
-      // Last centre+radius pushed to ANARI. SPHERE_DATA is rebuilt from scratch
+      // The shape a textured entry's vertex colours were baked for (see
+      // Sphere_Shape).
+      ECLIPS3::FDIAGONAL3 fd3Shape       = { 1.0f, 1.0f, 1.0f, };
+
+      // Last centre+radii pushed to ANARI. SPHERE_DATA is rebuilt from scratch
       // every frame, so it has no stable address -- unlike the glTF mesh path,
       // which keys off its persistent vertex-buffer pointer. Compare by value.
-      ECLIPS3::FPOINT3   fp3Comm        = { 0.0f, 0.0f, 0.0f, };
-      float              fCommR         = 0.0f;
+      ECLIPS3::FPOINT3    fp3Comm        = { 0.0f, 0.0f, 0.0f, };
+      ECLIPS3::FDIAGONAL3 fd3CommR       = { 0.0f, 0.0f, 0.0f, };
 
       // Last orientation (3x3 basis columns) pushed to ANARI. A textured sphere
       // rides its body's spin, so the update guard must react to orientation,
-      // not just centre+radius. Identity start.
-      ECLIPS3::FMATRIX33 fm33CommOrient = { { 1.0f, 0.0f, 0.0f,  0.0f, 1.0f, 0.0f,  0.0f, 0.0f, 1.0f, } };
+      // not just centre+radii. Identity start.
+      ECLIPS3::FMATRIX33  fm33CommOrient = { { 1.0f, 0.0f, 0.0f,  0.0f, 1.0f, 0.0f,  0.0f, 0.0f, 1.0f, } };
 
    };
 
@@ -2952,15 +2958,38 @@ namespace
       return Sphere_Data.pbTexturePixels  &&  Sphere_Data.dimTexture.nW > 0  &&  Sphere_Data.dimTexture.nH > 0;
    }
 
-   // Scale (radius) then rotate (body frame): each basis column of the
-   // orientation is scaled by the radius, so the textured unit sphere is
-   // oriented to the body instead of to render-space axes.
+   // A sphere's shape: its semi-axes over its X semi-axis.
+   ECLIPS3::FDIAGONAL3 Sphere_Shape (const SPHERE_DATA& Sphere_Data)
+   {
+      const ECLIPS3::FDIAGONAL3 fd3R = Sphere_Data.fd3Radius;
+
+      return { 1.0f, fd3R.fY / fd3R.fX, fd3R.fZ / fd3R.fX };
+   }
+
+   // A star held at its minimum size is rescaled every frame, which moves its
+   // shape by float rounding, so shapes closer than this are the same.
+   static constexpr float SPHERE_SHAPE_TOLERANCE = 1.0e-5f;
+
+   bool Shape_Same (const ECLIPS3::FDIAGONAL3& fd3A, const ECLIPS3::FDIAGONAL3& fd3B)
+   {
+      return std::fabs (fd3A.fY - fd3B.fY) <= SPHERE_SHAPE_TOLERANCE  &&  std::fabs (fd3A.fZ - fd3B.fZ) <= SPHERE_SHAPE_TOLERANCE;
+   }
+
+   SPHERE_COLOR_CACHE::key_type Sphere_ColorKey (const uint8_t* pbTexturePixels, const ECLIPS3::FDIAGONAL3& fd3Shape)
+   {
+      return { pbTexturePixels, { fd3Shape.fY, fd3Shape.fZ } };
+   }
+
+   // Scale (semi-axes) then rotate (body frame): each basis column of the
+   // orientation is scaled by its semi-axis, so the textured unit sphere
+   // becomes the body's ellipsoid, oriented to the body instead of to
+   // render-space axes.
    ECLIPS3::FMATRIX44 Sphere_Transform (const SPHERE_DATA& Sphere_Data)
    {
-      const float              fR         = Sphere_Data.fRadius;
-      const ECLIPS3::FMATRIX33 fm33Orient = Sphere_Data.mOrient.Cartesian ();
-      const ECLIPS3::FPOINT3   fp3Center  = Sphere_Data.dp3Position.Float ();
-      ECLIPS3::FMATRIX44       mTransform = ECLIPS3::FMATRIX33::Basis (fm33Orient.Column (0) * fR, fm33Orient.Column (1) * fR, fm33Orient.Column (2) * fR).Homogeneous ();
+      const ECLIPS3::FDIAGONAL3 fd3R       = Sphere_Data.fd3Radius;
+      const ECLIPS3::FMATRIX33  fm33Orient = Sphere_Data.mOrient.Cartesian ();
+      const ECLIPS3::FPOINT3    fp3Center  = Sphere_Data.dp3Position.Float ();
+      ECLIPS3::FMATRIX44        mTransform = ECLIPS3::FMATRIX33::Basis (fm33Orient.Column (0) * fd3R.fX, fm33Orient.Column (1) * fd3R.fY, fm33Orient.Column (2) * fd3R.fZ).Homogeneous ();
 
       mTransform.Column (3, { fp3Center.fX, fp3Center.fY, fp3Center.fZ, 1.0f });
 
@@ -2968,16 +2997,17 @@ namespace
    }
 
    // Both the textured sphere's transform and the non-textured sphere's baked
-   // geometry are a pure function of centre + radius + orientation, so an
+   // geometry are a pure function of centre + radii + orientation, so an
    // entry whose last commit matches all three needs no update -- this is what
    // stops the per-frame commitSphere / buffer teardown in Halogen.
    // Orientation matters because a textured body rides its spin; a
    // non-textured sphere keeps identity here, so that test is a no-op.
    bool SphereEntry_IsCurrent (const SCENE_STATE::SPHERE_ENTRY& Sphere_Entry, const SPHERE_DATA& Sphere_Data)
    {
-      const ECLIPS3::FPOINT3   fp3Center  = Sphere_Data.dp3Position.Float ();
-      const ECLIPS3::FMATRIX33 fm33Orient = Sphere_Data.mOrient.Cartesian ();
-      bool                     bCurrent   = fp3Center.fX == Sphere_Entry.fp3Comm.fX  &&  fp3Center.fY == Sphere_Entry.fp3Comm.fY  &&  fp3Center.fZ == Sphere_Entry.fp3Comm.fZ  &&  Sphere_Data.fRadius == Sphere_Entry.fCommR;
+      const ECLIPS3::FPOINT3    fp3Center  = Sphere_Data.dp3Position.Float ();
+      const ECLIPS3::FDIAGONAL3 fd3Radius  = Sphere_Data.fd3Radius;
+      const ECLIPS3::FMATRIX33  fm33Orient = Sphere_Data.mOrient.Cartesian ();
+      bool                      bCurrent   = fp3Center.fX == Sphere_Entry.fp3Comm.fX  &&  fp3Center.fY == Sphere_Entry.fp3Comm.fY  &&  fp3Center.fZ == Sphere_Entry.fp3Comm.fZ  &&  fd3Radius.fX == Sphere_Entry.fd3CommR.fX  &&  fd3Radius.fY == Sphere_Entry.fd3CommR.fY  &&  fd3Radius.fZ == Sphere_Entry.fd3CommR.fZ;
 
       for (int i = 0; i < 9; i++)
          bCurrent = bCurrent  &&  fm33Orient.afElement[i] == Sphere_Entry.fm33CommOrient.afElement[i];
@@ -2988,7 +3018,7 @@ namespace
    void SphereEntry_Commit (SCENE_STATE::SPHERE_ENTRY& Sphere_Entry, const SPHERE_DATA& Sphere_Data)
    {
       Sphere_Entry.fp3Comm        = Sphere_Data.dp3Position.Float ();
-      Sphere_Entry.fCommR         = Sphere_Data.fRadius;
+      Sphere_Entry.fd3CommR       = Sphere_Data.fd3Radius;
       Sphere_Entry.fm33CommOrient = Sphere_Data.mOrient.Cartesian ();
    }
 
@@ -3013,8 +3043,9 @@ namespace
 
    // A textured sphere is the shared unit UV sphere carrying the texture as
    // vertex colours (decoded to linear), placed by its own instance. An
-   // untextured sphere is an ANARI "sphere" geometry on a direct world surface.
-   void SphereEntry_Create (ANARIDevice pDevice, SCENE_STATE& S, SCENE_STATE::SPHERE_ENTRY& Sphere_Entry, const SPHERE_DATA& Sphere_Data, const UV_SPHERE& UnitSphere, std::unordered_map<const uint8_t*, std::vector<float>>& mapColorCache)
+   // untextured sphere is an ANARI "sphere" geometry on a direct world surface,
+   // which has one radius: the largest semi-axis.
+   void SphereEntry_Create (ANARIDevice pDevice, SCENE_STATE& S, SCENE_STATE::SPHERE_ENTRY& Sphere_Entry, const SPHERE_DATA& Sphere_Data, const UV_SPHERE& UnitSphere, SPHERE_COLOR_CACHE& mapColorCache)
    {
       Sphere_Entry.bEmissive = Sphere_Data.bEmissive;
       Sphere_Entry.rgbColor  = Sphere_Data.rgbColor;
@@ -3025,8 +3056,11 @@ namespace
 
          Sphere_Entry.bTextured   = true;
          Sphere_Entry.pTextureKey = Sphere_Data.pbTexturePixels;
+         Sphere_Entry.fd3Shape    = Sphere_Shape (Sphere_Data);
 
-         auto itColor = mapColorCache.find (Sphere_Data.pbTexturePixels);
+         const ECLIPS3::FDIAGONAL3& fd3Shape = Sphere_Entry.fd3Shape;
+
+         auto itColor = mapColorCache.find (Sphere_ColorKey (Sphere_Data.pbTexturePixels, fd3Shape));
          if (itColor == mapColorCache.end ())
          {
             // An emissive body renders "unlit" (full brightness, no shading), so its
@@ -3036,12 +3070,26 @@ namespace
             for (int n = 0; n < 256; n++)
                afDecode[n] = Srgb_Decode (static_cast<float> (n) / 255.0f);
 
+            // The texture is equirectangular in geodetic latitude and
+            // longitude. A vertex lands on the ellipsoid at its unit-sphere
+            // point scaled by the semi-axes, so it takes the colour at the
+            // latitude and longitude of the surface normal there, (x / a,
+            // y / b, z / c). The longitude moves by the normal's turn from the
+            // unit-sphere point, so the seam's two copies keep their own ends
+            // of the texture.
             std::vector<float> aColor;
             aColor.reserve (nVertexCount * 4);
             for (uint64_t i = 0; i < nVertexCount; i++)
             {
-               float fU = UnitSphere.aTexCoords[i * 2];
-               float fV = UnitSphere.aTexCoords[i * 2 + 1];
+               double dX     = UnitSphere.aPositions[i * 3];
+               double dY     = UnitSphere.aPositions[i * 3 + 1];
+               double dZ     = UnitSphere.aPositions[i * 3 + 2];
+               double dNX    = dX / fd3Shape.fX;
+               double dNY    = dY / fd3Shape.fY;
+               double dNZ    = dZ / fd3Shape.fZ;
+               double dTurn  = std::remainder (std::atan2 (dNY, dNX) - std::atan2 (dY, dX), ECLIPS3::TWO_PI);
+               float  fU     = UnitSphere.aTexCoords[i * 2] + static_cast<float> (dTurn / ECLIPS3::TWO_PI);
+               float  fV     = static_cast<float> (0.5 - std::atan2 (dNZ, std::sqrt (dNX * dNX + dNY * dNY)) / ECLIPS3::PI);
                int nPixelX = static_cast<int> (fU * (Sphere_Data.dimTexture.nW - 1) + 0.5f);
                int nPixelY = static_cast<int> (fV * (Sphere_Data.dimTexture.nH - 1) + 0.5f);
                if (nPixelX < 0) nPixelX = 0;
@@ -3054,7 +3102,7 @@ namespace
                aColor.push_back (afDecode[Sphere_Data.pbTexturePixels[nOffset + 2]]);
                aColor.push_back (static_cast<float> (Sphere_Data.pbTexturePixels[nOffset + 3]) / 255.0f);
             }
-            itColor = mapColorCache.emplace (Sphere_Data.pbTexturePixels, std::move (aColor)).first;
+            itColor = mapColorCache.emplace (Sphere_ColorKey (Sphere_Data.pbTexturePixels, fd3Shape), std::move (aColor)).first;
          }
 
          const std::vector<float>& aColor = itColor->second;
@@ -3105,9 +3153,10 @@ namespace
 
          Sphere_Entry.pGeometry = anariNewGeometry (pDevice, "sphere");
          float afPosition[3] = { static_cast<float> (Sphere_Data.dp3Position.dX), static_cast<float> (Sphere_Data.dp3Position.dY), static_cast<float> (Sphere_Data.dp3Position.dZ) };
+         float fRadius       = Sphere_Data.fd3Radius.Maximum ();
          ANARIArray1D pPositionArray = anariNewArray1D (pDevice, &afPosition, nullptr, nullptr, ANARI_FLOAT32_VEC3, 1);
          anariSetParameter (pDevice, Sphere_Entry.pGeometry, "vertex.position", ANARI_ARRAY1D, &pPositionArray);
-         anariSetParameter (pDevice, Sphere_Entry.pGeometry, "radius", ANARI_FLOAT32, &Sphere_Data.fRadius);
+         anariSetParameter (pDevice, Sphere_Entry.pGeometry, "radius", ANARI_FLOAT32, &fRadius);
          anariCommitParameters (pDevice, Sphere_Entry.pGeometry);
          anariRelease (pDevice, pPositionArray);
 
@@ -3145,9 +3194,10 @@ namespace
          else
          {
             float afPosition[3] = { static_cast<float> (Sphere_Data.dp3Position.dX), static_cast<float> (Sphere_Data.dp3Position.dY), static_cast<float> (Sphere_Data.dp3Position.dZ) };
+            float fRadius       = Sphere_Data.fd3Radius.Maximum ();
             ANARIArray1D pPositionArray = anariNewArray1D (pDevice, &afPosition, nullptr, nullptr, ANARI_FLOAT32_VEC3, 1);
             anariSetParameter (pDevice, Sphere_Entry.pGeometry, "vertex.position", ANARI_ARRAY1D, &pPositionArray);
-            anariSetParameter (pDevice, Sphere_Entry.pGeometry, "radius", ANARI_FLOAT32, &Sphere_Data.fRadius);
+            anariSetParameter (pDevice, Sphere_Entry.pGeometry, "radius", ANARI_FLOAT32, &fRadius);
             anariCommitParameters (pDevice, Sphere_Entry.pGeometry);
             anariRelease (pDevice, pPositionArray);
          }
@@ -3159,7 +3209,7 @@ namespace
    // texture, emissive or colour recreates just that entry. bInstanceDirty /
    // bSurfaceDirty report a change to the textured (instance) or untextured
    // (direct surface) membership, which the caller rebinds.
-   void SyncSpheres (ANARIDevice pDevice, SCENE_STATE& S, const std::vector<SPHERE_DATA>& aSphere_Data, const UV_SPHERE& UnitSphere, std::unordered_map<const uint8_t*, std::vector<float>>& mapColorCache, bool& bInstanceDirty, bool& bSurfaceDirty)
+   void SyncSpheres (ANARIDevice pDevice, SCENE_STATE& S, const std::vector<SPHERE_DATA>& aSphere_Data, const UV_SPHERE& UnitSphere, SPHERE_COLOR_CACHE& mapColorCache, bool& bInstanceDirty, bool& bSurfaceDirty)
    {
       for (const SPHERE_DATA& Sphere_Data : aSphere_Data)
       {
@@ -3172,6 +3222,7 @@ namespace
             bool bChanged = Sphere_Entry.bTextured != bTextured
                         ||  Sphere_Entry.bEmissive != Sphere_Data.bEmissive
                         ||  (bTextured  &&  Sphere_Entry.pTextureKey != Sphere_Data.pbTexturePixels)
+                        ||  (bTextured  &&  !Shape_Same (Sphere_Entry.fd3Shape, Sphere_Shape (Sphere_Data)))
                         ||  (!bTextured  &&  !Rgb_Same (Sphere_Entry.rgbColor, Sphere_Data.rgbColor));
 
             if (bChanged)
@@ -3221,17 +3272,17 @@ namespace
             ++it;
       }
 
-      // The colour cache is keyed by pixel address, and a freed texture's address
-      // can be handed to the next texture loaded, so an entry lives only while a
-      // textured sphere uses it.
+      // The colour cache is keyed by pixel address and shape, and a freed
+      // texture's address can be handed to the next texture loaded, so an entry
+      // lives only while a textured sphere uses it.
       if (bInstanceDirty)
       {
-         std::unordered_set<const uint8_t*> setUsed;
+         std::set<SPHERE_COLOR_CACHE::key_type> setUsed;
 
          for (const auto& Pair : S.mapSphere_Entry)
          {
             if (Pair.second.bTextured)
-               setUsed.insert (Pair.second.pTextureKey);
+               setUsed.insert (Sphere_ColorKey (Pair.second.pTextureKey, Pair.second.fd3Shape));
          }
 
          for (auto it = mapColorCache.begin (); it != mapColorCache.end ();)
@@ -3522,9 +3573,9 @@ namespace
    // when the textured spheres' instance set changed; the caller rebinds the
    // world instances.
 #ifdef STARFIELD
-   bool SyncDrawables (ANARIDevice pDevice, ANARIWorld pWorld, SCENE_STATE& S, const std::vector<SPHERE_DATA>& aSphere_Data, const std::vector<CURVE_DATA>& aCurve_Data, const std::vector<STARFIELD_POINT>& aStarfield_Data, const UV_SPHERE& UnitSphere, std::unordered_map<const uint8_t*, std::vector<float>>& mapColorCache)
+   bool SyncDrawables (ANARIDevice pDevice, ANARIWorld pWorld, SCENE_STATE& S, const std::vector<SPHERE_DATA>& aSphere_Data, const std::vector<CURVE_DATA>& aCurve_Data, const std::vector<STARFIELD_POINT>& aStarfield_Data, const UV_SPHERE& UnitSphere, SPHERE_COLOR_CACHE& mapColorCache)
 #else
-   bool SyncDrawables (ANARIDevice pDevice, ANARIWorld pWorld, SCENE_STATE& S, const std::vector<SPHERE_DATA>& aSphere_Data, const std::vector<CURVE_DATA>& aCurve_Data, const UV_SPHERE& UnitSphere, std::unordered_map<const uint8_t*, std::vector<float>>& mapColorCache)
+   bool SyncDrawables (ANARIDevice pDevice, ANARIWorld pWorld, SCENE_STATE& S, const std::vector<SPHERE_DATA>& aSphere_Data, const std::vector<CURVE_DATA>& aCurve_Data, const UV_SPHERE& UnitSphere, SPHERE_COLOR_CACHE& mapColorCache)
 #endif
    {
       bool bInstanceDirty = false;

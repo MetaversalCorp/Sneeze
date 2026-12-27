@@ -278,13 +278,13 @@ and every pixel gate measure in this frame's pixels, so zooming in draws and
 loads small things sooner.
 
 **Travel speed.** After traversal, `View_Altitude` measures the eye's height
-above the nearest surface among the same candidates as the camera root, or
-above the bounding sphere of any celestial node whose children the walk did
-not visit (not yet streamed in, or collapsing; gathered as `BOUND_BUILD`, and
-skipped while the eye is inside one; a ring is never one, nor an attachment
-point whose fabric has arrived), never more than its height above the
-root's surface, into `VIEW::m_dAltitude`. That sets the next frame's key
-travel speed and wheel step (Viewport.md "VIEW"). Approaching any body slows
+above the nearest surface (its ellipsoid) among the same candidates as the
+camera root, or above the bounding sphere of any celestial node whose children
+the walk did not visit (not yet streamed in, or collapsing; gathered as
+`BOUND_BUILD`, and skipped while the eye is inside one; a ring is never one,
+nor an attachment point whose fabric has arrived), never more than its height
+above the root's surface, into `VIEW::m_dAltitude`. That sets the next frame's
+key travel speed and wheel step (Viewport.md "VIEW"). Approaching any body slows
 the eye whatever it is anchored to, and before the body has loaded: a small
 body such as Mercury or Pluto streams in only when near, but its system's
 bounding sphere is there all along. A change of root leaves the speed alone.
@@ -411,8 +411,11 @@ if more than `TERRESTRIAL_NODE_MAX` (4096) terrestrial nodes are resident, the
 ratio rises by `TERRESTRIAL_CULL_RAISE` (1.08), up to `TERRESTRIAL_CULL_MAX`
 (2). When the count is under half that maximum, the ratio eases back by
 `TERRESTRIAL_CULL_EASE` (0.97) toward 0.05. A node the eye is inside of still
-passes. A celestial node is gated on its bounding sphere (the largest of its
-bound's semi-axes, never less than the body's own radius), with one ratio for
+passes. A terrestrial or physical node's size is the radius about its origin
+that holds its bound box, except a cylindrical or geodetic mantle's, which is
+its largest semi-axis (see Scene.md). A celestial node is gated on its
+bounding sphere (the largest of its bound's semi-axes, never less than the
+body's own radius), with one ratio for
 loading and unloading alike. A **body** (`Celestial_GatedAsBody`: a star, planet,
 moon, debris, satellite or transport, or the planet, moon, debris or satellite
 system wrapped around one) streams in once its sphere's radius covers
@@ -457,19 +460,21 @@ viewport's spread slider (`Spread_Factor`) is the only thing that moves bodies
 off their true positions, and at its default of 1 it does nothing.
 
 **Surfaces draw from their own object,** as whatever its resource is. An image
-wraps a sphere of the surface's own radius (`Radius()`, its own bound); a model
-or a 3D Tiles tileset draws in the surface's frame, like any other node's (see
-"Models" and "3D Tiles"), and no sphere is drawn. Its parent
-body contributes only its type (a star's surface is emissive; a planet's or
-moon's is terrestrial and may carry the camera). Only
-the surface of a body (star, planet, moon, debris) is a sphere; a satellite or
-transport is not spherical and draws through its 3D model. A surface draws
-nothing until its resource has arrived, and nothing at all without one -- a
-star's no differently from a planet's, since only a node's assigned resource
-gives it an appearance. Its
-sphere is still gathered from the moment the surface is resident, whatever its
-resource, so the anchor, the altitude and the surface floor see the body before
-it is drawn.
+wraps an ellipsoid of the surface's own bound: a unit sphere scaled by its
+three semi-axes along its own axes (`Bound_Semi_Axes`: a missing Y or Z takes
+X's). A model or a 3D Tiles tileset draws in the surface's frame, like any
+other node's (see "Models" and "3D Tiles"), and no ellipsoid is drawn. Its
+parent body contributes only its type (a star's surface is emissive; a
+planet's or moon's is terrestrial and may carry the camera). Only the surface
+of a body (star, planet, moon, debris) is drawn round; a satellite or
+transport draws through its 3D model. A surface draws nothing until its
+resource has arrived, and nothing at all without one -- a star's no
+differently from a planet's, since only a node's assigned resource gives it an
+appearance. It is still gathered from the moment the surface is resident,
+whatever its resource, so the anchor, the altitude and the surface floor see
+the body before it is drawn. Its size for the pixel gates and the anchor is
+its largest semi-axis; the travel altitude and the labels measure the
+ellipsoid itself.
 
 **Pixel gates.** At the flatten seam each body is measured by its drawn
 diameter in pixels (`Sphere_Pixels`, using the pixels per radian at
@@ -487,9 +492,10 @@ drawn at all.
 
 **Textured bodies turn with their frame.** A celestial surface's sphere carries
 `mOrient`, the rotation part of its world frame (`Mat4_OrientOnly`: the three
-columns normalized, identity if degenerate). The renderer applies it to the
-textured sphere, so the texture follows the body's spin and tilt and lines up
-with the orientation guides.
+columns normalized, identity if degenerate). The renderer scales its columns by
+the surface's semi-axes and applies it to the textured unit sphere, so the
+ellipsoid and its texture follow the body's spin and tilt and line up with the
+orientation guides.
 
 **Orbit trails.** Curve (tube) geometry per planet, moon, debris or satellite system orbit;
 star systems carry none (a galaxy view streams in thousands of them, and a trail
@@ -565,7 +571,7 @@ then decides, per trail:
 **Stars.** A star is drawn only once its surface's texture has arrived; neither
 a star system nor a star body draws a placeholder. Once drawn it is never
 hidden: its sphere is drawn at least `STAR_MIN_PX = 2` pixels across, so it
-shrinks with distance down to a small dot and holds there, with no switch. Only the drawn size changes; the light's
+shrinks with distance down to a small dot and holds there, with no switch. Only the drawn size changes (all three semi-axes alike); the light's
 reference distance and the camera anchor use the true radius. A star body
 carries its temperature, an integer in kelvin, in the bits of its `fColor`;
 `ColorFromKelvin` turns it into the star's colour: the blackbody spectrum seen
@@ -617,7 +623,10 @@ equator (yellow), the longitude 0 and 180 half-meridians (cyan, magenta), and
 a light-orange line toward the barycenter the body orbits: the origin of the frame
 its nearest orbiting ancestor moves in (Earth -> the solar-system root; the
 Moon -> Earth's planet system, whether the orbit sits on the Moon or on a moon
-system). Orbit fields on the surface itself are ignored. Every system that
+system). They follow the surface's ellipsoid (its three semi-axes): the rings
+sit `GUIDE_SURFACE_LIFT` x it, and each line runs from the centre to
+`GUIDE_AXIS_EXTEND` x the surface's radius along it. Orbit fields on the
+surface itself are ignored. Every system that
 carries a counterweight also emits one light-orange line along its +Z through
 its origin, which the counterweight makes its barycenter, its bound (or,
 without one, its measured extent) each way.
@@ -707,8 +716,10 @@ label, not what it holds. Labels never drop as a body grows, and none show
 inside an atmosphere, like the trails.
 `Labels_Build` places each at the flatten seam: at its body's drawn sphere
 (the star minimum included), or without one at its system's position as a
-point; the disk's top is the upper tangent to the sphere in the plane through
-the eye holding the screen's up. The label is a panel quad (`PANEL_DATA`,
+point; the disk's top is the upper tangent to the ellipsoid in the plane
+through the eye holding the screen's up. How far the ellipsoid reaches toward
+that tangent depends on the tangent, so it is refined from the line through
+the centre (`LABEL_TANGENT_PASSES`). The label is a panel quad (`PANEL_DATA`,
 linear filter, straight alpha; Halogen's unlit blend premultiplies it) its
 name's own size in pixels with its edges on pixel boundaries, and the tick a
 curve, both at the body's depth, so nearer things hide them. Both keys are the
@@ -733,15 +744,16 @@ has gone unused long enough. `VIEWPORT::Deactivate` releases every hold.
 "Big enough" depends only on size and distance, never on view direction:
 
 - A body's surface asks for its resource once its sphere passes the sphere
-  pixel gate (a star's always). A planet's or moon's sphere is drawn only when
-  the resource is an image; a star's is drawn at once, in its temperature's
-  colour until an image arrives. The surface is also gathered as a model
-  (below), which draws the resource when it is a model or a tileset.
+  pixel gate (a star's always). It is drawn only when the resource is an
+  image, a star's no differently from a planet's (see "Stars"). The surface is
+  also gathered as a model (below), which draws the resource when it is a
+  model or a tileset.
 - A ring asks for its texture as described under "Rings".
 - Any other node with a resource (or a model of its own) is gathered as a
   `MODEL_BUILD` with its bound radius in metres: the distance from its origin
   to a top corner of its `Bound` box, which stands on the origin (the largest
-  semi-axis for a celestial node). A node without a bound is
+  semi-axis for a celestial node or a cylindrical or geodetic mantle). A node
+  without a bound is
   guessed from its nearest ancestor that has one: `RESOURCE_GUESS_FILL` (0.5)
   of that bound divided by the cube root of the ancestor's child count; with
   nothing above it either, it is always asked for. After the walk,
@@ -823,8 +835,8 @@ This tile's content is asked for while its children are drawn and the
 renderer is still admitting them, so it stays loaded underneath them: a child
 that has not arrived falls back one level, not to a continent-sized ancestor.
 Once those children have been admitted, the parent is no longer asked for.
-Google's coarsest tiles bulge up to about 27 km above sea level, so from near
-the ground only their edges face the eye.
+Google's coarsest tiles bulge up to about 27 km above the ellipsoid, so from
+near the ground only their edges face the eye.
 
 The renderer admits only a few new meshes a frame, so a tile can be ready
 before it is on screen. A tile that was drawn and is no longer selected stays

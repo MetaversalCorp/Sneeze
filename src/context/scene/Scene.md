@@ -491,16 +491,22 @@ The type decides which keys are read, so nothing is overwritten by accident:
 - Every array must have exactly its count of numbers, or it is ignored.
 
 A bound means one of two things. A **celestial** bound is three semi-axes about
-the node's origin (a body's is its atmosphere). A **terrestrial or physical**
-bound is a box standing on the node's origin: the origin sits at the bottom of
-the box, in the middle of X and Y, so the box reaches from -x/2 to +x/2,
--y/2 to +y/2, and 0 to z in the node's own frame. x and y are full widths and
-z is the full height.
+the node's origin (a body's is its atmosphere, a surface's the surface
+ellipsoid), and so is a **cylindrical or geodetic mantle**'s, which carries its
+body's radii. Any other **terrestrial or physical** bound is a box standing on
+the node's origin: the origin sits at the bottom of the box, in the middle of
+X and Y, so the box reaches from -x/2 to +x/2, -y/2 to +y/2, and 0 to z in the
+node's own frame. x and y are full widths and z is the full height.
 
 The type is `sType` (a name, spec section 4.1) and the subtype `sSubtype` (a
-name, section 4.4). A nestable type whose subtype is not written takes its depth
-in a run of nodes of the same class and type (the parent's subtype plus one);
-debris types are not nested. `sAttachment` (a fabric's URL) makes the node an
+name, section 4.4). A celestial surface and a terrestrial mantle share their
+subtypes (`eSUBTYPE_COORD` in `RmcObject.h`), the kind of coordinates their
+subsurfaces follow: none (0, not written), `cartesian` (1), `cylindrical` (2)
+and `geodetic` (3, an ellipsoid). They are a hint the subsurfaces need not
+keep; only a mantle's also says how its bound is read. A nestable type whose
+subtype is not written takes its depth in a run of nodes of the same class and
+type (the parent's subtype plus one); debris types are not nested.
+`sAttachment` (a fabric's URL) makes the node an
 attachment point: subtype 255, with the URL as `Resource.sReference`.
 `twObjectIx`, when absent, asks the container for the next index
 (`OBJECTIX_IDENTITY`). The children are in `aChild`.

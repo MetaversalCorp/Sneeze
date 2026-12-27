@@ -36,6 +36,10 @@ namespace anari
 
 namespace SNEEZE
 {
+   // A textured sphere's vertex colours, baked for one texture on one shape:
+   // its Y and Z semi-axes over its X semi-axis.
+   typedef std::map<std::pair<const uint8_t*, std::pair<float, float>>, std::vector<float>> SPHERE_COLOR_CACHE;
+
    class VIEWPORT::RENDERER::ANARI : public VIEWPORT::RENDERER
    {
    public:
@@ -119,7 +123,7 @@ namespace SNEEZE
 
       UV_SPHERE m_pUnitBox;
       bool      m_bUnitBoxReady;
-      std::unordered_map<const uint8_t*, std::vector<float>> m_pColorCache;
+      SPHERE_COLOR_CACHE m_pColorCache;
 
       SCENE_STATE* m_pSceneState;
 

@@ -53,7 +53,7 @@ namespace SNEEZE
    {
       uint64_t                                              qwKey           = 0;
       ECLIPS3::DPOINT3                                      dp3Position;
-      float                                                 fRadius;
+      ECLIPS3::FDIAGONAL3                                   fd3Radius;      // semi-axes along mOrient's axes
       RGB                                                   rgbColor;
 
       // The body's own orientation in the render frame (rotation only, unit

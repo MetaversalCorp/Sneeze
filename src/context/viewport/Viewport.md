@@ -83,7 +83,7 @@ framebuffer publish path is skipped entirely.
 
 | Type | Purpose |
 |------|---------|
-| `SPHERE_DATA` | Position, radius, color, optional texture pixels, emissive flag, `mOrient` (body rotation the textured sphere follows; identity by default) |
+| `SPHERE_DATA` | Position, `fd3Radius` (semi-axes along `mOrient`'s axes; an untextured sphere takes the largest), color, optional texture pixels, emissive flag, `mOrient` (body rotation the textured ellipsoid follows; identity by default) |
 | `CURVE_POINT` | Vertex with position and radius |
 | `CURVE_DATA` | Polyline (vector of CURVE_POINTs) with color |
 | `STARFIELD_POINT` | One point in the batched star field: submit-relative position, radius, color. Compiled only when `STARFIELD` is defined (nothing defines it), together with `SubmitStarfield` |
@@ -430,7 +430,11 @@ or texture rebuilds the scene.
 
 - **Textured sphere** -- the shared unit UV sphere carrying the texture as
   vertex colours, placed by its own instance (transform = radius x
-  orientation + position). A move commits only the instance transform.
+  orientation + position). A move commits only the instance transform. The
+  texture is equirectangular in geodetic latitude and longitude: each vertex
+  takes the colour at those of the ellipsoid's normal at its point, so the
+  colours are baked for a texture on a shape (its Y and Z semi-axes over its
+  X, the `SPHERE_COLOR_CACHE` key), and a change of shape recreates the entry.
 - **Untextured sphere** -- an ANARI `"sphere"` geometry on a direct world
   surface; a move re-commits its geometry.
 - A sphere's texture pixels and its colour are sRGB-encoded and are decoded to
@@ -514,7 +518,7 @@ The camera is a free-fly model. Its state is an eye position plus a facing:
   derives from a pivot + distance.
 - `m_dv3RootBody` (the centre of Root's body as an offset from Root, world
   axes), `m_dRootDistance` (the eye's distance from it), `m_dRootSurfaceRadius`
-  (surface sphere) --
+  (the surface's `Radius ()`, its X semi-axis) --
   fed by the compositor each frame. The hard floor stops on the surface
   ellipsoid `m_de6RootSurface` (in the surface's local frame) in `m_dm33RootSurface`
   (those axes in world), along the ray from the body centre through the eye.
@@ -524,8 +528,8 @@ The camera is a free-fly model. Its state is an eye position plus a facing:
   surface, or above the bounding sphere of a celestial node whose contents have
   not streamed in (never more than above Root's surface), fed by the compositor
   each frame (`View_Altitude`); it governs key travel speed and the wheel step.
-  Root's own surface is the ellipsoid, so the equatorial sphere does not count
-  as the ground. Never negative once measured; -1 until then.
+  Every surface is its ellipsoid, so the sphere of its largest semi-axis does
+  not count as the ground. Never negative once measured; -1 until then.
 - `m_dv3LookForward` / `m_dv3LookUp` -- the final look basis in world axes, written by
   `Update()`. The compositor builds the camera from these.
 - `m_dTravelSeconds` -- how long the eye travelled this frame, written by

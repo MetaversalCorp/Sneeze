@@ -98,8 +98,9 @@ namespace SNEEZE
       "mantle", "water", "land", "country", "territory", "state", "county", "city", "community", "sector", "parcel",
    };
 
-   // sSubtype names by Map subtype number (spec section 4.4).
-   static const char* s_asSubtype_Surface[] = { "spherical", "cylindrical", "cartesian", };
+   // sSubtype names by Map subtype number (spec section 4.4). A surface and a
+   // mantle share theirs, in eSUBTYPE_COORD order.
+   static const char* s_asSubtype_Coord[]   = { "", "cartesian", "cylindrical", "geodetic", };
    static const char* s_asSubtype_Debris[]  = { "", "ring", "comet", "asteroid", };
    static const char* s_asSubtype_Water[]   = { "", "ocean", "sea", };
 
@@ -141,6 +142,12 @@ namespace SNEEZE
    static bool IsWater (uint16_t wClass, uint8_t bType)
    {
       return wClass == RMAP::MAP::MAP_OBJECT_CLASS_TERRESTRIAL  &&  bType == RMAP::MAP::MAP_OBJECT_TERRESTRIAL::WATER;
+   }
+
+   static bool IsCoord (uint16_t wClass, uint8_t bType)
+   {
+      return IsCelestial (wClass, bType, RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_SURFACE)
+          ||  (wClass == RMAP::MAP::MAP_OBJECT_CLASS_TERRESTRIAL  &&  bType == RMAP::MAP::MAP_OBJECT_TERRESTRIAL::MANTLE);
    }
 
    const char* Node_Type_Name (uint16_t wClass, uint8_t bType)
@@ -199,8 +206,8 @@ namespace SNEEZE
    {
       const char* sResult = "";
 
-      if (IsCelestial (wClass, bType, RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_SURFACE))
-         sResult = Name_At (s_asSubtype_Surface, NODE_COUNT (s_asSubtype_Surface), bSubtype);
+      if (IsCoord (wClass, bType))
+         sResult = Name_At (s_asSubtype_Coord, NODE_COUNT (s_asSubtype_Coord), bSubtype);
       else if (IsDebris (wClass, bType))
          sResult = Name_At (s_asSubtype_Debris, NODE_COUNT (s_asSubtype_Debris), bSubtype);
       else if (IsWater (wClass, bType))
@@ -213,8 +220,8 @@ namespace SNEEZE
    {
       bool bResult = false;
 
-      if (IsCelestial (wClass, bType, RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_SURFACE))
-         bResult = Name_Find (s_asSubtype_Surface, NODE_COUNT (s_asSubtype_Surface), sSubtype, bSubtype);
+      if (IsCoord (wClass, bType))
+         bResult = Name_Find (s_asSubtype_Coord, NODE_COUNT (s_asSubtype_Coord), sSubtype, bSubtype);
       else if (IsDebris (wClass, bType))
          bResult = Name_Find (s_asSubtype_Debris, NODE_COUNT (s_asSubtype_Debris), sSubtype, bSubtype);
       else if (IsWater (wClass, bType))

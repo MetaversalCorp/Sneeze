@@ -322,10 +322,11 @@ static constexpr double RESOURCE_GUESS_FILL   = 0.5;
 // Body guides (Config.bGuides_Body) and orbit guides (Config.bGuides_Orbit).
 // Built at the flatten seam, once the camera fixes each body's or orbit's drawn
 // size on screen, and submitted as curves GUIDE_WIDTH_PX wide on screen. A
-// body's rings sit GUIDE_SURFACE_LIFT x the drawn radius and its axes reach
-// GUIDE_AXIS_EXTEND x it. Each line's points are halved toward its origin and
-// toward the eye, and each ring's toward the eye, GUIDE_HALVINGS times. Curve
-// colours are linear, not sRGB.
+// body's rings sit GUIDE_SURFACE_LIFT x its surface's semi-axes out and each
+// of its lines reaches GUIDE_AXIS_EXTEND x the surface's radius along it. Each
+// line's points are halved toward its origin and toward the eye, and each
+// ring's toward the eye, GUIDE_HALVINGS times. Curve colours are linear, not
+// sRGB.
 static constexpr double GUIDE_WIDTH_PX         = 1.0;
 static constexpr double GUIDE_AXIS_EXTEND      = 1.5;
 static constexpr double GUIDE_SURFACE_LIFT     = 1.002;
@@ -370,6 +371,7 @@ static constexpr double   LABEL_WIDTH_PX       = 1.0;     // tick width
 static constexpr int      LABEL_FADE_STEPS     = 8;
 static constexpr int      LABEL_RASTER_BUDGET  = 8;
 static constexpr double   LABEL_ANGLE_MAX      = 1.5;     // radians above the view axis past which a disk's top has no place on screen
+static constexpr int      LABEL_TANGENT_PASSES = 3;       // refinements of a disk's top on an ellipsoid (see Labels_Build)
 
 // A star is drawn only once its surface's texture has arrived, and is then never
 // hidden: its sphere is drawn at least STAR_MIN_PX across, so it shrinks with
@@ -962,7 +964,8 @@ struct SPHERE_BUILD
 {
    uint64_t                      qwKey;                // Node_Key of the surface node
    DPOINT3                       dp3Position;             // metres
-   double                        dRadiusM;             // the surface's own radius, metres
+   DDIAGONAL3                    dd3RadiusM;           // the surface's own semi-axes along mOrient's axes, metres
+   double                        dRadiusM;             // the largest of them
    bool                          bEmissive;
    bool                          bRoot;                // body may carry the camera (see View_Anchor)
    bool                          bTerrestrial;         // body is a planet or moon
@@ -1036,7 +1039,8 @@ struct GUIDE_BUILD
    DVECTOR3                      dv3AxisX;              // body or system axes, or the orbit plane's (+X toward periapsis), world, unit
    DVECTOR3                      dv3AxisY;
    DVECTOR3                      dv3AxisZ;
-   double                        dRadiusM;              // true body radius, the orbit's semi-major axis as drawn, or the system's bound, metres
+   double                        dRadiusM;              // the body's largest semi-axis, the orbit's semi-major axis as drawn, or the system's bound, metres
+   DDIAGONAL3                    dd3RadiusM;            // the body's surface semi-axes along dv3AxisX, Y and Z, metres (body only)
    double                        dMinorM;               // the orbit's semi-minor axis as drawn, metres (orbit only)
    DVECTOR3                      dv3BaryDir;            // toward the barycenter, world, unit
    bool                          bBary;
@@ -1142,17 +1146,33 @@ static double Bound_Box_Radius (const double* d3Max)
    return std::sqrt (0.25 * d3Max[0] * d3Max[0] + 0.25 * d3Max[1] * d3Max[1] + d3Max[2] * d3Max[2]);
 }
 
-// A node's declared bound does not necessarily enclose its own subtree. The map's
-// "Earth" node declares a 1 m cube (Bound.d3Max = 1,1,1) while its eight continent
-// children sit 3,165 km out and are 8,018 km across. Gating on the declared bound
-// alone therefore treats Earth as a one-metre object: it unloads from any realistic
-// viewing distance, and the only frames that keep it alive are ones where a
-// mis-scaled camera happens to fall inside that 1 m sphere.
-//
-// Measuring the children that are already resident gives the gate a size that
-// reflects what the node actually draws. Only the immediate children are walked --
-// enough to recover Earth's true 11,183 km reach, and it keeps the cost proportional
-// to the fan-out of the node being tested rather than to the whole subtree.
+// A bound read as semi-axes about the node's origin: a celestial node's, and
+// a cylindrical or geodetic mantle's, which carries its body's radii. Any
+// other is a box standing on the origin.
+static bool Bound_IsSemiAxes (const RMAP::MAP::MAP_OBJECT* pObj, const RMAP::MAP::MAP_OBJECT_POD& Pod)
+{
+   bool bMantle = pObj->m_wClass == RMAP::MAP::MAP_OBJECT_CLASS_TERRESTRIAL  &&  Pod.Type.bType == RMAP::MAP::MAP_OBJECT_TERRESTRIAL::MANTLE
+              &&  (Pod.Type.bSubtype == kSUBTYPE_COORD_CYLINDRICAL  ||  Pod.Type.bSubtype == kSUBTYPE_COORD_GEODETIC);
+
+   return pObj->m_wClass == RMAP::MAP::MAP_OBJECT_CLASS_CELESTIAL  ||  bMantle;
+}
+
+// The radius about a node's origin that holds its bound: the largest
+// semi-axis, or the box's top corner (see Bound_IsSemiAxes).
+static double Bound_Radius (const RMAP::MAP::MAP_OBJECT* pObj, const RMAP::MAP::MAP_OBJECT_POD& Pod)
+{
+   const double* d3Max = Pod.Bound.d3Max;
+
+   return Bound_IsSemiAxes (pObj, Pod) ? std::max (std::max (d3Max[0], d3Max[1]), d3Max[2]) : Bound_Box_Radius (d3Max);
+}
+
+// A celestial bound's semi-axes. A missing Y or Z copies X, so a one-radius
+// bound stays a sphere.
+static DDIAGONAL3 Bound_Semi_Axes (const double* d3Max)
+{
+   return { d3Max[0], (d3Max[1] > 0.0) ? d3Max[1] : d3Max[0], (d3Max[2] > 0.0) ? d3Max[2] : d3Max[0] };
+}
+
 // Celestial spread: the viewport's spread multiplier scales a celestial object's
 // computed position in its parent by a power of it, chosen by the object's type
 // and the system it sits directly under:
@@ -1380,7 +1400,13 @@ static DVECTOR3 Node_Counterweight (NODE* pNode, int64_t ttNow, double dSpread)
    return dv3Shift;
 }
 
-// nType is pNode's own celestial type (its children's parent type), or -1.
+// A node's declared bound need not enclose its subtree: a container can declare
+// less than its children reach, or nothing at all, and gated on that alone it
+// would unload from any realistic viewing distance. Measuring the children that
+// are already resident gives the gate a size that reflects what the node
+// actually draws. Only the immediate children are walked, so the cost follows
+// the fan-out of the node being tested rather than the whole subtree. nType is
+// pNode's own celestial type (its children's parent type), or -1.
 static double Node_ExtentMeasured (NODE* pNode, int nType, const DMATRIX44& mWorld, const DPOINT3& dp3World, double dExtentOwn, int64_t ttNow, double dSpread)
 {
    double   dExtent  = dExtentOwn;
@@ -1406,13 +1432,10 @@ static double Node_ExtentMeasured (NODE* pNode, int nType, const DMATRIX44& mWor
 
          double dOffset = DPOINT3 { mChild.adElement[12], mChild.adElement[13], mChild.adElement[14] }.Distance (dp3World);
 
-         const double* d3Child      = ChildPod.Bound.d3Max;
-         double        dChildExtent = Bound_Box_Radius (d3Child);
+         double dChildExtent = Bound_Radius (pChildObj, ChildPod);
 
          if (pChildObj->m_wClass == RMAP::MAP::MAP_OBJECT_CLASS_CELESTIAL)
          {
-            dChildExtent = std::max (std::max (d3Child[0], d3Child[1]), d3Child[2]);
-
             double dRadius = static_cast<RMAP::MAP::MAP_OBJECT_CELESTIAL*> (pChildObj)->Radius ();
             if (dRadius > dChildExtent)
                dChildExtent = dRadius;
@@ -1559,14 +1582,15 @@ struct GUIDE_LINE
    RGB                           rgbColor;
 };
 
-// One guide ring, dp3Center + dRadius (cos t dv3A + sin t dv3B) for t from dStart to
-// dEnd, drawn with at least nSeg even steps, at key slot qwSlot.
+// One guide ring, dp3Center + dRadiusA cos t dv3A + dRadiusB sin t dv3B for t from
+// dStart to dEnd, drawn with at least nSeg even steps, at key slot qwSlot.
 struct GUIDE_ARC
 {
    DPOINT3                       dp3Center;
    DVECTOR3                      dv3A;
    DVECTOR3                      dv3B;
-   double                        dRadius;
+   double                        dRadiusA;
+   double                        dRadiusB;
    double                        dStart;
    double                        dEnd;
    int                           nSeg;
@@ -1576,7 +1600,7 @@ struct GUIDE_ARC
 
 // A body's lines are its three axes (X red, Y green, Z blue) and, with bBary,
 // a light-orange line toward the barycenter it orbits, each from its centre out to
-// GUIDE_AXIS_EXTEND x its drawn radius.
+// GUIDE_AXIS_EXTEND x its surface's radius along that line.
 //
 // A system's guide (bSystem) is one line along its +Z through its origin,
 // which the counterweight makes its barycenter, its bound each way.
@@ -1612,16 +1636,20 @@ static int Guide_Lines (const GUIDE_BUILD& Guide_Build, GUIDE_LINE aLine[6])
    }
    else if (!Guide_Build.bOrbit)
    {
-      double dAxisEnd = dA * GUIDE_SURFACE_LIFT * GUIDE_AXIS_EXTEND;
+      const DDIAGONAL3& dd3Radius = Guide_Build.dd3RadiusM;
+      double            dExtend   = GUIDE_SURFACE_LIFT * GUIDE_AXIS_EXTEND;
 
-      aLine[0] = { dp3Focus, dv3X,                 0.0, dAxisEnd, GUIDE_RGB_X };
-      aLine[1] = { dp3Focus, Guide_Build.dv3AxisY, 0.0, dAxisEnd, GUIDE_RGB_Y };
-      aLine[2] = { dp3Focus, Guide_Build.dv3AxisZ, 0.0, dAxisEnd, GUIDE_RGB_Z };
+      aLine[0] = { dp3Focus, dv3X,                 0.0, dd3Radius.dX * dExtend, GUIDE_RGB_X };
+      aLine[1] = { dp3Focus, Guide_Build.dv3AxisY, 0.0, dd3Radius.dY * dExtend, GUIDE_RGB_Y };
+      aLine[2] = { dp3Focus, Guide_Build.dv3AxisZ, 0.0, dd3Radius.dZ * dExtend, GUIDE_RGB_Z };
       nLine = 3;
 
       if (Guide_Build.bBary)
       {
-         aLine[3] = { dp3Focus, Guide_Build.dv3BaryDir, 0.0, dAxisEnd, GUIDE_RGB_BARYCENTER };
+         DELLIPSOID6 de6Surface = { { 0.0, 0.0, 0.0 }, dd3Radius };
+         DVECTOR3    dv3Bary    = { Guide_Build.dv3BaryDir.Dot (dv3X), Guide_Build.dv3BaryDir.Dot (Guide_Build.dv3AxisY), Guide_Build.dv3BaryDir.Dot (Guide_Build.dv3AxisZ) };
+
+         aLine[3] = { dp3Focus, Guide_Build.dv3BaryDir, 0.0, de6Surface.Radius (dv3Bary) * dExtend, GUIDE_RGB_BARYCENTER };
          nLine = 4;
       }
    }
@@ -1697,7 +1725,7 @@ static std::vector<DPOINT3> Guide_Line_Points (const GUIDE_LINE& Line, const DPO
 // A body's rings: its equator over the full turn in (X, Y), and its two
 // half-meridians over a half turn each in (X, Z), longitude 0 running pole ->
 // +X -> pole (cyan) and longitude 180 pole -> -X -> pole (magenta), all just
-// above the drawn radius. Returns the count: 3 for a body, 0 otherwise.
+// above the surface ellipsoid. Returns the count: 3 for a body, 0 otherwise.
 static int Guide_Arcs (const GUIDE_BUILD& Guide_Build, GUIDE_ARC aArc[3])
 {
    int nArc = 0;
@@ -1708,24 +1736,26 @@ static int Guide_Arcs (const GUIDE_BUILD& Guide_Build, GUIDE_ARC aArc[3])
       const DVECTOR3& dv3X      = Guide_Build.dv3AxisX;
       const DVECTOR3& dv3Y      = Guide_Build.dv3AxisY;
       const DVECTOR3& dv3Z      = Guide_Build.dv3AxisZ;
-      double          dRadius   = Guide_Build.dRadiusM * GUIDE_SURFACE_LIFT;
+      double          dRadiusX  = Guide_Build.dd3RadiusM.dX * GUIDE_SURFACE_LIFT;
+      double          dRadiusY  = Guide_Build.dd3RadiusM.dY * GUIDE_SURFACE_LIFT;
+      double          dRadiusZ  = Guide_Build.dd3RadiusM.dZ * GUIDE_SURFACE_LIFT;
 
-      aArc[0] = { dp3Center, dv3X, dv3Y, dRadius, 0.0,      TWO_PI,         GUIDE_SEGMENTS,     GUIDE_RGB_EQUATOR,      5 };
-      aArc[1] = { dp3Center, dv3X, dv3Z, dRadius, -HALF_PI, HALF_PI,        GUIDE_SEGMENTS / 2, GUIDE_RGB_MERIDIAN_0,   6 };
-      aArc[2] = { dp3Center, dv3X, dv3Z, dRadius, HALF_PI,  HALF_PI + PI,   GUIDE_SEGMENTS / 2, GUIDE_RGB_MERIDIAN_180, 7 };
+      aArc[0] = { dp3Center, dv3X, dv3Y, dRadiusX, dRadiusY, 0.0,      TWO_PI,       GUIDE_SEGMENTS,     GUIDE_RGB_EQUATOR,      5 };
+      aArc[1] = { dp3Center, dv3X, dv3Z, dRadiusX, dRadiusZ, -HALF_PI, HALF_PI,      GUIDE_SEGMENTS / 2, GUIDE_RGB_MERIDIAN_0,   6 };
+      aArc[2] = { dp3Center, dv3X, dv3Z, dRadiusX, dRadiusZ, HALF_PI,  HALF_PI + PI, GUIDE_SEGMENTS / 2, GUIDE_RGB_MERIDIAN_180, 7 };
       nArc = 3;
    }
 
    return nArc;
 }
 
-// Where along a guide ring the point nearest dp3Eye lies: the eye's own angle
-// about the ring's centre, or, past either end, the nearer end.
+// Where along a guide ring the point nearest dp3Eye lies: the ring's point in
+// the eye's direction from its centre, or, past either end, the nearer end.
 static double Guide_Arc_Foot (const GUIDE_ARC& Arc, const DPOINT3& dp3Eye)
 {
    DVECTOR3 dv3ToEye = { dp3Eye.dX - Arc.dp3Center.dX, dp3Eye.dY - Arc.dp3Center.dY, dp3Eye.dZ - Arc.dp3Center.dZ };
 
-   double dT = std::fmod (std::atan2 (dv3ToEye.Dot (Arc.dv3B), dv3ToEye.Dot (Arc.dv3A)) - Arc.dStart, TWO_PI);
+   double dT = std::fmod (std::atan2 (dv3ToEye.Dot (Arc.dv3B) / Arc.dRadiusB, dv3ToEye.Dot (Arc.dv3A) / Arc.dRadiusA) - Arc.dStart, TWO_PI);
    if (dT < 0.0)
       dT += TWO_PI;
    dT += Arc.dStart;
@@ -1738,8 +1768,8 @@ static double Guide_Arc_Foot (const GUIDE_ARC& Arc, const DPOINT3& dp3Eye)
 
 static DPOINT3 Guide_Arc_Point (const GUIDE_ARC& Arc, double dT)
 {
-   double dCos = std::cos (dT) * Arc.dRadius;
-   double dSin = std::sin (dT) * Arc.dRadius;
+   double dCos = std::cos (dT) * Arc.dRadiusA;
+   double dSin = std::sin (dT) * Arc.dRadiusB;
 
    return { Arc.dp3Center.dX + Arc.dv3A.dX * dCos + Arc.dv3B.dX * dSin, Arc.dp3Center.dY + Arc.dv3A.dY * dCos + Arc.dv3B.dY * dSin, Arc.dp3Center.dZ + Arc.dv3A.dZ * dCos + Arc.dv3B.dZ * dSin };
 }
@@ -1785,7 +1815,7 @@ static std::vector<DPOINT3> Guide_Arc_Points (const GUIDE_ARC& Arc, const DPOINT
 // point's tube radius is dScreenFrac of its distance from the eye. Runs at the
 // flatten seam: dp3Eye and the emitted curves are world metres (the cache keeps
 // them there; the emit makes them submit-relative), and the rings hug the same
-// radius the sphere emit draws. A body's axes run from the centre out past the
+// ellipsoid the sphere emit draws. A body's axes run from the centre out past the
 // surface; their inner half is occluded by the body, like each ring's far arc.
 static void Guides_Build (const GUIDE_BUILD& Guide_Build, const DPOINT3& dp3Eye, double dScreenFrac, std::vector<CURVE_DATA>& aCurve_Data)
 {
@@ -1878,9 +1908,9 @@ static void Guide_Axes (const GUIDE_BUILD& Guide_Build, DVECTOR3 adv3Axis[4])
 }
 
 // How far a body's, orbit's or system's guides reach from their centre: a
-// body's axes run GUIDE_AXIS_EXTEND x its radius; an orbit's lines reach no
-// farther from the focus than apoapsis, a + c; a system's line, its bound.
-// Metres.
+// body's longest axis runs GUIDE_AXIS_EXTEND x its largest semi-axis; an
+// orbit's lines reach no farther from the focus than apoapsis, a + c; a
+// system's line, its bound. Metres.
 static double Guide_Reach (const GUIDE_BUILD& Guide_Build)
 {
    double dReach = Guide_Build.dRadiusM * GUIDE_AXIS_EXTEND;
@@ -2323,9 +2353,8 @@ static std::string Label_Name (NODE* pSystem, NODE* pBody)
    return sName;
 }
 
-// A node's bounding radius in its own frame, in metres; 0 when it has no
-// bound. A celestial bound is a set of semi-axes (the largest is the radius);
-// any other is a box standing on the origin (see Bound_Box_Radius).
+// A node's bounding radius in its own frame, in metres (see Bound_Radius); 0
+// when it has no bound.
 static double Node_Bound (NODE* pNode)
 {
    double                 dBound = 0.0;
@@ -2336,12 +2365,7 @@ static double Node_Bound (NODE* pNode)
       RMAP::MAP::MAP_OBJECT_POD Pod;
       pObj->GetPOD (Pod);
 
-      const double* d3Max = Pod.Bound.d3Max;
-
-      if (pObj->m_wClass == RMAP::MAP::MAP_OBJECT_CLASS_CELESTIAL)
-         dBound = std::max (std::max (d3Max[0], d3Max[1]), d3Max[2]);
-      else
-         dBound = Bound_Box_Radius (d3Max);
+      dBound = Bound_Radius (pObj, Pod);
    }
 
    return std::isfinite (dBound) ? dBound : 0.0;
@@ -3233,17 +3257,12 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
       {
          double dDist = dp3World.Distance (dp3EyeMetre);
 
-         // Node radius in metres. A terrestrial or physical node's box stands on
-         // its origin (see Bound_Box_Radius); a celestial node's bound is three
-         // semi-axes, so its sphere is the largest of them, never less than the
-         // body's own Radius().
-         const double* d3Ext   = Pod.Bound.d3Max;
-         double        dExtent = Bound_Box_Radius (d3Ext);
+         // Node radius in metres (see Bound_Radius), a celestial node's never
+         // less than the body's own Radius().
+         double dExtent = Bound_Radius (pObj, Pod);
 
          if (pObj->m_wClass == RMAP::MAP::MAP_OBJECT_CLASS_CELESTIAL)
          {
-            dExtent = std::max (std::max (d3Ext[0], d3Ext[1]), d3Ext[2]);
-
             double dRadius = static_cast<RMAP::MAP::MAP_OBJECT_CELESTIAL*> (pObj)->Radius ();
             if (dRadius > dExtent)
                dExtent = dRadius;
@@ -3252,7 +3271,7 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
          // Gate on the node's measured size, not its declared bound, and remember
          // the largest value ever seen for it. The measurement only works while the
          // children are resident, so without the memo collapsing a node would throw
-         // its true size away: the next frame would measure the 1 m declared bound
+         // its true size away: the next frame would measure the declared bound
          // again, the proximity gate (angular size = extent / distance) would jump
          // by orders of magnitude and re-expand the node -- one frame on, one frame
          // off, indefinitely. A node's real size does not change, so once learned it
@@ -3439,6 +3458,7 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
             Guide_Build.dv3AxisY      = Vec3_Unit (wfChild.mWorld.Column (1).Cartesian (), { 0.0, 1.0, 0.0 });
             Guide_Build.dv3AxisZ      = Vec3_Unit (wfChild.mWorld.Column (2).Cartesian (), { 0.0, 0.0, 1.0 });
             Guide_Build.dRadiusM      = dSystemReach;
+            Guide_Build.dd3RadiusM    = { 0.0, 0.0, 0.0 };
             Guide_Build.dMinorM       = 0.0;
             Guide_Build.dv3BaryDir    = { 0.0, 0.0, 0.0 };
             Guide_Build.bBary         = false;
@@ -3530,6 +3550,7 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
                   Guide_Build.dv3AxisY      = Vec3_Unit ({ dp3MinorA.dX - dp3MinorB.dX, dp3MinorA.dY - dp3MinorB.dY, dp3MinorA.dZ - dp3MinorB.dZ }, { 0.0, 1.0, 0.0 });
                   Guide_Build.dv3AxisZ      = Vec3_Unit (Guide_Build.dv3AxisX.Cross (Guide_Build.dv3AxisY), { 0.0, 0.0, 1.0 });
                   Guide_Build.dRadiusM      = 0.5 * dp3Peri.Distance (dp3Apo);
+                  Guide_Build.dd3RadiusM    = { 0.0, 0.0, 0.0 };
                   Guide_Build.dMinorM       = 0.5 * dp3MinorA.Distance (dp3MinorB);
                   Guide_Build.dv3BaryDir    = { 0.0, 0.0, 0.0 };
                   Guide_Build.bBary         = false;
@@ -3649,34 +3670,36 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
             }
          }
          // A surface is drawn from its own object, as whatever its resource
-         // is: an image wraps a sphere of its own bound, and a model or a 3D
-         // Tiles tileset draws in its frame (it is also gathered as a model,
-         // below). Its parent body contributes only its type -- a star's
-         // surface glows, a planet's or moon's is terrestrial. Only a body's
-         // surface is a sphere: a satellite or transport is not spherical, and
-         // draws through its 3D model instead. The sphere is gathered as soon
-         // as the surface is resident, since the anchor, the altitude and the
-         // surface floor need it, whatever the resource turns out to be, but it
-         // is drawn only once an image has arrived; without one it draws
-         // nothing, a star's no differently from a planet's -- only a node's
-         // assigned resource gives it an appearance. Filament rejects a
-         // radius-0 mesh, so a surface without a finite, positive radius is not
-         // gathered.
+         // is: an image wraps an ellipsoid of its own bound (see
+         // Bound_Semi_Axes), and a model or a 3D Tiles tileset draws in its
+         // frame (it is also gathered as a model, below). Its parent body
+         // contributes only its type -- a star's surface glows, a planet's or
+         // moon's is terrestrial. Only a body's surface is drawn round: a
+         // satellite or transport draws through its 3D model instead. The
+         // surface is gathered as soon as it is resident, since the anchor, the
+         // altitude and the surface floor need it, whatever the resource turns
+         // out to be, but it is drawn only once an image has arrived; without
+         // one it draws nothing, a star's no differently from a planet's --
+         // only a node's assigned resource gives it an appearance. Filament
+         // rejects a radius-0 mesh, so a surface whose semi-axes are not all
+         // finite, or whose X is not positive, is not gathered.
          else if (bType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_SURFACE
               &&  (wfParent.nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_STAR
                ||  wfParent.nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_PLANET
                ||  wfParent.nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_MOON
                ||  wfParent.nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_DEBRIS)
-              &&  std::isfinite (pCelestial->Radius ())  &&  pCelestial->Radius () > 0.0)
+              &&  std::isfinite (Pod.Bound.d3Max[0])  &&  std::isfinite (Pod.Bound.d3Max[1])  &&  std::isfinite (Pod.Bound.d3Max[2])  &&  Pod.Bound.d3Max[0] > 0.0)
          {
-            bool   bStar        = (wfParent.nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_STAR);
-            bool   bTerrestrial = (wfParent.nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_PLANET
-                               ||  wfParent.nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_MOON);
-            double dRadius      = pCelestial->Radius ();
+            bool       bStar        = (wfParent.nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_STAR);
+            bool       bTerrestrial = (wfParent.nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_PLANET
+                                   ||  wfParent.nType == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_MOON);
+            DDIAGONAL3 dd3Radius    = Bound_Semi_Axes (Pod.Bound.d3Max);
+            double     dRadius      = dd3Radius.Maximum ();
 
             SPHERE_BUILD sphere;
             sphere.qwKey        = Node_Key (pNode, 0);
             sphere.dp3Position  = dp3World;
+            sphere.dd3RadiusM   = dd3Radius;
             sphere.dRadiusM     = dRadius;
             sphere.bEmissive    = bStar;
             sphere.bRoot        = (bStar  ||  bTerrestrial);
@@ -3700,6 +3723,7 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
                Guide_Build.dv3AxisY      = Vec3_Unit (wfChild.mWorld.Column (1).Cartesian (), { 0.0, 1.0, 0.0 });
                Guide_Build.dv3AxisZ      = Vec3_Unit (wfChild.mWorld.Column (2).Cartesian (), { 0.0, 0.0, 1.0 });
                Guide_Build.dRadiusM      = dRadius;
+               Guide_Build.dd3RadiusM    = dd3Radius;
                Guide_Build.dMinorM       = 0.0;
                Guide_Build.dv3BaryDir    = { 0.0, 0.0, 0.0 };
                Guide_Build.bBary         = false;
@@ -3941,30 +3965,29 @@ static const FRAME_BUILD* Frame_Find (const std::vector<FRAME_BUILD>& aFrameBuil
 // next frame's travel never measures the eye against the previous root's
 // surface.
 //
-// CELESTIAL BODY RADII -- TWO OBJECTS, TWO BOUNDING SPHERES (DO NOT FORGET):
-//   * The BODY object (STAR/PLANET/MOON/DEBRIS) encodes, in its own bounding
-//     box (largest Bound.Max semi-axis), the ATMOSPHERE.
+// CELESTIAL BODY RADII -- TWO OBJECTS, TWO ELLIPSOIDS (DO NOT FORGET):
+//   * The BODY object (STAR/PLANET/MOON/DEBRIS) encodes, in its own bound
+//     (three semi-axes in its own frame), the ATMOSPHERE.
 //   * Its child SURFACE object (type CELESTIAL_SURFACE) encodes, in ITS own
-//     bounding sphere (its Radius()), the SURFACE.
-// The atmosphere sphere encloses the surface sphere. These are the same true
-// radii the traversal draws (a surface's sphere at its own radius, bounded by
-// its body's atmosphere). Both are centred on the body's origin, which is not
+//     bound, the SURFACE.
+// The atmosphere encloses the surface. These are the same true radii the
+// traversal draws (a surface's ellipsoid at its own semi-axes, bounded by its
+// body's atmosphere). Both are centred on the body's origin, which is not
 // Root's when Root is a surface or a terrestrial object (whose origin can sit
 // more than 100 km below the ground), so the view is also given the body's
 // centre as an offset from Root (m_dv3RootBody) and measures from that.
 //
-// Only a body drawn as a sphere (star/planet/moon/debris) has these radii; a
-// satellite or transport, or no body, leaves both 0, which disables the
-// surface stop. A body with no surface child (a star, or a body whose surface
-// has not streamed in) uses its own radius as its surface.
+// Only a star, planet, moon or debris body has these radii; a satellite or
+// transport, or no body, leaves both 0, which disables the surface stop. A
+// body with no surface child (a star, or a body whose surface has not streamed
+// in) uses its own bound as its surface.
 
-// A bound as an ellipsoid about its body's centre in its own frame, and the
-// node's world axes (unit columns). A missing Y or Z semi-axis copies X, so a
-// one-radius bound stays a sphere.
+// A bound as an ellipsoid about its body's centre in its own frame (see
+// Bound_Semi_Axes), and the node's world axes (unit columns).
 static void Surface_Ellipsoid (const double adBound[3], const DMATRIX44* pWorld, DELLIPSOID6& de6Surface, DMATRIX33& dm33Orient)
 {
    de6Surface.dp3Center = { 0.0, 0.0, 0.0 };
-   de6Surface.dd3Radius = { adBound[0], (adBound[1] > 0.0) ? adBound[1] : adBound[0], (adBound[2] > 0.0) ? adBound[2] : adBound[0] };
+   de6Surface.dd3Radius = Bound_Semi_Axes (adBound);
    dm33Orient           = DMATRIX33::Identity ();
 
    if (pWorld  &&  de6Surface.dd3Radius.dX > 0.0)
@@ -3985,6 +4008,18 @@ static void Surface_Ellipsoid (const double adBound[3], const DMATRIX44* pWorld,
 static double Surface_Radius (const DELLIPSOID6& de6Surface, const DMATRIX33& dm33Orient, const DVECTOR3& dv3World)
 {
    return de6Surface.Radius (dm33Orient.Transpose () * dv3World);
+}
+
+// How far a gathered sphere's ellipsoid reaches from its centre along a unit
+// direction (its support distance), in the frame it was gathered in. Metres.
+static double Sphere_Reach (const SPHERE_BUILD& sb, const DVECTOR3& dv3Direction)
+{
+   DMATRIX33 dm33Orient = sb.mOrient.Cartesian ();
+   double    dX         = sb.dd3RadiusM.dX * dm33Orient.Column (0).Dot (dv3Direction);
+   double    dY         = sb.dd3RadiusM.dY * dm33Orient.Column (1).Dot (dv3Direction);
+   double    dZ         = sb.dd3RadiusM.dZ * dm33Orient.Column (2).Dot (dv3Direction);
+
+   return std::sqrt (dX * dX + dY * dY + dZ * dZ);
 }
 
 // The body Root sits on, which the view's radii, altitude and latitude are
@@ -4019,7 +4054,7 @@ static NODE* Body_Surface (NODE* pBody)
 
 static void View_Root_Radii (VIEWPORT::VIEW& View, const std::vector<FRAME_BUILD>& aFrameBuild, const FRAME_BUILD* pRoot)
 {
-   double      dSurfaceRadius = 0.0;                      // surface (surface-child bounding sphere)
+   double      dSurfaceRadius = 0.0;                      // surface (the surface child's Radius ())
    DELLIPSOID6 de6Surface     = { { 0.0, 0.0, 0.0 }, { 0.0, 0.0, 0.0 } };
    DMATRIX33   dm33Orient     = DMATRIX33::Identity ();
    DVECTOR3    dv3Body        = { 0.0, 0.0, 0.0 };
@@ -4697,29 +4732,40 @@ static void Labels_Build (const std::vector<LABEL_BUILD>& aLabel_Build, const st
       if ((pRegion  &&  setRegion_Eye.count (pRegion) == 0)  ||  (Node_IsRegion (Label_Build.pNode)  &&  setRegion_Eye.count (Region_Key (Label_Build.pNode)) > 0))
          nFade = 0;
 
-      DPOINT3 dp3Position = Label_Build.dp3Position;
-      double  dRadius     = 0.0;
-      bool    bEmissive   = false;
+      DPOINT3             dp3Position = Label_Build.dp3Position;
+      const SPHERE_BUILD* pSphere     = nullptr;
 
       auto itSphere = umpSphere.find (Label_Build.pBody);
       if (itSphere != umpSphere.end ())
       {
-         dp3Position = itSphere->second->dp3Position;
-         dRadius     = itSphere->second->dRadiusM;
-         bEmissive   = itSphere->second->bEmissive;
+         pSphere     = itSphere->second;
+         dp3Position = pSphere->dp3Position;
       }
 
       DVECTOR3 dv3To  = { dp3Position.dX - dp3Eye.dX, dp3Position.dY - dp3Eye.dY, dp3Position.dZ - dp3Eye.dZ };
       double   dDepth = dv3To.Dot (dv3Forward);
       double   dUp    = dv3To.Dot (dv3Up);
 
-      if (bEmissive)
-         dRadius = std::max (dRadius, dv3To.Length () * std::sin (0.5 * STAR_MIN_PX / dPixelPerRad));
+      // A star held at its minimum size keeps its shape.
+      double dScale = 1.0;
+
+      if (pSphere  &&  pSphere->bEmissive)
+         dScale = std::max (1.0, dv3To.Length () * std::sin (0.5 * STAR_MIN_PX / dPixelPerRad) / pSphere->dRadiusM);
 
       // The disk's top on screen: the upper tangent to the body, taken in the
-      // plane through the eye that holds the screen's up.
-      double dPlane = std::sqrt (dUp * dUp + dDepth * dDepth);
-      double dAngle = (dPlane > dRadius) ? std::atan2 (dUp, dDepth) + std::asin (dRadius / dPlane) : TWO_PI;
+      // plane through the eye that holds the screen's up. How far the body
+      // reaches toward that tangent depends on the tangent itself, so it is
+      // refined from the line through the centre.
+      double dPlane  = std::sqrt (dUp * dUp + dDepth * dDepth);
+      double dCentre = std::atan2 (dUp, dDepth);
+      double dAngle  = dCentre;
+
+      for (int nPass = 0; nPass < LABEL_TANGENT_PASSES  &&  dAngle < TWO_PI; ++nPass)
+      {
+         double dReach = pSphere ? Sphere_Reach (*pSphere, dv3Up * std::cos (dAngle) - dv3Forward * std::sin (dAngle)) * dScale : 0.0;
+
+         dAngle = (dPlane > dReach) ? dCentre + std::asin (dReach / dPlane) : TWO_PI;
+      }
 
       bool bShow = !bAtmosphere  &&  nFade > 0  &&  dDepth > 0.0  &&  dAngle < LABEL_ANGLE_MAX;
 
@@ -4904,11 +4950,11 @@ static double Tile_Altitude (NODE* pNode, const std::vector<FRAME_BUILD>& aFrame
 // loaded, and a change of root leaves the speed alone. dp3Eye is metres in the
 // frame the bodies were gathered in.
 //
-// The root surface is its ellipsoid (the three semi-axes), not the sphere of
-// its equatorial radius. That sphere is outside the ground at higher latitudes
-// (about 13 km at London, 17 km in Alaska), so treating "inside the sphere" as
-// the ground freezes travel while the eye is still in the air. The equator is
-// the one place the two meet.
+// Every surface is its ellipsoid (the three semi-axes), not the sphere of its
+// equatorial radius. That sphere is outside the ground at higher latitudes
+// (about 13 km at London, 17 km in Alaska, 5,900 km over Saturn's poles), so
+// treating "inside the sphere" as the ground freezes travel while the eye is
+// still in the air. The equator is the one place the two meet.
 //
 // pNode_Altitude is the node the height was measured above: pNode_Root
 // (the surface of Root's body, else that body, else Root) for the root's
@@ -4934,13 +4980,15 @@ static double View_Altitude (const std::vector<SPHERE_BUILD>& aSphereBuild, cons
    {
       if (sb.bRoot)
       {
-         // The root body's own sphere uses the equatorial radius. Height above
-         // that body is the ellipsoid, or the sphere would report the ground
-         // while the eye is still kilometres up.
-         // Root can be a terrestrial object under the body, so the body is
-         // matched by its own key.
-         bool   bOwn    = View.m_qwRootBody != 0  &&  (sb.qwKey == View.m_qwRootBody  ||  (sb.pAnchor  &&  Node_Key (sb.pAnchor, 0) == View.m_qwRootBody));
-         double dHeight = std::max (0.0, sb.dp3Position.Distance (dp3Eye) - ((bOwn  &&  dEllip > 0.0) ? dEllip : sb.dRadiusM));
+         // Height above a body is above its ellipsoid; the root body's is the
+         // one measured above, from the view's own eye. Root can be a
+         // terrestrial object under the body, so the body is matched by its
+         // own key.
+         bool        bOwn      = View.m_qwRootBody != 0  &&  (sb.qwKey == View.m_qwRootBody  ||  (sb.pAnchor  &&  Node_Key (sb.pAnchor, 0) == View.m_qwRootBody));
+         DELLIPSOID6 de6Sphere = { { 0.0, 0.0, 0.0 }, sb.dd3RadiusM };
+         DVECTOR3    dv3Sphere = dp3Eye - sb.dp3Position;
+         double      dSurface  = (bOwn  &&  dEllip > 0.0) ? dEllip : Surface_Radius (de6Sphere, sb.mOrient.Cartesian (), dv3Sphere);
+         double      dHeight   = std::max (0.0, dv3Sphere.Length () - dSurface);
 
          if (dAltitude < 0.0  ||  dHeight < dAltitude)
          {
@@ -5028,67 +5076,42 @@ static bool Diag_Location (NODE* pRoot, NODE* pBody)
 
 // TEMPORARY -- the eye's geodetic position and facing on Root's body, for the
 // host's position diagnostic: latitude and longitude (radians), the altitude
-// above sea level along the surface normal, sea level there (its distance from
-// the body's centre), and the look's pitch above the horizontal and compass
-// heading from north through east. Sea level is the surface ellipsoid, taken as
-// oblate on its X and Z semi-axes. The surface frame is the body's: +Z the
-// pole, +X longitude 0, +Y longitude 90 east (see Guide_Arcs, and DGEOGRAPHIC3
-// in Eclips3). Latitude is geodetic (Bowring), so on Earth it reads like GPS;
-// a sphere gives the geocentric latitude, as DPOINT3::Geographic does. False
-// when Root has no body surface. dv3Body is the eye's offset from the body's
-// centre and dv3Forward the look (world axes). Remove with the rest of the diag.
+// above the surface along its normal, the surface's distance from the body's
+// centre there, and the look's pitch above the horizontal and compass heading
+// from north through east. The surface is the surface ellipsoid, any three
+// radii. The surface frame is the body's: +Z the pole, +X longitude 0, +Y
+// longitude 90 east (see Guide_Arcs, and DGEODETIC3 in Eclips3). On Earth the
+// latitude reads like GPS; on a sphere it is the geocentric latitude, as
+// DPOINT3::Geocentric gives. False when Root has no body surface. dv3Body is
+// the eye's offset from the body's centre and dv3Forward the look (world
+// axes). Remove with the rest of the diag.
 static bool View_Geodetic (const VIEWPORT::VIEW& View, const DVECTOR3& dv3Body, const DVECTOR3& dv3Forward, VIEWPORT::POSITION& Position)
 {
    bool              bResult    = false;
    const DDIAGONAL3& dd3Radius  = View.m_de6RootSurface.dd3Radius;
 
-   if (View.m_qwRootBody != 0  &&  dd3Radius.dX > 0.0  &&  dd3Radius.dZ > 0.0)
+   if (View.m_qwRootBody != 0  &&  dd3Radius.Minimum () > 0.0)
    {
-      DVECTOR3 dv3Local = View.m_dm33RootSurface.Transpose () * dv3Body;
+      DELLIPSOID6 de6Surface = { { 0.0, 0.0, 0.0 }, dd3Radius };
+      DVECTOR3    dv3Local   = View.m_dm33RootSurface.Transpose () * dv3Body;
+      double      dP         = std::sqrt (dv3Local.dX * dv3Local.dX + dv3Local.dY * dv3Local.dY);
 
-      double dX = dv3Local.dX;
-      double dY = dv3Local.dY;
-      double dZ = dv3Local.dZ;
-      double dP = std::sqrt (dX * dX + dY * dY);
-
-      if (dP > 0.0  ||  dZ != 0.0)
+      if (dP > 0.0  ||  dv3Local.dZ != 0.0)
       {
-         double dA     = dd3Radius.dX;
-         double dB     = dd3Radius.dZ;
-         double dE2    = 1.0 - (dB * dB) / (dA * dA);
-         double dEp2   = (dA * dA) / (dB * dB) - 1.0;
-         double dTheta = std::atan2 (dZ * dA, dP * dB);
-         double dSin   = std::sin (dTheta);
-         double dCos   = std::cos (dTheta);
+         DGEODETIC3 dgd3Eye = de6Surface.Geodetic (dv3Local.Point ());
 
-         double dLatitude  = std::atan2 (dZ + dEp2 * dB * dSin * dSin * dSin, dP - dE2 * dA * dCos * dCos * dCos);
-         double dLongitude = std::atan2 (dY, dX);
+         // The look against east, north and up (the normal) there.
+         DVECTOR3 dv3Look  = de6Surface.Rotation (dgd3Eye).Conjugate ().Rotate (View.m_dm33RootSurface.Transpose () * dv3Forward);
+         double   dHeading = std::atan2 (dv3Look.dX, dv3Look.dY);
 
-         // Sea level below the eye, in the meridian plane, is the ellipsoid
-         // point whose normal is at that latitude: (a^2 cos, b^2 sin) / dFoot.
-         double dSinLat = std::sin (dLatitude);
-         double dCosLat = std::cos (dLatitude);
-         double dFoot   = std::sqrt (dA * dA * dCosLat * dCosLat + dB * dB * dSinLat * dSinLat);
-         double dFootP  = dA * dA * dCosLat / dFoot;
-         double dFootZ  = dB * dB * dSinLat / dFoot;
-
-         // The look against east, north and up (the normal) at that point.
-         DVECTOR3 dv3Look  = View.m_dm33RootSurface.Transpose () * dv3Forward;
-         double   dSinLon  = std::sin (dLongitude);
-         double   dCosLon  = std::cos (dLongitude);
-         double   dEast    = -dSinLon * dv3Look.dX + dCosLon * dv3Look.dY;
-         double   dNorth   = -dSinLat * dCosLon * dv3Look.dX - dSinLat * dSinLon * dv3Look.dY + dCosLat * dv3Look.dZ;
-         double   dUp      =  dCosLat * dCosLon * dv3Look.dX + dCosLat * dSinLon * dv3Look.dY + dSinLat * dv3Look.dZ;
-         double   dHeading = std::atan2 (dEast, dNorth);
-
-         Position.dLatitude  = dLatitude;
-         Position.dLongitude = dLongitude;
-         Position.dAltitude  = dP * dCosLat + dZ * dSinLat - dFoot;
-         Position.dSeaLevel  = std::sqrt (dFootP * dFootP + dFootZ * dFootZ);
-         Position.dPitch     = std::asin (std::max (-1.0, std::min (1.0, dUp)));
-         Position.bHeading   = dP > 0.0  &&  dEast * dEast + dNorth * dNorth > 1e-18;
-         Position.dHeading   = (dHeading < 0.0) ? dHeading + TWO_PI : dHeading;
-         bResult             = true;
+         Position.dLatitude      = dgd3Eye.dLatitude;
+         Position.dLongitude     = dgd3Eye.dLongitude;
+         Position.dAltitude      = dgd3Eye.dAltitude;
+         Position.dSurfaceRadius = de6Surface.Point ({ dgd3Eye.dLatitude, dgd3Eye.dLongitude, 0.0 }).Vector ().Length ();
+         Position.dPitch         = std::asin (std::max (-1.0, std::min (1.0, dv3Look.dZ)));
+         Position.bHeading       = dP > 0.0  &&  dv3Look.dX * dv3Look.dX + dv3Look.dY * dv3Look.dY > 1e-18;
+         Position.dHeading       = (dHeading < 0.0) ? dHeading + TWO_PI : dHeading;
+         bResult                 = true;
       }
    }
 
@@ -5665,10 +5688,13 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
 
          if (Surface_Cache.bSphere  &&  pTex)
          {
+            // A star held at its minimum size keeps its shape.
+            double dScale = dRadius / sb.dRadiusM;
+
             SPHERE_DATA Sphere_Data;
             Sphere_Data.qwKey           = sb.qwKey;
             Sphere_Data.dp3Position     = Submit_Relative (dp3Submit, sb.dp3Position);
-            Sphere_Data.fRadius         = static_cast<float> (dRadius);
+            Sphere_Data.fd3Radius       = (sb.dd3RadiusM * DDIAGONAL3 { dScale, dScale, dScale }).Float ();
             Sphere_Data.bEmissive       = sb.bEmissive;
             Sphere_Data.rgbColor        = sb.rgbColor;
             Sphere_Data.pbTexturePixels = pTex;

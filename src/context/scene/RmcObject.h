@@ -86,6 +86,17 @@ namespace SNEEZE
    const char* Node_Type_Name    (uint16_t wClass, uint8_t bType);
    bool        Node_Type         (const std::string& sType, uint16_t& wClass, uint8_t& bType);
 
+   // The subtype of a celestial surface or a terrestrial mantle (section 4.4):
+   // the kind of coordinates its subsurfaces follow, a hint they need not
+   // keep. A cylindrical or geodetic mantle's bound is its body's semi-axes.
+   enum eSUBTYPE_COORD : uint8_t
+   {
+      kSUBTYPE_COORD_NUL         = 0,   // no shape declared
+      kSUBTYPE_COORD_CARTESIAN   = 1,
+      kSUBTYPE_COORD_CYLINDRICAL = 2,
+      kSUBTYPE_COORD_GEODETIC    = 3,   // an ellipsoid
+   };
+
    // A type's subtypes by name (section 4.4): "" for a number with no name.
    const char* Node_Subtype_Name (uint16_t wClass, uint8_t bType, uint8_t bSubtype);
    bool        Node_Subtype      (uint16_t wClass, uint8_t bType, const std::string& sSubtype, uint8_t& bSubtype);

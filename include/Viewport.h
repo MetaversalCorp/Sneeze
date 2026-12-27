@@ -212,8 +212,8 @@ namespace SNEEZE
          bool              bLatLon              = false; // false without a location or when Root's body has no surface
          double            dLatitude            = 0.0;   // radians, geodetic on the surface ellipsoid
          double            dLongitude           = 0.0;   // radians, east of the body's +X
-         double            dAltitude            = 0.0;   // m, above sea level along the surface normal
-         double            dSeaLevel            = 0.0;   // m, from the body's centre to sea level (the surface ellipsoid) at that latitude and longitude
+         double            dAltitude            = 0.0;   // m, above the surface along its normal
+         double            dSurfaceRadius       = 0.0;   // m, from the body's centre to the surface ellipsoid at that latitude and longitude
          double            dPitch               = 0.0;   // radians, the look above (+) or below (-) the horizontal there
          bool              bHeading             = false; // false when looking straight up or down, or at a pole
          double            dHeading             = 0.0;   // radians, 0 to 2 pi from north (toward the body's +Z pole) through east
