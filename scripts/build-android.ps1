@@ -844,6 +844,7 @@ if ($DepsMode) {
    $built   = @()
    $skipped = @()
    $failed  = @()
+   $cleared = @()
 
    foreach ($dep in $depsToBuild) {
       if (Test-Stamped $dep) {
@@ -862,6 +863,11 @@ if ($DepsMode) {
          Set-Stamped $dep
          $built += $dep
          Write-Host "    [ok] $dep"
+         # Every dep built on this one was built against the build it replaced.
+         $stale = @(Get-DepDependents $dep | Where-Object { Test-Stamped $_ })
+         foreach ($dependent in $stale) { Clear-Stamped $dependent }
+         if ($stale.Count) { Write-Host "    Stamps cleared (built on $dep): $($stale -join ', ')" }
+         $cleared += $stale
       } else {
          $failed += $dep
          Write-Host "    [FAIL] $dep"
@@ -870,11 +876,14 @@ if ($DepsMode) {
       }
    }
 
+   $unbuilt = @($cleared | Select-Object -Unique | Where-Object { ($built -notcontains $_) -and ($failed -notcontains $_) })
+
    Write-Host ''
    Write-Host '=== Summary ==='
    if ($skipped.Count) { Write-Host "Cached:  $($skipped -join ', ')" }
    if ($built.Count)   { Write-Host "Built:   $($built   -join ', ')" }
    if ($failed.Count)  { Write-Host "FAILED:  $($failed  -join ', ')" }
+   if ($unbuilt.Count) { Write-Host "Stale:   $($unbuilt -join ', ') (built on a dep rebuilt here; the next -Deps or -Sync rebuilds them)" }
    Write-Host ''
 
    if ($failed.Count) {

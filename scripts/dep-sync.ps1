@@ -1,25 +1,16 @@
 # Copyright 2026 Metaversal Corporation
 #
-# Shared helper for build-windows.ps1. Dependency order and pins now come from
-# the manifest (deps/dependencies.json) via tools/DepGraph/depgraph.py, and the
-# read-only checkout gate lives in deps/verify.cmake -- so the old
-# $DepsOrdered-vs-CMake cross-check and pin regexes are gone. This file keeps
-# only stamp invalidation: drop a dep's .done stamp when its recipe, a recipe
-# sidecar (filament-view-job.cmake, rmlui-element-lifetime.cmake), or the deps
-# CMakeLists changed, so the next -Deps rebuilds it.
+# Shared helper for build-windows.ps1 and build-android.ps1. Dependency order and
+# pins come from the manifest (deps/dependencies.json) via
+# tools/DepGraph/depgraph.py, and the read-only checkout gate lives in
+# deps/verify.cmake. This file keeps only stamp invalidation.
 #
-# The CMakeLists check compares contents, not times, and leaves out the
-# SNEEZE_DEPS list: adding or removing a dep builds only that dep, while any
-# other edit still rebuilds every dep. The hash is kept beside the stamps; with
-# none recorded yet, the old rule applies (CMakeLists newer than the stamp).
-
-function Get-DepCMakeHash ([string] $DepsSourceDir) {
-   $text   = [IO.File]::ReadAllText((Join-Path $DepsSourceDir 'CMakeLists.txt')) -replace "`r`n", "`n"
-   $text   = [regex]::Replace($text, '(?ms)^set \(SNEEZE_DEPS\b.*?^\)', '')
-   $sha    = [Security.Cryptography.SHA256]::Create()
-   $result = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($text))) -replace '-', ''
-   return $result
-}
+# Every dep tracks on its own whether it is current. Its .done stamp is dropped
+# when its own recipe (deps/<dep>.cmake, or a recipe sidecar:
+# filament-view-job.cmake, rmlui-element-lifetime.cmake) is newer than the stamp,
+# and with it the stamps of every dep built on it. Nothing shared, including
+# deps/CMakeLists.txt, ever drops a stamp. Needs Get-DepDependents from the
+# calling script.
 
 function Update-DepStamps {
    param (
@@ -30,57 +21,37 @@ function Update-DepStamps {
 
    New-Item -ItemType Directory -Force -Path $StampDir | Out-Null
 
-   $cmakeLists  = Get-Item (Join-Path $DepsSourceDir 'CMakeLists.txt')
-   $hashFile    = Join-Path $StampDir 'CMakeLists.hash'
-   $hash        = Get-DepCMakeHash $DepsSourceDir
-   $hashKnown   = Test-Path $hashFile
-   $hashChanged = $hashKnown -and ((Get-Content -Raw $hashFile).Trim() -ne $hash)
    $invalidated = New-Object 'System.Collections.Generic.List[string]'
 
    foreach ($dep in $Deps) {
-      $cmakeFile = Join-Path $DepsSourceDir "$dep.cmake"
       $stampFile = Join-Path $StampDir "$dep.done"
 
-      if (-not (Test-Path $stampFile)) {
-         continue
-      }
+      if (Test-Path $stampFile) {
+         $stampTime = (Get-Item $stampFile).LastWriteTimeUtc
+         $recipe    = @(Join-Path $DepsSourceDir "$dep.cmake")
+         if ($dep -eq 'filament') { $recipe += Join-Path $DepsSourceDir 'filament-view-job.cmake' }
+         if ($dep -eq 'rmlui')    { $recipe += Join-Path $DepsSourceDir 'rmlui-element-lifetime.cmake' }
 
-      $stampTime = (Get-Item $stampFile).LastWriteTimeUtc
-      $reason    = $null
+         $changed = $false
+         foreach ($file in $recipe) {
+            if ((Test-Path $file) -and (Get-Item $file).LastWriteTimeUtc -gt $stampTime) { $changed = $true }
+         }
 
-      if ((Test-Path $cmakeFile) -and (Get-Item $cmakeFile).LastWriteTimeUtc -gt $stampTime) {
-         $reason = 'recipe'
-      }
-      elseif ($dep -eq 'filament') {
-         $sidecar = Join-Path $DepsSourceDir 'filament-view-job.cmake'
-         if ((Test-Path $sidecar) -and (Get-Item $sidecar).LastWriteTimeUtc -gt $stampTime) {
-            $reason = 'recipe'
+         if ($changed) {
+            Remove-Item -Force -ErrorAction SilentlyContinue $stampFile
+            $invalidated.Add("$dep (recipe)")
+            foreach ($dependent in Get-DepDependents $dep) {
+               $dependentStamp = Join-Path $StampDir "$dependent.done"
+               if (Test-Path $dependentStamp) {
+                  Remove-Item -Force -ErrorAction SilentlyContinue $dependentStamp
+                  $invalidated.Add("$dependent (built on $dep)")
+               }
+            }
          }
-      }
-      elseif ($dep -eq 'rmlui') {
-         $sidecar = Join-Path $DepsSourceDir 'rmlui-element-lifetime.cmake'
-         if ((Test-Path $sidecar) -and (Get-Item $sidecar).LastWriteTimeUtc -gt $stampTime) {
-            $reason = 'recipe'
-         }
-      }
-      if (-not $reason) {
-         if ($hashKnown) {
-            if ($hashChanged) { $reason = 'CMakeLists' }
-         }
-         elseif ($cmakeLists.LastWriteTimeUtc -gt $stampTime) {
-            $reason = 'CMakeLists'
-         }
-      }
-
-      if ($reason) {
-         Remove-Item -Force -ErrorAction SilentlyContinue $stampFile
-         $invalidated.Add("$dep ($reason)")
       }
    }
 
    if ($invalidated.Count -gt 0) {
-      Write-Host "  Dep stamps cleared (newer CMake): $($invalidated -join ', ')"
+      Write-Host "  Dep stamps cleared: $($invalidated -join ', ')"
    }
-
-   Set-Content -NoNewline -Path $hashFile -Value $hash
 }

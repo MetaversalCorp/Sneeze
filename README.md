@@ -222,7 +222,7 @@ The Sneeze side is a single multi-config tree (Visual Studio, Xcode, or Ninja Mu
 The three modes:
 
 - **Default (Sneeze)** — one call to `cmake --build builds/<platform>/build --config <config>`. No deps work, no configure, no probing. Fails naturally if the tree or libs aren't there.
-- **`-Deps` / `--deps`** — configure the deps tree via `cmake -S deps -B deps/builds/<platform>/<config>/build -D...`, then for each dep in order run `cmake --build <build-dir> --target <dep> --config <config>`. On success, drop a stamp file at `<build-dir>/.dep-stamps/<dep>.done` so the next run skips it. The Sneeze tree is *not* touched.
+- **`-Deps` / `--deps`** — configure the deps tree via `cmake -S deps -B deps/builds/<platform>/<config>/build -D...`, then for each dep in order run `cmake --build <build-dir> --target <dep> --config <config>`. On success, drop a stamp file at `<build-dir>/.dep-stamps/<dep>.done` so the next run skips it, and clear the stamps of every dep built on it so they rebuild too. Each dep tracks on its own whether it is current: before building, a stamp is cleared only when its dep's own recipe (`deps/<dep>.cmake`) is newer than it, and the stamps of every dep built on that one go with it. Nothing shared, including `deps/CMakeLists.txt`, clears a stamp. The Sneeze tree is *not* touched.
 - **`-All` / `--all`** — deps flow (above), then `cmake -S src -B builds/<platform>/build -D...` to configure the single multi-config Sneeze tree (using the Visual Studio generator on Windows, Ninja Multi-Config on Linux/macOS), then `cmake --build … --config <config>` to emit that config. The two `cmake -S` invocations are separate; the deps tree and the Sneeze tree never see each other.
 
 ---

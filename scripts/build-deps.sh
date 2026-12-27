@@ -202,6 +202,42 @@ dep_dependents() {
    "$PYTHON" "$DEPGRAPH" dependents "$1" 2>/dev/null || true
 }
 
+# Every dep tracks on its own whether it is current. Its .done stamp is dropped
+# when its own recipe (deps/<dep>.cmake, or a recipe sidecar:
+# filament-view-job.cmake, rmlui-element-lifetime.cmake) is newer than the stamp,
+# and with it the stamps of every dep built on it. Nothing shared, including
+# deps/CMakeLists.txt, ever drops a stamp.
+update_dep_stamps() {
+   local deps_dir="$SNEEZE_DIR/deps"
+   local cleared=()
+   local dep file changed d
+   for dep in "${DEPS_ORDERED[@]}"; do
+      is_stamped "$dep" || continue
+      local recipe=("$deps_dir/$dep.cmake")
+      if [[ "$dep" == "filament" ]]; then recipe+=("$deps_dir/filament-view-job.cmake"); fi
+      if [[ "$dep" == "rmlui" ]]; then recipe+=("$deps_dir/rmlui-element-lifetime.cmake"); fi
+      changed=0
+      for file in "${recipe[@]}"; do
+         if [[ -f "$file" && "$file" -nt "$STAMP_DIR/$dep.done" ]]; then changed=1; fi
+      done
+      if [[ $changed -eq 1 ]]; then
+         unstamp "$dep"
+         cleared+=("$dep (recipe)")
+         while IFS= read -r d; do
+            if [[ -n "$d" ]] && is_stamped "$d"; then
+               unstamp "$d"
+               cleared+=("$d (built on $dep)")
+            fi
+         done < <(dep_dependents "$dep")
+      fi
+   done
+   if [[ ${#cleared[@]} -gt 0 ]]; then
+      local list
+      list="$(printf '%s, ' "${cleared[@]}")"
+      echo "  Dep stamps cleared: ${list%, }"
+   fi
+}
+
 # Run the shared read-only checkout gate (deps/verify.cmake). $1=mode
 # (offline|freshness), $2=optional target (dep + its transitive closure),
 # $3=optional ';'-separated list of per-config .dep-stamps dirs (when given, a
@@ -529,6 +565,8 @@ if ! invoke_dep_verify offline "$ONLY"; then
    exit 1
 fi
 
+update_dep_stamps
+
 # ---------------------------------------------------------------------------
 # Configure (once -- idempotent via CMakeCache)
 # ---------------------------------------------------------------------------
@@ -561,6 +599,7 @@ fi
 FAILED=()
 SKIPPED=()
 BUILT=()
+CLEARED=()
 
 for dep in "${DEPS_TO_BUILD[@]}"; do
    if is_stamped "$dep"; then
@@ -578,6 +617,16 @@ for dep in "${DEPS_TO_BUILD[@]}"; do
       stamp "$dep"
       BUILT+=("$dep")
       echo "    [ok] $dep"
+      # Every dep built on this one was built against the build it replaced.
+      STALE=()
+      while IFS= read -r d; do
+         if [[ -n "$d" ]] && is_stamped "$d"; then
+            unstamp "$d"
+            STALE+=("$d")
+            CLEARED+=("$d")
+         fi
+      done < <(dep_dependents "$dep")
+      if [[ ${#STALE[@]} -gt 0 ]]; then echo "    Stamps cleared (built on $dep): ${STALE[*]}"; fi
    else
       FAILED+=("$dep")
       echo "    [FAIL] $dep"
@@ -591,11 +640,23 @@ done
 # Summary
 # ---------------------------------------------------------------------------
 
+UNBUILT=()
+for d in "${CLEARED[@]:-}"; do
+   [[ -n "$d" ]] || continue
+   is_stamped "$d" && continue
+   seen=0
+   for o in "${FAILED[@]:-}" "${UNBUILT[@]:-}"; do
+      if [[ "$o" == "$d" ]]; then seen=1; fi
+   done
+   if [[ $seen -eq 0 ]]; then UNBUILT+=("$d"); fi
+done
+
 echo ""
 echo "=== Summary ==="
 [[ ${#SKIPPED[@]} -gt 0 ]] && echo "Cached:  ${SKIPPED[*]}"
 [[ ${#BUILT[@]}   -gt 0 ]] && echo "Built:   ${BUILT[*]}"
 [[ ${#FAILED[@]}  -gt 0 ]] && echo "FAILED:  ${FAILED[*]}"
+[[ ${#UNBUILT[@]} -gt 0 ]] && echo "Stale:   ${UNBUILT[*]} (built on a dep rebuilt here; the next --deps or --sync rebuilds them)"
 echo ""
 
 if [[ ${#FAILED[@]} -gt 0 ]]; then
