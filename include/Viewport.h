@@ -136,11 +136,12 @@ namespace SNEEZE
          // dDeltaSeconds is the elapsed time since the last compositor camera update;
          // key travel is a speed (metres per second), so refresh rate does not change it.
          // dPointerX / dPointerY are the pointer's offset from the view centre
-         // (see INPUT); the wheel glides along the ray through it. bKeyShift is
-         // turbo: the keys travel as fast as a steady spin of the wheel.
+         // (see INPUT); the wheel glides along the ray through it. The arrow
+         // keys turn the head. bKeyShift is turbo: the keys travel as fast as a
+         // steady spin of the wheel, and the arrows turn faster.
          void Update (int nDX, int nDY, float dScrollY, double dPointerX, double dPointerY, bool bMouseLeft, bool bMouseRight,
-                      bool bKeyA, bool bKeyS, bool bKeyD, bool bKeyW,
-                      bool bKeySpace, bool bKeyQ, bool bKeyE, bool bKeyShift, float dMoveScale, float dDeltaSeconds);
+                      bool bKeyA, bool bKeyS, bool bKeyD, bool bKeyW, bool bKeyQ, bool bKeyE,
+                      bool bKeyLeft, bool bKeyRight, bool bKeyUp, bool bKeyDown, bool bKeyShift, float dMoveScale, float dDeltaSeconds);
 
          // Sets the up frame (see m_dm33Frame). bKeepLook keeps the look
          // pointing where it was in the world; otherwise the look turns by the
@@ -285,7 +286,6 @@ namespace SNEEZE
          double dPointerY  = 0.0;
          bool  bMouseRight = false;
 
-         bool  bKeySpace   = false;
          bool  bKeyPlus    = false;
          bool  bKeyMinus   = false;
          bool  bKeyA       = false;
@@ -294,6 +294,10 @@ namespace SNEEZE
          bool  bKeyW       = false;
          bool  bKeyQ       = false;
          bool  bKeyE       = false;
+         bool  bKeyLeft    = false;
+         bool  bKeyRight   = false;
+         bool  bKeyUp      = false;
+         bool  bKeyDown    = false;
          bool  bKeyShift   = false;
 
          // Host-supplied WASD travel multiplier (application-owned preference).
@@ -353,8 +357,8 @@ namespace SNEEZE
 
       // nX, nY: the pointer's viewport pixel (as for Ray_From_Pointer).
       void  Input_Mouse   (int nX, int nY, int nDX, int nDY, float dScrollY, bool bMouseLeft, bool bMouseRight);
-      void  Input_Key     (bool bKeySpace, bool bKeyPlus, bool bKeyMinus,
-                           bool bKeyA, bool bKeyS, bool bKeyD, bool bKeyW, bool bKeyQ, bool bKeyE, bool bKeyShift);
+      void  Input_Key     (bool bKeyPlus, bool bKeyMinus, bool bKeyA, bool bKeyS, bool bKeyD, bool bKeyW, bool bKeyQ, bool bKeyE,
+                           bool bKeyLeft, bool bKeyRight, bool bKeyUp, bool bKeyDown, bool bKeyShift);
 #ifdef TEMPORARY_DIGIT_KEYS
       void  Input_Digit   (unsigned nDigits);
       void  Input_KeyEdge (unsigned nCode);

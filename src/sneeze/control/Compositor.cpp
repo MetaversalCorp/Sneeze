@@ -5209,8 +5209,8 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       bool bLook = Input.bMouseLeft  &&  !pViewport->Ray_Captured ();
 
       View.Update (Input.nMouseDX, Input.nMouseDY, Input.dScrollY, Input.dPointerX, Input.dPointerY, bLook, Input.bMouseRight,
-                   Input.bKeyA, Input.bKeyS, Input.bKeyD, Input.bKeyW,
-                   Input.bKeySpace, Input.bKeyQ, Input.bKeyE, Input.bKeyShift, Input.dMoveScale, dDeltaSeconds);
+                   Input.bKeyA, Input.bKeyS, Input.bKeyD, Input.bKeyW, Input.bKeyQ, Input.bKeyE,
+                   Input.bKeyLeft, Input.bKeyRight, Input.bKeyUp, Input.bKeyDown, Input.bKeyShift, Input.dMoveScale, dDeltaSeconds);
 
       // TEMPORARY -- publish the movement diagnostic for the host's inspector.
       {
