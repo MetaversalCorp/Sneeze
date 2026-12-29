@@ -655,9 +655,9 @@ static int64_t Dispatch_Scene (void* pWasm_Store, wasmtime_caller_t* pCaller, ui
 // truncating and always leaving a terminator. Map_Service_From_Json fills a
 // SNEEZE_ABI_MAP_SERVICE from a service-config JSON object (the EX path, where
 // the host reads the service itself). Map_Service_Connect is the single landing
-// point for a resolved map-service connection - for now it only records that
-// the request arrived, logging every field plus the container's organization
-// fingerprint; the actual RMAP connect/stream is a later job.
+// point for a resolved map-service connection: it logs every field plus the
+// container's organization fingerprint, then opens the fabric's map service on
+// its container (CONTAINER::MapSvc_Open).
 // ---------------------------------------------------------------------------
 
 static void Field_Set (char* aField, size_t nCap, const std::string& sValue)
