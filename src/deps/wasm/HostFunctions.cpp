@@ -707,7 +707,7 @@ static void Map_Service_Connect (CONTAINER* pContainer, uint64_t twFabricIx, con
 
    pContainer->Context ()->Engine ()->Log (IENGINE::kLOGLEVEL_Info, "FABRIC", sMessage);
 
-   pContainer->CreateMapSvc (twFabricIx, sNamespace, sService, sConnect, svc.wClass, svc.twObjectIx);
+   pContainer->MapSvc_Open (twFabricIx, sNamespace, sService, sConnect, svc.wClass, svc.twObjectIx);
 }
 
 // ---------------------------------------------------------------------------

@@ -1089,6 +1089,15 @@ struct PANEL_CLICK
    std::string sId;
 };
 
+// A map-managed node to expand or collapse after the walk, through the map
+// service of the fabric that holds it.
+struct MAP_REQUEST
+{
+   CONTAINER*  pContainer;
+   uint64_t    twFabricIx;
+   uint64_t    qwComposed;
+};
+
 // One glTF/GLB draw. mWorld is the draw's full world transform in metres
 // (node world * the model-internal draw transform); pSrc borrows the model's
 // MESH_DATA for its vertex streams and material, which are copied through
@@ -3171,7 +3180,7 @@ static void Cull_Terrestrial_Adjust (double& dCull, int nNode)
    }
 }
 
-static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, double dSpread, SNEEZE::ENGINE* pEngine, std::vector<SPHERE_BUILD>& aSphere, std::vector<TRAIL_BUILD>& aTrail_Build, std::vector<GUIDE_BUILD>& aGuide, std::vector<LIGHT_BUILD>& aLight, std::vector<BOX_BUILD>& aBox, std::vector<PANEL_BUILD>& aPanel, std::vector<MODEL_BUILD>& aModel, std::vector<RING_BUILD>& aRing, std::vector<BOUND_BUILD>& aBound, std::vector<FRAME_BUILD>& aFrame, std::vector<LABEL_BUILD>& aLabel, std::vector<CUT_BUILD>& aCut, double& dMaxReach, const DPOINT3& dp3EyeMetre, double dAngularRatio, double dPixelAngle, double dCull_Terrestrial, std::vector<std::pair<CONTAINER*, uint64_t>>& aExpand, std::vector<std::pair<CONTAINER*, uint64_t>>& aCollapse, bool bGuides_Body, bool bGuides_Orbit, bool bLabels_Body, std::unordered_map<uint64_t, double>& mapExtent)
+static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, double dSpread, SNEEZE::ENGINE* pEngine, std::vector<SPHERE_BUILD>& aSphere, std::vector<TRAIL_BUILD>& aTrail_Build, std::vector<GUIDE_BUILD>& aGuide, std::vector<LIGHT_BUILD>& aLight, std::vector<BOX_BUILD>& aBox, std::vector<PANEL_BUILD>& aPanel, std::vector<MODEL_BUILD>& aModel, std::vector<RING_BUILD>& aRing, std::vector<BOUND_BUILD>& aBound, std::vector<FRAME_BUILD>& aFrame, std::vector<LABEL_BUILD>& aLabel, std::vector<CUT_BUILD>& aCut, double& dMaxReach, const DPOINT3& dp3EyeMetre, double dAngularRatio, double dPixelAngle, double dCull_Terrestrial, std::vector<MAP_REQUEST>& aExpand, std::vector<MAP_REQUEST>& aCollapse, bool bGuides_Body, bool bGuides_Orbit, bool bLabels_Body, std::unordered_map<uint64_t, double>& mapExtent)
 {
    RMAP::MAP::MAP_OBJECT* pObj = pNode->Map_Object ();
    WORLD_FRAME wfChild = frame;
@@ -3355,20 +3364,21 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
             // object index. Compose it here so Expand/Collapse registry lookup matches.
             if (pContainer)
             {
+               uint64_t twFabricIx = pFabric->FabricIx ();
                uint64_t qwComposed = OBJECTIX_COMPOSE (pObj->m_wClass, pNode->ObjectIx ());
 
-               // Proximity streaming is a map-service feature: only nodes the map
-               // service opened (present in its registry) may stream in or out.
-               // WASM-injected and static-MSF nodes are authored by their fabric
-               // and must never be proximity-removed -- they stay resident and
-               // visible at any camera distance.
-               if (pContainer->Node_IsMapManaged (qwComposed))
+               // Proximity streaming is a map-service feature: only nodes the
+               // fabric's map service opened (present in its registry) may stream
+               // in or out. WASM-injected and static-MSF nodes are authored by
+               // their fabric and must never be proximity-removed -- they stay
+               // resident and visible at any camera distance.
+               if (pContainer->Node_IsMapManaged (twFabricIx, qwComposed))
                {
                   if (bVisible)
-                     aExpand.push_back ({ pContainer, qwComposed });
+                     aExpand.push_back ({ pContainer, twFabricIx, qwComposed });
                   else if (pNode->Node_Count () > 0)
                   {
-                     aCollapse.push_back ({ pContainer, qwComposed });
+                     aCollapse.push_back ({ pContainer, twFabricIx, qwComposed });
 
                      // The map root never collapses, so its children would stay
                      // loaded and, because an unloading node is not descended,
@@ -3380,7 +3390,7 @@ static void TraverseNode (NODE* pNode, const WORLD_FRAME& frame, int64_t ttNow, 
                            NODE* pChild = pNode->Child (iChild);
 
                            if (pChild  &&  pChild->Map_Object ()  &&  pChild->Node_Count () > 0)
-                              aCollapse.push_back ({ pContainer, OBJECTIX_COMPOSE (pChild->Map_Object ()->m_wClass, pChild->ObjectIx ()) });
+                              aCollapse.push_back ({ pContainer, twFabricIx, OBJECTIX_COMPOSE (pChild->Map_Object ()->m_wClass, pChild->ObjectIx ()) });
                         }
                      }
 
@@ -5315,8 +5325,8 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
 
       // Proximity-driven lazy loading: nodes whose children should stream in, or
       // out, this frame (collected read-only during traversal, drained after it).
-      std::vector<std::pair<CONTAINER*, uint64_t>> aExpand;
-      std::vector<std::pair<CONTAINER*, uint64_t>> aCollapse;
+      std::vector<MAP_REQUEST> aExpand;
+      std::vector<MAP_REQUEST> aCollapse;
 
       SNEEZE::ENGINE* pEngine = pViewport->Engine ();
 
@@ -6370,16 +6380,16 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
             Click.pContainer->Pointer_Notify (Click.twFabricIx, Click.sId);
       }
 
-      for (auto& Collapse : aCollapse)
+      for (const MAP_REQUEST& Collapse : aCollapse)
       {
-         if (Collapse.first)
-            Collapse.first->Node_Collapse (Collapse.second);
+         if (Collapse.pContainer)
+            Collapse.pContainer->Node_Collapse (Collapse.twFabricIx, Collapse.qwComposed);
       }
 
-      for (auto& Expand : aExpand)
+      for (const MAP_REQUEST& Expand : aExpand)
       {
-         if (Expand.first)
-            Expand.first->Node_Expand (Expand.second);
+         if (Expand.pContainer)
+            Expand.pContainer->Node_Expand (Expand.twFabricIx, Expand.qwComposed);
       }
 
       pViewport->Accumulate (VIEWPORT::kACCUMULATE_SUBMIT, pRenderer->GetLastSubmitSeconds ());

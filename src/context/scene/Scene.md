@@ -641,12 +641,19 @@ map service, which pushes the change back through the browser. The root object
 keeps its place in its parent from the database, but a fabric's root is drawn
 at the fabric's origin with no rotation (see "Fabric roots" in `Control.md`).
 
+Each map-managed fabric has its own `MAPSVC`, opened when its module connects
+(`CONTAINER::MapSvc_Open`; a second connect from the same fabric is ignored)
+and closed with the fabric (`MapSvc_Close`, after its root node closes).
+Several fabrics in one container each keep their own service. The container
+still keys every node by class plus object index, so two map services in one
+container must never serve the same node.
+
 **Proximity-driven lazy loading.** `MAPSVC` (`MapSvc.cpp`) does not load the
 whole map tree up front. The root's first tier always loads (so the view is
 never empty), but deeper tiers stream in only as the camera nears them. The
 compositor detects proximity read-only during traversal and calls
-`CONTAINER::Node_Expand(handle)` after the walk (see `Control.md`); the
-container forwards to `MAPSVC::Expand`.
+`CONTAINER::Node_Expand(fabric, handle)` after the walk (see `Control.md`);
+the container forwards to that fabric's `MAPSVC::Expand`.
 
 The mechanism hinges on the RMAP `MODEL_OBJECT` state machine
 (`EMPTY → PARTIAL → FULL → RECOVERED`). A node reached via `Child_Enum` is only

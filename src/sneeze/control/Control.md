@@ -435,24 +435,25 @@ or a sub-sector) is forced the same way, since it divides its parent rather
 than holding space of its own. Collapsing a node closes its stars and
 sub-containers with it. A visible map-managed node is recorded in `aExpand`; an
 unloading one with children is recorded in `aCollapse` and its subtree is
-skipped. Nodes the map service did not open (WASM-injected or static MSF) never
-stream in or out.
+skipped. Nodes their fabric's map service did not open (WASM-injected or static
+MSF) never stream in or out.
 
 The camera's metre position for the gate is the root's centre as of the
 **previous** frame plus the eye's offset from it (the root is moved to this
 frame's position only after traversal; the one-frame lag is harmless for a
 proximity gate). Nothing is mutated during traversal. After the frame is
 submitted, `Execute_Render` drains `aCollapse` through
-`CONTAINER::Node_Collapse(handle)` and then `aExpand` through
-`CONTAINER::Node_Expand(handle)`. Map-managed containers forward to `MAPSVC`,
-which streams one child level (`Node_Open`) when the node's RMAP model is ready
-or defers until it becomes ready; every other container no-ops. Collection is
-recomputed every frame and de-duplicated downstream (`bChildrenLoaded`), so no
-per-node "already requested" bookkeeping lives in the compositor. Because the
-drain runs on the render thread after traversal, the ready-now `Node_Open` is
-safe against the current frame; a model that becomes ready later opens on the
-RMAP thread and shares the same pre-existing traversal/mutation hazard documented
-in `Scene.md` "Known Limitations" (no shared read-guard yet).
+`CONTAINER::Node_Collapse(fabric, handle)` and then `aExpand` through
+`CONTAINER::Node_Expand(fabric, handle)`. The container forwards each to the
+`MAPSVC` of the fabric that holds the node, which streams one child level
+(`Node_Open`) when the node's RMAP model is ready or defers until it becomes
+ready; a fabric with no map service no-ops. Collection is recomputed every
+frame and de-duplicated downstream (`bChildrenLoaded`), so no per-node "already
+requested" bookkeeping lives in the compositor. Because the drain runs on the
+render thread after traversal, the ready-now `Node_Open` is safe against the
+current frame; a model that becomes ready later opens on the RMAP thread and
+shares the same pre-existing traversal/mutation hazard documented in `Scene.md`
+"Known Limitations" (no shared read-guard yet).
 
 **True scale.** Every body is drawn at its true radius and every orbit at its
 true size (the scaled metres), with no magnification or per-type boost. The

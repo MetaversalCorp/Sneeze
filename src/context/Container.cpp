@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <condition_variable>
+#include <memory>
 #include <mutex>
 #include <vector>
 
@@ -111,7 +112,6 @@ public:
       m_pSilo               (nullptr),
       m_pStream             (nullptr),
       m_pWasm_Store         (nullptr),
-      m_pMapSvc             (nullptr),
       m_twObjectIx_Next     (0),
       m_nCallback           (0),
       m_bReleasing          (false)
@@ -132,8 +132,7 @@ public:
          m_nCount_Open = 0;
       }
 
-      delete m_pMapSvc;
-      m_pMapSvc = nullptr;
+      m_umpMapSvc.clear ();
 
 #if COMMENTING_OUT_TILL_DEAN_FIXES_TOBEORNOTTOBE
       for (auto* pMapObj : m_apMap_Object)
@@ -580,31 +579,80 @@ public:
       return nCount;
    }
 
-   void CreateMapSvc (uint64_t twFabricIx, const std::string& sNamespace, const std::string& sService, const std::string& sConnect, uint16_t wClass_Map, uint64_t twObjectIx_Map)
+   // -----------------------------------------------------------------------
+   // Map services
+   //
+   // m_mxMapSvc is never held across a call into a service, or while one is
+   // built or destroyed: a collapse closes nodes, which takes the live lock,
+   // and closing a node can close an attached fabric and with it that
+   // fabric's service. A caller holds the service it found (shared_ptr), so a
+   // fabric that closes meanwhile frees it only once that call has returned.
+   // -----------------------------------------------------------------------
+
+   std::shared_ptr<MAPSVC> MapSvc (uint64_t twFabricIx)
    {
-      // A container is map-managed by a single MapSvc. Overwriting a live one
-      // leaked the first instance AND pointed Node_Expand at a fresh, empty
-      // registry while the original kept the nodes it opened -- so proximity
-      // expansion always missed. Keep the first; ignore redundant connects.
-      if (m_pMapSvc == nullptr)
-         m_pMapSvc = new MAPSVC (m_pContainer, twFabricIx, sNamespace, sService, sConnect, wClass_Map, twObjectIx_Map);
+      std::lock_guard<std::mutex> guard (m_mxMapSvc);
+
+      std::shared_ptr<MAPSVC> pMapSvc;
+
+      auto it = m_umpMapSvc.find (twFabricIx);
+      if (it != m_umpMapSvc.end ())
+         pMapSvc = it->second;
+
+      return pMapSvc;
    }
 
-   void Node_Expand (uint64_t qwComposed)
+   // A fabric's connects arrive through its own WASM store, one at a time, so
+   // a second connect from the same fabric cannot race the first.
+   void MapSvc_Open (uint64_t twFabricIx, const std::string& sNamespace, const std::string& sService, const std::string& sConnect, uint16_t wClass_Map, uint64_t twObjectIx_Map)
    {
-      if (m_pMapSvc)
-         m_pMapSvc->Expand (qwComposed);
+      if (MapSvc (twFabricIx) == nullptr)
+      {
+         std::shared_ptr<MAPSVC> pMapSvc = std::make_shared<MAPSVC> (m_pContainer, twFabricIx, sNamespace, sService, sConnect, wClass_Map, twObjectIx_Map);
+
+         std::lock_guard<std::mutex> guard (m_mxMapSvc);
+
+         m_umpMapSvc[twFabricIx] = pMapSvc;
+      }
    }
 
-   void Node_Collapse (uint64_t qwComposed)
+   void MapSvc_Close (uint64_t twFabricIx)
    {
-      if (m_pMapSvc)
-         m_pMapSvc->Collapse (qwComposed);
+      std::shared_ptr<MAPSVC> pMapSvc;
+
+      {
+         std::lock_guard<std::mutex> guard (m_mxMapSvc);
+
+         auto it = m_umpMapSvc.find (twFabricIx);
+         if (it != m_umpMapSvc.end ())
+         {
+            pMapSvc = it->second;
+            m_umpMapSvc.erase (it);
+         }
+      }
    }
 
-   bool Node_IsMapManaged (uint64_t qwComposed)
+   void Node_Expand (uint64_t twFabricIx, uint64_t qwComposed)
    {
-      bool bResult = (m_pMapSvc != nullptr  &&  m_pMapSvc->IsRegistered (qwComposed));
+      std::shared_ptr<MAPSVC> pMapSvc = MapSvc (twFabricIx);
+
+      if (pMapSvc)
+         pMapSvc->Expand (qwComposed);
+   }
+
+   void Node_Collapse (uint64_t twFabricIx, uint64_t qwComposed)
+   {
+      std::shared_ptr<MAPSVC> pMapSvc = MapSvc (twFabricIx);
+
+      if (pMapSvc)
+         pMapSvc->Collapse (qwComposed);
+   }
+
+   bool Node_IsMapManaged (uint64_t twFabricIx, uint64_t qwComposed)
+   {
+      std::shared_ptr<MAPSVC> pMapSvc = MapSvc (twFabricIx);
+
+      bool bResult = (pMapSvc != nullptr  &&  pMapSvc->IsRegistered (qwComposed));
 
       return bResult;
    }
@@ -636,7 +684,9 @@ public:
    std::unordered_map<uint64_t, NODE*>   m_umpNode;
    std::vector<RMAP::MAP::MAP_OBJECT*>   m_apMap_Object;
 
-   MAPSVC*                               m_pMapSvc;
+   // One map service per map-managed fabric, keyed by fabric index.
+   std::unordered_map<uint64_t, std::shared_ptr<MAPSVC>>  m_umpMapSvc;
+   std::mutex                                             m_mxMapSvc;
 
    // Completion gate: in-flight fetch completions inside Callback_Enter/Leave,
    // and whether Release has begun. Own mutex, never held across other work.
@@ -720,12 +770,17 @@ uint64_t CONTAINER::Node_Root  (uint64_t twFabricIx,        RMAP::MAP::MAP_OBJEC
 uint64_t CONTAINER::Node_Open  (uint64_t qwComposed_Parent, RMAP::MAP::MAP_OBJECT* pMap_Object) { return m_pImpl->Node_Open  (qwComposed_Parent, pMap_Object); }
 bool     CONTAINER::Node_Close (uint64_t twObjectIx)                                            { return m_pImpl->Node_Close (twObjectIx); }
 NODE*    CONTAINER::Node_Find  (uint64_t twObjectIx) const                                      { return m_pImpl->Node_Find  (twObjectIx); }
-void     CONTAINER::Node_Expand (uint64_t qwComposed)                                           { m_pImpl->Node_Expand (qwComposed); }
-void     CONTAINER::Node_Collapse (uint64_t qwComposed)                                         { m_pImpl->Node_Collapse (qwComposed); }
-bool     CONTAINER::Node_IsMapManaged (uint64_t qwComposed)                                     { return m_pImpl->Node_IsMapManaged (qwComposed); }
+void     CONTAINER::Node_Expand (uint64_t twFabricIx, uint64_t qwComposed)                      { m_pImpl->Node_Expand (twFabricIx, qwComposed); }
+void     CONTAINER::Node_Collapse (uint64_t twFabricIx, uint64_t qwComposed)                    { m_pImpl->Node_Collapse (twFabricIx, qwComposed); }
+bool     CONTAINER::Node_IsMapManaged (uint64_t twFabricIx, uint64_t qwComposed)                { return m_pImpl->Node_IsMapManaged (twFabricIx, qwComposed); }
 uint64_t CONTAINER::Branch_Add (uint64_t twFabricIx, const nlohmann::json& jBranch)             { return m_pImpl->Branch_Add (twFabricIx, jBranch); }
 
-void CONTAINER::CreateMapSvc (uint64_t twFabricIx, const std::string& sNamespace, const std::string& sService, const std::string& sConnect, uint16_t wClass_Map, uint64_t twObjectIx_Map)
+void CONTAINER::MapSvc_Open (uint64_t twFabricIx, const std::string& sNamespace, const std::string& sService, const std::string& sConnect, uint16_t wClass_Map, uint64_t twObjectIx_Map)
 {
-   m_pImpl->CreateMapSvc (twFabricIx, sNamespace, sService, sConnect, wClass_Map, twObjectIx_Map);
+   m_pImpl->MapSvc_Open (twFabricIx, sNamespace, sService, sConnect, wClass_Map, twObjectIx_Map);
+}
+
+void CONTAINER::MapSvc_Close (uint64_t twFabricIx)
+{
+   m_pImpl->MapSvc_Close (twFabricIx);
 }
