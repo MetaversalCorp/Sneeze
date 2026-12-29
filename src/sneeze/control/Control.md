@@ -268,14 +268,23 @@ contains it, so a pose 1.5 AU from the Sun in the universe fabric stays 1.5 AU
 from the Solar System whatever the spread. Roll is discarded. Afterwards the camera is the user's. A new `SCENE*`
 re-arms it; a `Scene_Invalidate` does not.
 
+**Field of view.** The vertical field of view is
+`2 atan ((height / 2) / (EYE_FOCAL_PX * DisplayScale * Zoom))`, from the tab's
+zoom and the display scale (`Viewport.md` "Presentation values"). At zoom 1 a
+logical pixel covers the angle of the CSS reference pixel, 1/96 inch seen from
+28 inches (about 0.0213 degrees), so `EYE_FOCAL_PX` is 28 * 96 = 2688 logical
+pixels and a pixel covers the same angle at any window size. The body load gate
+and every pixel gate measure in this frame's pixels, so zooming in draws and
+loads small things sooner.
+
 **Travel speed.** After traversal, `View_Altitude` measures the eye's height
-above the nearest surface among the same candidates as the camera root, or
-above the bounding sphere of any celestial node whose children the walk did
-not visit (not yet streamed in, or collapsing; gathered as `BOUND_BUILD`, and
-skipped while the eye is inside one; a ring is never one, nor an attachment
-point whose fabric has arrived), never more than its height above the
-root's surface, into `VIEW::m_dAltitude`. That sets the next frame's key
-travel speed and wheel step (Viewport.md "VIEW"). Approaching any body slows
+above the nearest surface (its ellipsoid) among the same candidates as the
+camera root, or above the bounding sphere of any celestial node whose children
+the walk did not visit (not yet streamed in, or collapsing; gathered as
+`BOUND_BUILD`, and skipped while the eye is inside one; a ring is never one,
+nor an attachment point whose fabric has arrived), never more than its height
+above the root's surface, into `VIEW::m_dAltitude`. That sets the next frame's
+key travel speed and wheel step (Viewport.md "VIEW"). Approaching any body slows
 the eye whatever it is anchored to, and before the body has loaded: a small
 body such as Mercury or Pluto streams in only when near, but its system's
 bounding sphere is there all along. A change of root leaves the speed alone.
@@ -331,31 +340,54 @@ moves nodes, not the space inside them).
   engine never infers up from a radius. The root is the source, so the eye
   rides it: each frame the eye's offset is turned by how far the root has
   turned since the last (`m_pRide_Node`, `m_dm33Ride`), and so is the up when the
-  root gives it. Trails and guides are hidden.
+  root gives it, with the look rebuilt from the turned up (`VIEW::Update` built it
+  from the up before the turn). Trails and guides are hidden.
 - Outside every body, the region and the source are the smallest star system
   whose bound holds the eye, else the smallest such galaxy, else the universe,
   else nothing (the world's axes). Planet and moon systems never set up;
   nebulae and clusters are ignored.
 
 An attached fabric's root and its attachment point are one region
-(`Region_Key`), and a tie in size goes to the node below. At the end of each
-frame:
+(`Region_Key`), and a tie in size goes to the node below.
 
-- Within the region the view has accepted, a new source (the nearest
-  terrestrial object changed) snaps up at once, turning the look by the
-  shortest arc between the two ups; otherwise the up follows the source.
-- Crossing into another region (a body's, star system's or galaxy's bound,
-  either way, even straight back, no margin) halts the view (`VIEW::m_bHalted`:
-  wheel and keys do nothing) and calls `IVIEWPORT::OnReorient (true, sFrom,
-  sTo)` with the two regions' names ("the surface of Earth", "Solar System",
-  "open space"). The old up stays until the host calls `VIEWPORT::Reorient`
-  on the user's click; then the new up is taken and the look turns by the
-  shortest arc between the two ups, keeping its angle to up. Returning to the accepted region first ends the halt and calls
-  `OnReorient (false, ...)`.
-- A placement (pose, or a preview re-frame) takes whatever up it lands in, and
-  so does any change before the user first moves after it (`m_bUp_Settled`):
-  that is the scene streaming in, not a crossing. A new scene forgets the
-  regions.
+The view's up frame turns across a transition zone just inside each region's
+bound, so travel never stops at a boundary (`Up_Blend`). Every region holding
+the eye is taken from the outside in -- the universe, galaxies, star systems,
+then bodies, larger before smaller -- and each turns up, starting from the
+walk's +Z, toward its own source's +Z by its share (`Up_Share`). The share is
+0 on the region's bound and 1 once the eye is `UP_TRANSITION_DEPTH` (0.25) of
+the way in, eased at both ends. The way in runs along the line from the
+region's centre through the eye: for a body, from its bound to its surface
+ellipsoid (the outer quarter of its atmosphere); for a star system or galaxy, from
+its bound to its centre. So on a bound the up is still the outer region's, and
+past the zone it is the inner one's, in both directions and between siblings
+(moon to space to planet). Each turn is the shortest arc; exactly opposite ups
+have none, and turn about the look instead (made perpendicular to the old up),
+which keeps up as far from the line of sight as it can be, so the picture rolls
+over rather than flipping. The frame is the innermost source's, turned by the
+shortest arc onto the resulting up. The walk's axes are the world's, so the
+blend is the up frame in world axes.
+
+At the end of each frame:
+
+- The look stays where it is in the world while the up frame turns under it
+  (`VIEW::Frame (dm33Up, true)`): the body turns, not the head, and the look
+  and the direction of travel need not agree. Up turns from last frame's
+  only while the eye travels, and no faster than `UP_TURN_RATE_MAX` (30 deg
+  per second of travel; `Up_Limit`). Travel time is `VIEW::m_dTravelSeconds`:
+  the frame's time while a key moves the eye, plus a tenth of a second per
+  wheel notch (a steady spin, `NAV_TURBO_NOTCHES`). So a fast pass through a
+  zone (Shift, the wheel) turns smoothly, and stopping leaves up short of the
+  zone's up until the eye moves again. While the eye is still, up turns only
+  as far as the up it is turning toward has moved since last frame
+  (`m_dv3Up_Target`), so the scene streaming in (an attached fabric arriving
+  after placement) still sets up, and the lag is kept. The first frame after a
+  placement or a new scene is not limited.
+- Within one body, a new source (the nearest terrestrial object changed)
+  snaps up at once, turning the look by the shortest arc between the two ups,
+  as someone standing on the ground tilts with it.
+- A placement (pose, or a preview re-frame) takes whatever up it lands in on
+  the next frame. A new scene forgets the regions.
 
 **Proximity-driven lazy loading (map-managed fabrics).** Deeper tiers of a
 map-managed scene stream in as the camera approaches, rather than all at once.
@@ -379,14 +411,17 @@ if more than `TERRESTRIAL_NODE_MAX` (4096) terrestrial nodes are resident, the
 ratio rises by `TERRESTRIAL_CULL_RAISE` (1.08), up to `TERRESTRIAL_CULL_MAX`
 (2). When the count is under half that maximum, the ratio eases back by
 `TERRESTRIAL_CULL_EASE` (0.97) toward 0.05. A node the eye is inside of still
-passes. A celestial node is gated on its bounding sphere (the largest of its
-bound's semi-axes, never less than the body's own radius), with one ratio for
+passes. A terrestrial or physical node's size is the radius about its origin
+that holds its bound box, except a cylindrical or geodetic mantle's, which is
+its largest semi-axis (see Scene.md). A celestial node is gated on its
+bounding sphere (the largest of its bound's semi-axes, never less than the
+body's own radius), with one ratio for
 loading and unloading alike. A **body** (`Celestial_GatedAsBody`: a star, planet,
 moon, debris, satellite or transport, or the planet, moon, debris or satellite
-system wrapped around one) uses `CELESTIAL_BODY_ANGULAR_RATIO = 0.001`: a pixel
-covers the same angle at any window size (the field of view grows with the
-window's height), so a body streams in once it would be about two pixels
-across. Its system uses the same ratio because the body exists only once the
+system wrapped around one) streams in once its sphere's radius covers
+`CELESTIAL_BODY_PX` (1) pixels, a disc about two pixels across; the ratio is
+that many pixels at this frame's field of view, so zooming in loads a body
+sooner. Its system uses the same ratio because the body exists only once the
 system is loaded, and a system's bound can be as small as its body. Every
 other celestial node is a **container** (universe, clusters, galaxies, sectors,
 nebulae, star systems, surfaces), whose sphere is mostly empty space; it uses
@@ -425,19 +460,21 @@ viewport's spread slider (`Spread_Factor`) is the only thing that moves bodies
 off their true positions, and at its default of 1 it does nothing.
 
 **Surfaces draw from their own object,** as whatever its resource is. An image
-wraps a sphere of the surface's own radius (`Radius()`, its own bound); a model
-or a 3D Tiles tileset draws in the surface's frame, like any other node's (see
-"Models" and "3D Tiles"), and no sphere is drawn. Its parent
-body contributes only its type (a star's surface is emissive; a planet's or
-moon's is terrestrial and may carry the camera). Only
-the surface of a body (star, planet, moon, debris) is a sphere; a satellite or
-transport is not spherical and draws through its 3D model. A surface draws
-nothing until its resource has arrived, and nothing at all without one -- a
-star's no differently from a planet's, since only a node's assigned resource
-gives it an appearance. Its
-sphere is still gathered from the moment the surface is resident, whatever its
-resource, so the anchor, the altitude and the surface floor see the body before
-it is drawn.
+wraps an ellipsoid of the surface's own bound: a unit sphere scaled by its
+three semi-axes along its own axes (`Bound_Semi_Axes`: a missing Y or Z takes
+X's). A model or a 3D Tiles tileset draws in the surface's frame, like any
+other node's (see "Models" and "3D Tiles"), and no ellipsoid is drawn. Its
+parent body contributes only its type (a star's surface is emissive; a
+planet's or moon's is terrestrial and may carry the camera). Only the surface
+of a body (star, planet, moon, debris) is drawn round; a satellite or
+transport draws through its 3D model. A surface draws nothing until its
+resource has arrived, and nothing at all without one -- a star's no
+differently from a planet's, since only a node's assigned resource gives it an
+appearance. It is still gathered from the moment the surface is resident,
+whatever its resource, so the anchor, the altitude and the surface floor see
+the body before it is drawn. Its size for the pixel gates and the anchor is
+its largest semi-axis; the travel altitude and the labels measure the
+ellipsoid itself.
 
 **Pixel gates.** At the flatten seam each body is measured by its drawn
 diameter in pixels (`Sphere_Pixels`, using the pixels per radian at
@@ -455,19 +492,22 @@ drawn at all.
 
 **Textured bodies turn with their frame.** A celestial surface's sphere carries
 `mOrient`, the rotation part of its world frame (`Mat4_OrientOnly`: the three
-columns normalized, identity if degenerate). The renderer applies it to the
-textured sphere, so the texture follows the body's spin and tilt and lines up
-with the orientation guides.
+columns normalized, identity if degenerate). The renderer scales its columns by
+the surface's semi-axes and applies it to the textured unit sphere, so the
+ellipsoid and its texture follow the body's spin and tilt and line up with the
+orientation guides.
 
 **Orbit trails.** Curve (tube) geometry per planet, moon, debris or satellite system orbit;
 star systems carry none (a galaxy view streams in thousands of them, and a trail
 each exhausts Filament's handle pool). A trail runs back along the orbit from
 the body for the tab's trail length (`VIEWPORT::TrailLength`, a share of a full
 turn, with `TRAIL_SEGMENTS = 128` points per full turn before splitting); at 0
-no trail is drawn. Each point's tube radius is a fraction of
-that point's distance from the eye -- `TRAIL_SCREEN_PLANET = 0.0010`,
-`TRAIL_SCREEN_MOON = 0.0005` (moon/debris/satellite systems use the thinner one) -- so a
-trail is a constant on-screen width along its whole length, tapering to its tail.
+no trail is drawn. A trail is a fixed width on screen -- `TRAIL_WIDTH_PX_PLANET = 2`,
+`TRAIL_WIDTH_PX_MOON = 1` pixels (moon/debris/satellite systems use the thinner one) --
+along its whole length, tapering to its tail, at any distance and zoom: each
+point's tube radius is half that width in this frame's pixels times the point's
+distance from the eye. A zoom change rebuilds the trails, since their width in
+radians changes.
 A trail's colour is the system's `fColor` times `ORBIT_TRAIL_DIM = 0.4` times an
 intensity per system type -- `TRAIL_OPACITY_PLANET = 0.45`,
 `TRAIL_OPACITY_MOON = 0.20` (moon and satellite systems), `TRAIL_OPACITY_DEBRIS = 0.25` -- matching the
@@ -531,7 +571,7 @@ then decides, per trail:
 **Stars.** A star is drawn only once its surface's texture has arrived; neither
 a star system nor a star body draws a placeholder. Once drawn it is never
 hidden: its sphere is drawn at least `STAR_MIN_PX = 2` pixels across, so it
-shrinks with distance down to a small dot and holds there, with no switch. Only the drawn size changes; the light's
+shrinks with distance down to a small dot and holds there, with no switch. Only the drawn size changes (all three semi-axes alike); the light's
 reference distance and the camera anchor use the true radius. A star body
 carries its temperature, an integer in kelvin, in the bits of its `fColor`;
 `ColorFromKelvin` turns it into the star's colour: the blackbody spectrum seen
@@ -583,7 +623,10 @@ equator (yellow), the longitude 0 and 180 half-meridians (cyan, magenta), and
 a light-orange line toward the barycenter the body orbits: the origin of the frame
 its nearest orbiting ancestor moves in (Earth -> the solar-system root; the
 Moon -> Earth's planet system, whether the orbit sits on the Moon or on a moon
-system). Orbit fields on the surface itself are ignored. Every system that
+system). They follow the surface's ellipsoid (its three semi-axes): the rings
+sit `GUIDE_SURFACE_LIFT` x it, and each line runs from the centre to
+`GUIDE_AXIS_EXTEND` x the surface's radius along it. Orbit fields on the
+surface itself are ignored. Every system that
 carries a counterweight also emits one light-orange line along its +Z through
 its origin, which the counterweight makes its barycenter, its bound (or,
 without one, its measured extent) each way.
@@ -673,8 +716,10 @@ label, not what it holds. Labels never drop as a body grows, and none show
 inside an atmosphere, like the trails.
 `Labels_Build` places each at the flatten seam: at its body's drawn sphere
 (the star minimum included), or without one at its system's position as a
-point; the disk's top is the upper tangent to the sphere in the plane through
-the eye holding the screen's up. The label is a panel quad (`PANEL_DATA`,
+point; the disk's top is the upper tangent to the ellipsoid in the plane
+through the eye holding the screen's up. How far the ellipsoid reaches toward
+that tangent depends on the tangent, so it is refined from the line through
+the centre (`LABEL_TANGENT_PASSES`). The label is a panel quad (`PANEL_DATA`,
 linear filter, straight alpha; Halogen's unlit blend premultiplies it) its
 name's own size in pixels with its edges on pixel boundaries, and the tick a
 curve, both at the body's depth, so nearer things hide them. Both keys are the
@@ -699,15 +744,16 @@ has gone unused long enough. `VIEWPORT::Deactivate` releases every hold.
 "Big enough" depends only on size and distance, never on view direction:
 
 - A body's surface asks for its resource once its sphere passes the sphere
-  pixel gate (a star's always). A planet's or moon's sphere is drawn only when
-  the resource is an image; a star's is drawn at once, in its temperature's
-  colour until an image arrives. The surface is also gathered as a model
-  (below), which draws the resource when it is a model or a tileset.
+  pixel gate (a star's always). It is drawn only when the resource is an
+  image, a star's no differently from a planet's (see "Stars"). The surface is
+  also gathered as a model (below), which draws the resource when it is a
+  model or a tileset.
 - A ring asks for its texture as described under "Rings".
 - Any other node with a resource (or a model of its own) is gathered as a
   `MODEL_BUILD` with its bound radius in metres: the distance from its origin
   to a top corner of its `Bound` box, which stands on the origin (the largest
-  semi-axis for a celestial node). A node without a bound is
+  semi-axis for a celestial node or a cylindrical or geodetic mantle). A node
+  without a bound is
   guessed from its nearest ancestor that has one: `RESOURCE_GUESS_FILL` (0.5)
   of that bound divided by the cube root of the ancestor's child count; with
   nothing above it either, it is always asked for. After the walk,
@@ -750,7 +796,8 @@ bound, or the body's own when it has no surface child). Inside a volume the
 gap is 0, which would refine to the leaves from any height; the altitude holds
 the coarser tile until the eye is nearer the ground. On the ground the
 altitude is 0, so the leaves are selected. With no body in this frame's walk
-the altitude is not applied. The cutoff is `TILESET_SSE_MAX` (32). A 2.0 tileset's geometric error is already metres and is not
+the altitude is not applied. The cutoff is the tab's `m_dTile_Sse`:
+`TILESET_SSE_MAX` (32), raised while memory is short (below). A 2.0 tileset's geometric error is already metres and is not
 scaled, and the tileset's own error hides the whole tree while it is at or
 under that cutoff. Above the cutoff the tile refines. A
 finer level that is already loaded stays until the error falls under half of
@@ -759,8 +806,10 @@ drawn, and the coarser tile is requested so it can take their place. Leaving
 them up until the coarser model reloaded kept the near-ground set on screen
 for the whole trip back out.
 A tile whose bounding sphere lies outside the view frustum (`Tile_Frustum`:
-the four sides and a near plane through the eye, widened by about 8 degrees
-so a tile starts loading before a turn brings it in) is skipped: it asks for
+the four sides and a near plane through the eye, widened on every side by
+`TILE_FRUSTUM_PAD` (a quarter) of the half field of view, about 7.5 degrees at
+the default zoom, so a tile starts loading before a turn brings it in; the pad
+narrows as the view zooms in) is skipped: it asks for
 nothing and counts as drawn, so its parent still refines to the children in
 view. The compositor gives the selection an occluder (`Body_Occluder`): a
 sphere about the tileset origin that lies inside the body the node sits on,
@@ -786,12 +835,20 @@ This tile's content is asked for while its children are drawn and the
 renderer is still admitting them, so it stays loaded underneath them: a child
 that has not arrived falls back one level, not to a continent-sized ancestor.
 Once those children have been admitted, the parent is no longer asked for.
-Google's coarsest tiles bulge up to about 27 km above sea level, so from near
-the ground only their edges face the eye.
+Google's coarsest tiles bulge up to about 27 km above the ellipsoid, so from
+near the ground only their edges face the eye.
 
 The renderer admits only a few new meshes a frame, so a tile can be ready
 before it is on screen. A tile that was drawn and is no longer selected stays
-drawn for `TILESET_LINGER_FRAMES` (32) frames, on the tileset node's
+drawn for `TILESET_LINGER_FRAMES` (32) frames, or up to
+`TILESET_LINGER_STREAM_FRAMES` (1800) while a tile the selection draws is not
+yet on screen (`RENDERER::Mesh_Shown`), so a heavy fabric upload holding the
+queue does not open the ground. A replaced tile that never reached the screen
+does not linger. A selected tile not yet on screen is not refined past
+(`Tileset_Select`'s `fnShown`, for up to `TILESET_SHOW_WAIT_FRAMES`), so what
+stands in for a level on its way is its parent, never an older, much coarser
+tile. Tile draws are flagged `bTile` and the renderer admits them ahead of
+other meshes. A lingering tile is drawn on the tileset node's
 current transform so a turning or rescaled parent carries it along, lowered
 towards the tileset origin by `TILESET_LINGER_DROP_FRAC` (0.001) of its own
 radius as it is now, and at least `TILESET_LINGER_DROP_MIN_M` (0.15 m) and
@@ -826,7 +883,10 @@ each cut, and the cuts themselves, stay the same, because the renderer keys
 geometry by pointer. A parent that turns, such as Earth, moves the tile and
 the cut together, so the relative pose holds and the clip is reused. Coarse
 parents and lingering tiles are clipped too, so an unclipped parent cannot
-fill the hole. The replacement mesh is an ordinary model draw and is not
+fill the hole. When a cut appears or changes, tiles already on screen are
+re-clipped at most `TILESET_CUT_PER_FRAME` (4) touched tiles a frame and keep
+their current draw until then; a tile not yet on screen is clipped at once so
+it never uploads twice. The replacement mesh is an ordinary model draw and is not
 clipped. Stored tile models stay uncut.
 
 Holds live in `m_mapHold_Tile`, per node and then per URL, each with its
@@ -846,7 +906,18 @@ first, so turning or stepping back draws them again without reopening the
 file. Once the replacement tiles are drawn and the renderer has admitted
 them, a parent kept underneath is no longer asked for and joins that spare
 set. Spare holds are also released, oldest first, while the tile models this
-viewport holds exceed `TILESET_MEMORY_MAX_MB` (512). A returned model
+viewport holds exceed `TILESET_MEMORY_MAX_MB` (512). The cap never releases a
+tile asked for in the frame, so what the selection asks for is kept under
+`TILESET_MEMORY_SELECT_MB` (384) instead (`Tile_Sse_Adjust`): the bytes of the
+holds each tileset node asks for that frame (drawn, loading in view, and
+parents kept under their children; lingering tiles aside) are summed into
+`m_nTile_Bytes_Select`, and while they exceed it the cutoff rises by
+`TILESET_SSE_RAISE` (1.05) a frame, up to `TILESET_SSE_CEILING` (256), so the
+view settles a level coarser rather than the cap releasing tiles it still
+needs and the selection falling back to their ancestors. Under half of it the
+cutoff eases back by `TILESET_SSE_EASE` (0.98) toward `TILESET_SSE_MAX`
+(Cesium's memory-adjusted screen-space error). A new scene starts at
+`TILESET_SSE_MAX`. A returned model
 is drawn under the node's world frame times the tile's accumulated transform,
 with its own Y-up conversion still inside the model. `asset.gltfUpAxis` `"Z"`
 cancels that conversion. The tileset's root volume extends `dMaxReach` before
@@ -862,16 +933,17 @@ showing them until the new raster publishes. After `EndFrame` the previous
 pixel buffers are retired. The walk then emits a `PANEL_DATA` (transform + pixel buffer + `nSerial` + `qwObjectIx`, the
 node's composed OBJECTIX that gives the renderer a stable identity for the panel)
 the renderer draws as an
-unlit textured quad (see `Ui_Context.md`, `Scene.md`, `Viewport.md`). Panels are
-**chrome, not scene geometry**: they do **not** contribute to `dMaxReach`, so a
-panel never changes how the 3D content is framed. Raster size, scale, and
-billboard come from `PANEL_PROPERTIES` on the node (see `Scene.md`). The default
-is FOV size: height is `PANEL_FOV_HEIGHT` (0.26) times this frame's scene reach,
-and the width follows the `Bound` aspect. Node scale uses `Bound.xy` metres times the
-accumulated world-matrix scale, at 1:1. Billboard `0` looks at the eye with
-the current up; `1` rolls to the camera's screen up; `2` keeps the node's rotation.
-The anchor is the node translation in real metres, made submit-relative with
-the rest of the scene.
+unlit textured quad (see `Ui_Context.md`, `Scene.md`, `Viewport.md`). A panel
+follows the bounds rule: it faces local `+X`, is `Bound.y` wide and `Bound.z`
+tall in metres times the accumulated world-matrix scale, and stands on its
+origin (the middle of its bottom edge). Like any bounded node it extends
+`dMaxReach`. Raster size and billboard come from `PANEL_PROPERTIES` on the node
+(see `Scene.md`). `Panel_Axes` turns it: billboard `0` stays upright along the
+current up and turns about it toward the eye; `1` turns about its origin until
+the normal from its centre meets the eye, up along the camera's screen up; `2`
+keeps the node's rotation. The anchor is the node translation in real metres,
+made submit-relative with the rest of the scene; the quad is centred half its
+height above it, and the pointer ray is tested against that same quad.
 
 **Lighting.** The compositor produces two kinds of light. **Placed lights**
 (point/spot): `TraverseNode` gathers a `LIGHT_BUILD` from every `STAR` celestial

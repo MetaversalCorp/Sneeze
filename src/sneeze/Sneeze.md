@@ -26,7 +26,7 @@ pContext->Viewport ()->Activate (pViewportHost);
 
 // Application event loop feeds input to the viewport
 pContext->Viewport ()->Input_Mouse (x, y, dx, dy, scroll, bLeft, bRight);
-pContext->Viewport ()->Input_Key (bSpace, bPlus, bMinus, bA, bS, bD, bW, bCtrl, bShift);
+pContext->Viewport ()->Input_Key (bSpace, bPlus, bMinus, bA, bS, bD, bW, bQ, bE, bShift);
 
 // Teardown
 pContext->Viewport ()->Deactivate ();

@@ -51,9 +51,10 @@ namespace SNEEZE
          //                (metres). The compositor re-roots as the eye moves,
          //                so the eye travels with its body while it orbits.
          //   m_dm33Frame  the up frame, in WORLD axes: unit columns X, Y and Z
-         //                (Z is up). The compositor sets it from the node that
-         //                says which way is up (see "Which way is up" in
-         //                Viewport.md). Identity until then.
+         //                (Z is up). The compositor sets it each frame from the
+         //                regions holding the eye, turning it across the zone
+         //                just inside each region's bound (see "Which way is
+         //                up" in Control.md). Identity until then.
          //   m_dTheta     yaw (azimuth about the frame's +Z); m_dPhi pitch from
          //                its XY plane. The view has no roll, so the horizon
          //                never tips. The look direction derives from these; the
@@ -62,11 +63,6 @@ namespace SNEEZE
          float              m_dPhi        = 0.4f;
          ECLIPS3::DVECTOR3  m_dv3Position = { 0.0, 0.0, 0.0 };
          ECLIPS3::DMATRIX33 m_dm33Frame   = { { 1.0, 0.0, 0.0,  0.0, 1.0, 0.0,  0.0, 0.0, 1.0, } };
-
-         // Set when the eye has crossed into a region whose up differs: the
-         // wheel and keys do nothing until the user accepts the new up
-         // (VIEWPORT::Reorient). Looking around still works.
-         bool m_bHalted = false;
 
          // Root: the compositor's identity key for the root node (0 = none;
          // m_dv3Position is then relative to m_dp3Root as it last stood), and the
@@ -99,17 +95,13 @@ namespace SNEEZE
          // measured (fall back to the height above the root's surface).
          double m_dAltitude = -1.0;
 
-         // The root body's ATMOSPHERE radius (metres) -- its bounding sphere.
-         // Read by the movement diagnostic. 0 = no root body.
-         // Both radii are measured from the body's centre (m_dv3RootBody), which
-         // is not Root's origin when Root is a terrestrial object (whose origin
-         // can sit more than 100 km below the surface) or another body's node.
-         double m_dRootRadius = 0.0;
-
          // The root body's SURFACE radius (metres) -- its drawn sphere. 0 = no
          // root body, or one not drawn as a sphere. This is the sphere of the
          // equatorial radius, used only where the ellipsoid below is missing;
          // the hard floor and the travel speed measure from the ellipsoid.
+         // Measured from the body's centre (m_dv3RootBody), which is not Root's
+         // origin when Root is a terrestrial object (whose origin can sit more
+         // than 100 km below the surface) or another body's node.
          double m_dRootSurfaceRadius = 0.0;
 
          // The surface ellipsoid in the surface node's local frame (metres,
@@ -126,11 +118,19 @@ namespace SNEEZE
          ECLIPS3::DVECTOR3 m_dv3LookForward = { 0.0, 0.0, -1.0 };
          ECLIPS3::DVECTOR3 m_dv3LookUp      = { 0.0, 0.0,  1.0 };
 
+         // How long the eye travelled this frame, in seconds, set by Update:
+         // the frame's time while a key moves it, plus a steady wheel spin's
+         // time for each notch (NAV_TURBO_NOTCHES a second). 0 while it is
+         // still. The compositor turns up only while the eye travels.
+         double m_dTravelSeconds = 0.0;
+
          // TEMPORARY movement diagnostics -- set each Update, published by the
-         // compositor in MOVEMENT and POSITION. Remove when settled.
-         double m_dDiag_SpeedMps     = 0.0;   // travel speed used this frame (m/s)
-         double m_dDiag_AltSurface   = 0.0;   // eye altitude above the SURFACE sphere (m)
-         double m_dDiag_RootDist     = 0.0;   // eye distance to the root's origin (m)
+         // compositor in MOVEMENT. Remove when settled.
+         double m_dDiag_SpeedMps       = 0.0;   // the eye's measured speed this frame (m/s)
+         double m_dDiag_SpeedMps_Key   = 0.0;   // the speed the keys travel at (m/s)
+         double m_dDiag_SpeedMps_Shift = 0.0;   // the speed the keys travel at with Shift (m/s)
+         double m_dDiag_WheelStep      = 0.0;   // the distance one wheel notch glides (m)
+         double m_dDiag_Altitude       = 0.0;   // the altitude those are paced by (m)
 
          // dMoveScale is the host-supplied WASD travel multiplier (1.0 = default).
          // The application owns the user preference; the engine just applies it on
@@ -142,7 +142,7 @@ namespace SNEEZE
          // turbo: the keys travel as fast as a steady spin of the wheel.
          void Update (int nDX, int nDY, float dScrollY, double dPointerX, double dPointerY, bool bMouseLeft, bool bMouseRight,
                       bool bKeyA, bool bKeyS, bool bKeyD, bool bKeyW,
-                      bool bKeySpace, bool bKeyCtrl, bool bKeyShift, float dMoveScale, float dDeltaSeconds);
+                      bool bKeySpace, bool bKeyQ, bool bKeyE, bool bKeyShift, float dMoveScale, float dDeltaSeconds);
 
          // Analog strafe. dStrafe/dForward/dUp are -1..1 (already deadzoned).
          // dLookX/dLookY is horizontal facing in world XY; a zero look falls
@@ -196,44 +196,105 @@ namespace SNEEZE
 
       // --- TEMPORARY movement diagnostic snapshot ---
       //
-      // The VIEW's m_dDiag_ values and the move scale applied that frame,
+      // The altitude travel is paced by, the speeds and wheel step it gives,
+      // the eye's measured speed and the move scale applied that frame,
       // published by the compositor so a host can read them from its own
       // thread. Remove with the m_dDiag_ fields.
 
       struct MOVEMENT
       {
-         double dSpeedMps  = 0.0;   // m/s
-         double dRootDist  = 0.0;   // m
-         double dMoveScale = 1.0;
+         double dAltitude       = 0.0;   // m, distance from the movement anchor's surface or bound
+         double dMoveScale      = 1.0;
+         double dSpeedMps_Key   = 0.0;   // m/s, the keys
+         double dSpeedMps_Shift = 0.0;   // m/s, the keys with Shift
+         double dWheelStep      = 0.0;   // m, one wheel notch
+         double dSpeedMps       = 0.0;   // m/s, measured; 0 when still
       };
 
       // --- TEMPORARY position diagnostic snapshot ---
       //
-      // The node the eye is anchored to, the eye's latitude / longitude /
-      // altitude on Root's body, the frame rate,
-      // and the eye and look direction in world and in the body's surface
-      // frame, published by the compositor so a host can read them from its
-      // own thread. Remove with MOVEMENT.
+      // The four nodes the view works from (often one and the same), the
+      // eye's latitude / longitude / altitude and facing on Root's body, the
+      // eye and the camera's turn in the surface's and in the up node's axes
+      // (what a map service places an avatar by), the eye and look direction
+      // in world and in Root's axes, and whether movement is halted and which
+      // way is up, published by the compositor so a host can read them from
+      // its own thread. Remove with MOVEMENT.
+
+      struct ANCHOR
+      {
+         bool        bValid     = false;   // false when there is no such node
+         std::string sName;
+         std::string sClass;
+         std::string sType;
+         uint64_t    qwObjectIx = 0;
+         double      dDistance  = -1.0;    // m, eye to the node's origin; -1 when the node is not in this frame's walk
+      };
 
       struct POSITION
       {
-         bool              bAnchor           = false;
-         std::string       sAnchor_Name;
-         std::string       sAnchor_Class;
-         std::string       sAnchor_Type;
-         uint64_t          qwAnchor_ObjectIx = 0;
-         double            dRootRadius       = 0.0;   // m, Root's body atmosphere radius
+         ANCHOR            Anchor_Up;                  // the node whose +Z is up where the eye is
+         ANCHOR            Anchor_Camera;              // Root, the node the eye rides with
+         ANCHOR            Anchor_Movement;            // the surface or bound whose distance sets the travel speed and wheel step
+         ANCHOR            Anchor_Location;            // the surface of Root's body, which the values below are measured on, else that body; only when Root is a planet, moon, debris or satellite body, or anything under a body
 
-         bool              bLatLon           = false; // false when Root has no body surface
-         double            dLatitude         = 0.0;   // radians, geodetic on the surface ellipsoid
-         double            dLongitude        = 0.0;   // radians, east of the body's +X
-         double            dAltSurface       = 0.0;   // m, eye height above Root's body surface
+         bool              bLatLon              = false; // false without a location or when Root's body has no surface
+         double            dLatitude            = 0.0;   // radians, geodetic on the surface ellipsoid
+         double            dLongitude           = 0.0;   // radians, east of the body's +X
+         double            dAltitude            = 0.0;   // m, above the surface along its normal
+         double            dSurfaceRadius       = 0.0;   // m, from the body's centre to the surface ellipsoid at that latitude and longitude
+         double            dPitch               = 0.0;   // radians, the look above (+) or below (-) the horizontal there
+         bool              bHeading             = false; // false when looking straight up or down, or at a pole
+         double            dHeading             = 0.0;   // radians, 0 to 2 pi from north (toward the body's +Z pole) through east
 
-         int               nFps              = 0;     // frames presented per second (the FPS log's display Hz)
-         ECLIPS3::DPOINT3  dp3Eye            = { 0.0, 0.0, 0.0 };   // m, world
-         ECLIPS3::DVECTOR3 dv3Forward        = { 1.0, 0.0, 0.0 };   // unit look direction, world axes
-         ECLIPS3::DVECTOR3 dv3Eye_Body       = { 0.0, 0.0, 0.0 };   // m, from Root's body centre in its surface frame; valid when bLatLon
-         ECLIPS3::DVECTOR3 dv3Forward_Body   = { 1.0, 0.0, 0.0 };   // look direction in that surface frame; valid when bLatLon
+         bool              bEye_Location        = false;                    // false when Anchor_Location is not a surface
+         ECLIPS3::DVECTOR3 dv3Eye_Location      = { 0.0, 0.0, 0.0 };        // m, from the surface's origin (the body's centre) in its own axes
+         ECLIPS3::DQUAT4   dq4Rotation_Location = { 0.0, 0.0, 0.0, 1.0, };  // the camera's turn in the surface's axes
+         ECLIPS3::DVECTOR3 dv3Eye_Up            = { 0.0, 0.0, 0.0 };        // m, from Anchor_Up's origin in its own axes; zero without Anchor_Up
+         ECLIPS3::DQUAT4   dq4Rotation_Up       = { 0.0, 0.0, 0.0, 1.0, };  // the camera's turn in Anchor_Up's axes
+
+         ECLIPS3::DPOINT3  dp3Eye               = { 0.0, 0.0, 0.0 };        // m, world
+         ECLIPS3::DVECTOR3 dv3Forward           = { 1.0, 0.0, 0.0 };        // unit look direction, world axes
+         ECLIPS3::DQUAT4   dq4Rotation          = { 0.0, 0.0, 0.0, 1.0, };  // the camera's turn from unrotated (+X forward, +Z top), world axes
+         ECLIPS3::DVECTOR3 dv3Eye_Local         = { 0.0, 0.0, 0.0 };        // m, from Root's origin in Root's own axes
+         ECLIPS3::DVECTOR3 dv3Forward_Local     = { 1.0, 0.0, 0.0 };        // look direction in Root's axes
+         ECLIPS3::DQUAT4   dq4Rotation_Local    = { 0.0, 0.0, 0.0, 1.0, };  // the camera's turn in Root's axes
+
+         ECLIPS3::DVECTOR3 dv3Up                = { 0.0, 0.0, 1.0 };        // the up frame's +Z, world axes
+         ECLIPS3::DVECTOR3 dv3Up_Local          = { 0.0, 0.0, 1.0 };        // the up frame's +Z in Root's axes
+      };
+
+      // --- TEMPORARY rendering diagnostic snapshot ---
+      //
+      // Published once a second so a host can read it from its own thread:
+      // the rates, the frame's size and what it submitted, and the average
+      // time per frame of the whole tick and of each stage. Window_Last holds
+      // the last second (rates and times over it, size and counts the last
+      // frame's); Window_Trend the last 10 seconds (RENDERING_TREND_S; rates
+      // over them, size, counts and times averaged per frame). Remove with
+      // MOVEMENT.
+
+      struct RENDERING_WINDOW
+      {
+         double dDisplayHz    = 0.0;   // frames presented per second
+         double dCompositorHz = 0.0;   // frames composed per second
+         double dWidth        = 0.0;   // px
+         double dHeight       = 0.0;   // px
+         double dSphere       = 0.0;   // submitted
+         double dCurve        = 0.0;   // submitted
+         double dMesh         = 0.0;   // submitted
+         double dTick         = 0.0;   // ms, from one frame to the next
+         double dInput        = 0.0;   // ms, input, movement and the camera
+         double dScene        = 0.0;   // ms, the scene walk and build
+         double dSubmit       = 0.0;   // ms, the renderer updating its ANARI scene
+         double dRender       = 0.0;   // ms, ANARI rendering the frame
+         double dPublish      = 0.0;   // ms, copying the frame out to the host
+      };
+
+      struct RENDERING
+      {
+         RENDERING_WINDOW Window_Last;
+         RENDERING_WINDOW Window_Trend;
       };
 
       // --- Per-frame input state ---
@@ -260,7 +321,8 @@ namespace SNEEZE
          bool  bKeyS       = false;
          bool  bKeyD       = false;
          bool  bKeyW       = false;
-         bool  bKeyCtrl    = false;
+         bool  bKeyQ       = false;
+         bool  bKeyE       = false;
          bool  bKeyShift   = false;
 
          // Host-supplied WASD travel multiplier (application-owned preference).
@@ -321,7 +383,7 @@ namespace SNEEZE
       // nX, nY: the pointer's viewport pixel (as for Ray_From_Pointer).
       void  Input_Mouse   (int nX, int nY, int nDX, int nDY, float dScrollY, bool bMouseLeft, bool bMouseRight);
       void  Input_Key     (bool bKeySpace, bool bKeyPlus, bool bKeyMinus,
-                           bool bKeyA, bool bKeyS, bool bKeyD, bool bKeyW, bool bKeyCtrl, bool bKeyShift);
+                           bool bKeyA, bool bKeyS, bool bKeyD, bool bKeyW, bool bKeyQ, bool bKeyE, bool bKeyShift);
 #ifdef TEMPORARY_DIGIT_KEYS
       void  Input_Digit   (unsigned nDigits);
       void  Input_KeyEdge (unsigned nCode);
@@ -361,6 +423,11 @@ namespace SNEEZE
 
       void Size   (int& nWidth, int& nHeight);
       void Resize (int  nWidth, int  nHeight);
+
+      // Physical pixels per logical pixel on the display the view is shown on:
+      // the OS display scale, 1 at 96 DPI. The host sets it; any thread.
+      void  DisplayScale (float fDisplayScale);
+      float DisplayScale () const;
 
       // --- Camera ---
 
@@ -403,23 +470,31 @@ namespace SNEEZE
       // back to the stored pose before that basis exists.
       void   Camera_Live       (ECLIPS3::DPOINT3& dp3Position, ECLIPS3::DQUAT4& dq4Rotation) const;
 
-      // TEMPORARY movement and position diagnostics (see MOVEMENT, POSITION).
-      // The compositor sets them every frame; any thread reads them.
-      void     Movement        (const MOVEMENT& Movement);
-      MOVEMENT Movement        () const;
-      void     Position        (const POSITION& Position);
-      POSITION Position        () const;
+      // TEMPORARY movement, position and rendering diagnostics (see MOVEMENT,
+      // POSITION, RENDERING). The compositor sets the first two every frame
+      // and Diagnostics the third once a second; any thread reads them.
+      void      Movement        (const MOVEMENT& Movement);
+      MOVEMENT  Movement        () const;
+      void      Position        (const POSITION& Position);
+      POSITION  Position        () const;
+      void      Rendering       (const RENDERING& Rendering);
+      RENDERING Rendering       () const;
 
       // --- Presentation (per tab) ---
       //
       // How this tab presents its scene. SCENE seeds every value from the
-      // primary fabric each time it loads (Primary.Ambient, Primary.Celestial);
-      // the host's Settings sliders read and write them afterwards. Set from any
-      // thread; the compositor reads them every frame.
+      // primary fabric each time it loads (Primary.Ambient, Primary.Camera,
+      // Primary.Celestial); the host's Settings sliders read and write them
+      // afterwards. Set from any thread; the compositor reads them every frame.
       //
       //   Ambient    scene-ambient intensity in [AMBIENT_MIN, AMBIENT_MAX]. The
       //              compositor maps AMBIENT_MAX to the brightest useful
       //              renderer ambient and keeps the fabric-authored colour.
+      //   Zoom       magnification in [ZOOM_MIN, ZOOM_MAX]. At 1 the world looks
+      //              the size the eye sees it: a logical pixel (see
+      //              DisplayScale) covers the angle of a 1/96 inch pixel seen
+      //              from 28 inches, the CSS reference pixel. Under 1 is a wider
+      //              view, over 1 a narrower one.
       //   Spread     celestial distance multiplier in [SPREAD_MIN, SPREAD_MAX].
       //              The compositor scales each celestial system's position in
       //              its parent by a power of it that depends on the type.
@@ -431,6 +506,8 @@ namespace SNEEZE
 
       static constexpr float AMBIENT_MIN      = 0.0f;
       static constexpr float AMBIENT_MAX      = 1.0f;
+      static constexpr float ZOOM_MIN         = 0.1f;
+      static constexpr float ZOOM_MAX         = 10.0f;
       static constexpr float SPREAD_MIN       = 0.1f;
       static constexpr float SPREAD_MAX       = 1.0f;
       static constexpr float TRAIL_LENGTH_MIN = 0.0f;
@@ -438,6 +515,8 @@ namespace SNEEZE
 
       void    Ambient     (float fAmbient);
       float   Ambient     () const;
+      void    Zoom        (float fZoom);
+      float   Zoom        () const;
       void    Spread      (float fSpread);
       float   Spread      () const;
       void    TimeScale   (float fTimeScale);
@@ -459,13 +538,6 @@ namespace SNEEZE
       // Time_Format writes whole seconds.
       static bool        Time_Parse  (const std::string& sTime, int64_t& ttTime);
       static std::string Time_Format (int64_t ttTime);
-
-      // The user accepts the new up after crossing a boundary (see
-      // IVIEWPORT::OnReorient). The compositor applies it on its next frame
-      // and movement resumes; a call while nothing is waiting does nothing.
-      // Any thread.
-      void   Reorient             ();
-      bool   Reorient_Consume     ();
 
       // Primary-fabric gate. The compositor makes no attempt to place or frame
       // the camera until the primary fabric has been resolved -- i.e. its
@@ -529,7 +601,6 @@ namespace SNEEZE
 
       int    m_nFrameCount;
       int    m_nPresentCount;
-      int    m_nDisplayHz;      // TEMPORARY -- the FPS log's "display N Hz", for the position diagnostic
       double m_dFpsAccum;
       double m_dAccumInput;
       double m_dAccumScene;

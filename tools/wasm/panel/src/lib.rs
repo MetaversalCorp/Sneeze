@@ -68,17 +68,16 @@ impl INSTANCE for PANEL
 
       if pRoot.IsValid ()
       {
-         // The in-scene panel, at the world origin so the default camera frames
-         // it dead-center (with no other geometry the scene render-scale is 1.0).
-         // Bound.xy is the quad aspect under the default FOV size. A zeroed
-         // Properties region keeps that default (world-up billboard, 1x raster
-         // at the reference height, linear filtering with mipmaps). nWidth/nHeight,
-         // bScale, bBillboard, bDensity, and bFilter override it; see
-         // MAP_OBJECT_PANEL in Scene.md.
+         // The in-scene panel, standing on the world origin: 1.6 m wide
+         // (Bound.y) and 1 m tall (Bound.z), with no thickness (Bound.x). A
+         // zeroed Properties region keeps the defaults (upright billboard along
+         // the current up, 1x raster at the reference height, linear filtering
+         // with mipmaps). nWidth/nHeight, bBillboard, bDensity, and bFilter
+         // override them; see MAP_OBJECT_PANEL in Scene.md.
          let mut pPanelObject = SNEEZE_ABI_MAPOBJECT::Panel ();
          pPanelObject.Parent (pRoot.Class (), pRoot.ObjectIx ())
                      .Name   ("Panel")
-                     .Bound  (1.6, 1.0, 0.0);
+                     .Bound  (0.0, 1.6, 1.0);
 
          let pPanel = pFabric.Scene ().Node_Open (&pPanelObject);
 

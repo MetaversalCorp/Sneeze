@@ -23,16 +23,21 @@
 #               the ref resolves to locally. Used on EVERY build. A tag/SHA the
 #               manifest bumped but the clone never moved is caught here; a
 #               branch's *upstream* movement is NOT (that needs the network).
+#               A branch checkout that descends from its remote-tracking tip
+#               holds local commits not yet pushed: AHEAD, a warning only.
 #   FRESHNESS - OFFLINE plus, for a branch ref, one read-only `git ls-remote`
 #               to compare against the upstream tip: equal or ahead = OK, behind
 #               = flagged. Used only by the explicit sync step (-Verify/-Sync).
 #
 # Core:
 #   sneeze_verify_checkout(<dep> <mode> <out_status> <out_msg>)
-#       status in { OK, SKIP, MISMATCH, BEHIND, UNKNOWN }; sets no side effects.
+#       status in { OK, SKIP, AHEAD, MISMATCH, BEHIND, UNKNOWN }; sets no side
+#       effects.
 # Gates (fail the configure with a fix hint on the first hard failure):
 #   sneeze_verify_dependencies(<target> <mode>)  - the transitive closure of
 #                                                  <target> (a dep name).
+#   sneeze_verify_scope(<deps> <mode>)           - each of <deps> (a list) and
+#                                                  its closure (a scoped -Sync).
 #   sneeze_verify_all(<mode>)                    - every dep in the manifest
 #                                                  (used by the Sneeze src build).
 # ---------------------------------------------------------------------------
@@ -160,6 +165,7 @@ function (sneeze_verify_checkout _dep _mode _out_status _out_msg)
    # always advance refs/remotes/origin/<ref>); fall back to a local tag/SHA/
    # branch name for first clone or tag/SHA pins.
    set (_resolved "")
+   set (_tracking FALSE)
    execute_process (
       COMMAND ${GIT_EXECUTABLE} -C "${_repo}" rev-parse --verify --quiet "refs/remotes/origin/${_ref}^{commit}"
       OUTPUT_VARIABLE _resolved OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE _rc_remote ERROR_QUIET)
@@ -168,6 +174,8 @@ function (sneeze_verify_checkout _dep _mode _out_status _out_msg)
       execute_process (
          COMMAND ${GIT_EXECUTABLE} -C "${_repo}" rev-parse --verify --quiet "${_ref}^{commit}"
          OUTPUT_VARIABLE _resolved OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE _rc2 ERROR_QUIET)
+   else ()
+      set (_tracking TRUE)
    endif ()
 
    if (NOT _resolved STREQUAL "" AND _resolved STREQUAL _head)
@@ -196,6 +204,32 @@ function (sneeze_verify_checkout _dep _mode _out_status _out_msg)
       return ()
    endif ()
 
+   # HEAD descends from the branch's remote-tracking tip: commits made in the
+   # clone and not yet pushed. -Sync never resets them away, so this does not
+   # halt. FRESHNESS still flags it when upstream has moved on as well.
+   if (_tracking)
+      execute_process (
+         COMMAND ${GIT_EXECUTABLE} -C "${_repo}" merge-base --is-ancestor "${_resolved}" "${_head}"
+         RESULT_VARIABLE _anc ERROR_QUIET)
+      if (_anc EQUAL 0)
+         execute_process (
+            COMMAND ${GIT_EXECUTABLE} -C "${_repo}" rev-list --count "${_resolved}..${_head}"
+            OUTPUT_VARIABLE _count OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+         set (_st "AHEAD")
+         set (_ms "${_dep}: ${_count} local commit(s) on branch '${_ref}' not on origin/${_ref} (${_head_short}); push them")
+         if (_mode STREQUAL "FRESHNESS")
+            _sneeze_branch_freshness ("${_dep}" "${_repo}" "${_ref}" "${_url}" "${_head}" "${_head_short}" _bs _bm)
+            if (_bs STREQUAL "BEHIND")
+               set (_st "BEHIND")
+               set (_ms "${_dep}: ${_count} local commit(s) on branch '${_ref}' and upstream has moved on (${_head_short}); merge or rebase by hand, then push")
+            endif ()
+         endif ()
+         set (${_out_status} "${_st}" PARENT_SCOPE)
+         set (${_out_msg} "${_ms}" PARENT_SCOPE)
+         return ()
+      endif ()
+   endif ()
+
    # HEAD is not the pinned commit: a bumped tag/SHA never synced, or a clone
    # parked at an unexpected commit. OFFLINE cannot classify further and halts.
    set (${_out_status} "MISMATCH" PARENT_SCOPE)
@@ -216,7 +250,7 @@ function (_sneeze_gate _dep _mode)
          "                .\\scripts\\build-windows.ps1 -Only ${_dep} -Sync\n"
          "  Linux/macOS:  ./scripts/build-macos.sh --sync\n"
          "                ./scripts/build-deps.sh --only ${_dep} --sync")
-   elseif (_st STREQUAL "UNKNOWN")
+   elseif (_st STREQUAL "UNKNOWN" OR _st STREQUAL "AHEAD")
       message (WARNING "${_ms}")
    else ()
       message (STATUS "dep-verify: ${_ms}")
@@ -227,6 +261,21 @@ endfunction ()
 # -DDEP=<target> path: "building a dependency checks its dependencies."
 function (sneeze_verify_dependencies _target _mode)
    sneeze_dep_closure (_deps "${_target}")
+   foreach (_d IN LISTS _deps)
+      _sneeze_gate ("${_d}" "${_mode}")
+   endforeach ()
+endfunction ()
+
+# Verify each dep in <deps> (a list) and its transitive closure. Used by a scoped
+# -Sync, which rebuilds only <deps>, so an out-of-date dep the rebuild does not
+# use cannot block it.
+function (sneeze_verify_scope _scope _mode)
+   set (_deps "")
+   foreach (_s IN LISTS _scope)
+      sneeze_dep_closure (_cl "${_s}")
+      list (APPEND _deps ${_cl} "${_s}")
+   endforeach ()
+   list (REMOVE_DUPLICATES _deps)
    foreach (_d IN LISTS _deps)
       _sneeze_gate ("${_d}" "${_mode}")
    endforeach ()

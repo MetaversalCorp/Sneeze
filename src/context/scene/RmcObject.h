@@ -54,16 +54,10 @@ namespace SNEEZE
 
    struct PANEL_PROPERTIES
    {
-      enum eSCALE : uint8_t
-      {
-         kFOV  = 0,   // on-screen size is a fraction of the framed view
-         kNODE = 1,   // metres = Bound.xy * accumulated Transform.Scale
-      };
-
       enum eBILLBOARD : uint8_t
       {
-         kWORLD  = 0,   // look at the eye, current up
-         kCAMERA = 1,   // look at the eye, roll to the camera's screen up
+         kWORLD  = 0,   // upright along the current up, turned to the eye
+         kCAMERA = 1,   // face the eye, roll to the camera's screen up
          kOFF    = 2,   // honor the node's world rotation
       };
 
@@ -76,7 +70,7 @@ namespace SNEEZE
 
       uint16_t nWidth;        // raster width in CSS pixels; 0 = automatic
       uint16_t nHeight;       // raster height in CSS pixels; 0 = automatic
-      uint8_t  bScale;        // eSCALE
+      uint8_t  bReserved;     // unused; holds the fields below at their byte offsets
       uint8_t  bBillboard;    // eBILLBOARD
       uint8_t  bDensity;      // 0 or 1 = 1x; 2..PANEL_DENSITY_MAX supersamples and sets the dp ratio
       uint8_t  bFilter;       // eFILTER
@@ -91,6 +85,17 @@ namespace SNEEZE
    // for a name not listed, which is a physical object.
    const char* Node_Type_Name    (uint16_t wClass, uint8_t bType);
    bool        Node_Type         (const std::string& sType, uint16_t& wClass, uint8_t& bType);
+
+   // The subtype of a celestial surface or a terrestrial mantle (section 4.4):
+   // the kind of coordinates its subsurfaces follow, a hint they need not
+   // keep. A cylindrical or geodetic mantle's bound is its body's semi-axes.
+   enum eSUBTYPE_COORD : uint8_t
+   {
+      kSUBTYPE_COORD_NUL         = 0,   // no shape declared
+      kSUBTYPE_COORD_CARTESIAN   = 1,
+      kSUBTYPE_COORD_CYLINDRICAL = 2,
+      kSUBTYPE_COORD_GEODETIC    = 3,   // an ellipsoid
+   };
 
    // A type's subtypes by name (section 4.4): "" for a number with no name.
    const char* Node_Subtype_Name (uint16_t wClass, uint8_t bType, uint8_t bSubtype);

@@ -112,9 +112,12 @@ reads an optional `"Primary"` block from the MSF payload:
 
 - `Primary.Camera.dp3Position` (3-element array) and
   `Primary.Camera.dq4Rotation` (4-element quaternion) set the viewport's
-  initial camera pose via `VIEWPORT::Camera`. The opening URL's query
-  (`Position`/`Rotation`, see `CameraFrame.h`) overrides them. The browser
-  never reads a camera from `Data`, which belongs to the fabric's modules.
+  initial camera pose via `VIEWPORT::Camera`; a camera with neither sets no
+  pose. The opening URL's query (`Position`/`Rotation`, see `CameraFrame.h`)
+  overrides them. The browser never reads a camera from `Data`, which belongs
+  to the fabric's modules.
+- `Primary.Camera.fZoom` (float) seeds the tab's zoom (`VIEWPORT::Zoom`, 1 =
+  the world the size the eye sees it).
 - `Primary.rgbBackground` (an `"RRGGBB"` hex string) sets the backdrop via
   `Background()`.
 - `Primary.Ambient` and `Primary.Directional` (objects with `fBrightness` and
@@ -137,24 +140,33 @@ A value the fabric does not author takes the user's saved default
 (`ENGINE::CONFIG::Default`, an `ENGINE::USER_DEFAULT` the host app fills from
 its Settings "Save as my defaults" button), and failing that the built-in
 default: ambient `SCENE_DEFAULT_AMBIENT = 1.0` (the top of the viewport's
-ambient scale), spread and time scale 1, trail length 1/3. Each of the four
-values has its own flag in `USER_DEFAULT`, so a value the user never saved
-uses the built-in default.
+ambient scale), zoom `SCENE_DEFAULT_ZOOM = 0.35` (about 60 degrees across 1080
+pixels at a display scale of 1), spread and time scale 1, trail length 1/3.
+Each of the five values has its own flag in `USER_DEFAULT`, so a value the
+user never saved uses the built-in default.
 - `Primary.Celestial.ttNow` (integer, ticks since J2000.0 TT) or
   `Primary.Celestial.sNow` (ISO-8601 UTC string, e.g. `"2027-01-01T00:00:00Z"`)
   is the instant the simulation clock starts at. `ttNow` wins if both are
   given; a malformed `sNow` logs a warning. With neither, the clock starts at
   the wall clock.
 
-After reading the block, `Primary_Apply` seeds the tab's viewport with the
-resolved ambient intensity, the spread, the time scale and the trail length, and restarts its
-simulation clock at the fabric's start time or the wall clock (`Viewport.md`
-"Presentation values"), so every load starts from the fabric's values whatever
-the sliders were left at.
+After reading the block, `Primary_Apply` records which of the five
+presentation values the fabric authors, its start time and the two scene
+lights as resolved (`PRESENTATION`; a fabric that authors only the
+directional authors an ambient of 0), seeds the tab's viewport with the
+resolved ambient intensity, zoom, spread, time scale and trail length, seats
+the lights and restarts its simulation clock at the fabric's start time or the
+wall clock (`Presentation_Apply`; `Viewport.md` "Presentation values"), so
+every load starts from the fabric's values whatever the sliders were left at.
+`SCENE::Presentation_Reset ()` runs `Presentation_Apply` again from what was
+recorded, against the user's saved defaults as they are at the call, and
+leaves the camera alone; the host's Settings "Reset my defaults" button clears
+the saved defaults and calls it. The error page records only the
+default zoom it forces.
 
 All keys are optional; a fabric with no `"Primary"` block keeps the default
-camera, the black backdrop, the default white ambient, and the default spread,
-time scale and trail length. Non-primary (attached child) fabrics never touch
+camera, the black backdrop, the default white ambient, and the default zoom,
+spread, time scale and trail length. Non-primary (attached child) fabrics never touch
 presentation.
 
 ### Object Identity — OBJECTIX
@@ -424,9 +436,9 @@ As a local transform (world = parent * local):
 | Kind | Types | Position | Rotation |
 |---|---|---|---|
 | System | `PLANETSYSTEM`, `MOONSYSTEM`, `DEBRISSYSTEM`, `SATELLITESYSTEM` | its orbit at the tick, `O (t) * ellipse`; with a spin (`dttxPeriod` set, `dA` = `dB` = 0), `Transform.Position` turned by the spin; `Transform.Position` as a plain offset when `dttxPeriod` is 0 | identity: the orbit's turning is not passed to the children; with a spin, the spin, as a surface's, so the children turn with it |
-| Body | `STAR`, `PLANET`, `MOON`, `DEBRIS` | none (the body sits at its system's origin) | `P (w, t) * Q0`: `Transform.Rotation` turned about the rate vector `w` in `Transform.Position` |
+| Body | `STAR`, `PLANET`, `MOON`, `DEBRIS`, `SATELLITE` | none (the body sits at its system's origin) | `P (w, t) * Q0`: `Transform.Rotation` turned about the rate vector `w` in `Transform.Position` |
 | Surface | `SURFACE` | none | the spin, `2 pi frac ((dttxOrigin + t) / dttxPeriod)` about +Z (negative period = retrograde) |
-| Anything else | up to `STARSYSTEM`, `SATELLITE`, `TRANSPORT` | `Transform.Position`, or an orbit in the `Transform.Rotation` plane when `dA` and `dttxPeriod` are set | `Transform.Rotation` |
+| Anything else | up to `STARSYSTEM`, `TRANSPORT` | `Transform.Position`, or an orbit in the `Transform.Rotation` plane when `dA` and `dttxPeriod` are set | `Transform.Rotation` |
 
 `OrbitOrientation (t)` is the orbit plane `O (t) = F * Rz (node) * Rx (inc) *
 Rz (arg)`: F turns +Z onto the node axis (`fBrightness`, `fReflectivity`, or +Z
@@ -445,10 +457,10 @@ over the massive child systems (unspread positions), with M the system's own
 `fMass` or else its children's sum. The compositor reaches the children through
 `fnChild`; the result is cached per (tick, child count) under a mutex.
 
-`Ring (bType_Parent, dInner, dOuter)` is true for a `DEBRIS` body sitting
-directly on a `PLANET` or `MOON` body: a flat annulus in that body's equatorial
-plane from `Orbit.dB` (inner) to `Orbit.dA` (outer), in metres, textured by its
-own resource, a radial strip with u = 0 at the inner edge.
+`Ring (dInner, dOuter)` is true for a `DEBRIS` body whose subtype is ring (1),
+whatever its parent: a flat annulus in its own XY plane from `Orbit.dB` (inner)
+to `Orbit.dA` (outer), in metres, textured by its own resource, a radial strip
+with u = 0 at the inner edge.
 
 A fabric's node tree is read by `MOCelestial_FromJson` (`RmcObject.cpp`). The
 node format and every key are defined by the MSF node-tree spec (SneezeDoc
@@ -484,16 +496,22 @@ The type decides which keys are read, so nothing is overwritten by accident:
 - Every array must have exactly its count of numbers, or it is ignored.
 
 A bound means one of two things. A **celestial** bound is three semi-axes about
-the node's origin (a body's is its atmosphere). A **terrestrial or physical**
-bound is a box standing on the node's origin: the origin sits at the bottom of
-the box, in the middle of X and Y, so the box reaches from -x/2 to +x/2,
--y/2 to +y/2, and 0 to z in the node's own frame. x and y are full widths and
-z is the full height.
+the node's origin (a body's is its atmosphere, a surface's the surface
+ellipsoid), and so is a **cylindrical or geodetic mantle**'s, which carries its
+body's radii. Any other **terrestrial or physical** bound is a box standing on
+the node's origin: the origin sits at the bottom of the box, in the middle of
+X and Y, so the box reaches from -x/2 to +x/2, -y/2 to +y/2, and 0 to z in the
+node's own frame. x and y are full widths and z is the full height.
 
 The type is `sType` (a name, spec section 4.1) and the subtype `sSubtype` (a
-name, section 4.4). A nestable type whose subtype is not written takes its depth
-in a run of nodes of the same class and type (the parent's subtype plus one);
-debris types are not nested. `sAttachment` (a fabric's URL) makes the node an
+name, section 4.4). A celestial surface and a terrestrial mantle share their
+subtypes (`eSUBTYPE_COORD` in `RmcObject.h`), the kind of coordinates their
+subsurfaces follow: none (0, not written), `cartesian` (1), `cylindrical` (2)
+and `geodetic` (3, an ellipsoid). They are a hint the subsurfaces need not
+keep; only a mantle's also says how its bound is read. A nestable type whose
+subtype is not written takes its depth in a run of nodes of the same class and
+type (the parent's subtype plus one); debris types are not nested.
+`sAttachment` (a fabric's URL) makes the node an
 attachment point: subtype 255, with the URL as `Resource.sReference`.
 `twObjectIx`, when absent, asks the container for the next index
 (`OBJECTIX_IDENTITY`). The children are in `aChild`.
@@ -576,21 +594,33 @@ exceeds the 128-byte `Resource.sReference` wire field. In a fabric's node tree a
 panel is `sType` `"panel"`, usually with no `twObjectIx` (the container assigns
 the next index).
 
+A panel follows the bounds rule. Its front faces local `+X` (an unrotated panel
+is read from its `+X` side), its right is local `+Y` and its up local `+Z`. It
+is `Bound.y` wide and `Bound.z` tall, in metres times the accumulated
+world-matrix column lengths (this node's scale composed with its ancestors), and
+`Bound.x` is its thickness, which may be `0`. The quad lies in the plane `X = 0`
+and stands on the node's origin: the origin is the middle of its bottom edge.
+`Bound.y` and `Bound.z` must be > 0, and so must the scale on those axes. Like
+any bounded node, a panel extends the scene reach (`dMaxReach`, see
+`Control.md`).
+
 The 32-byte `Properties` region is `PANEL_PROPERTIES`. Zero is the default for
 every field. In a fabric's node tree the panel's keys sit on the node:
-`nWidth`, `nHeight` and `bDensity` are numbers; `sScale` (`"fov"` 0, `"node"`
-1), `sBillboard` (`"world"` 0, `"camera"` 1, `"off"` 2) and `sFilter`
-(`"mipmap"` 0, `"nearest"` 1, `"linear"` 2) are names. The fields:
+`nWidth`, `nHeight` and `bDensity` are numbers; `sBillboard` (`"world"` 0,
+`"camera"` 1, `"off"` 2) and `sFilter` (`"mipmap"` 0, `"nearest"` 1,
+`"linear"` 2) are names. Byte 4 is reserved and ignored. The fields:
 
 | Field | Meaning |
 |-------|---------|
 | `nWidth`, `nHeight` | Raster size in CSS pixels. `0` on an axis follows the quad aspect. Both `0` uses a reference height of 512 and a width of `512 * aspect`. One axis set: the other follows aspect. Both set is exact, and the image stretches when that aspect differs from the quad. Each axis is capped at 4096, and `bDensity` is lowered until the raster (CSS size times density) also fits in 4096 on each axis. |
 | `bDensity` | `0` or `1` is 1x. `2`..`4` multiplies the raster and sets RmlUi's dp ratio. CSS `dp` keeps its layout and gains texels. CSS `px` is one texture pixel, so a `px` document does not get larger type from density; raise `nHeight` and the font size together, or author fonts in `dp`. |
-| `bScale` | `0` (default) is FOV size: height is `0.26` times this frame's scene reach in metres, width follows `Bound.x / Bound.y`. `Transform.Scale` is ignored. `1` is node size: metres are `Bound.xy` times the accumulated world-matrix column lengths (this node's scale composed with its ancestors). `Bound` stays the intrinsic size; scale multiplies it. Scale defaults to 1, so `sScale: "node"` makes the panel `Bound` metres. Both modes need `Bound.x` and `Bound.y` > 0. The quad is then placed submit-relative with the rest of the scene. |
-| `bBillboard` | `0` (default) looks at the eye with the current up (the same up the camera uses: a body's surface or nearest terrestrial object inside its atmosphere, otherwise the star system, galaxy, or universe). `1` looks at the eye and rolls so panel up matches the camera's screen up (the view-plane up, not the current up). A look direction parallel to that up hint falls back to an axis across the panel. `2` turns billboarding off and honors the node's world rotation. Position is the world translation in metres. |
+| `bBillboard` | `0` (default) stays upright: its up is held along the current up (the same up the camera uses: a body's surface or nearest terrestrial object inside its atmosphere, otherwise the star system, galaxy, or universe), and it turns only about that up, front toward the eye. With the eye straight above or below, it faces against the camera's level look. `1` turns about its origin until the normal from its centre meets the eye, with its up along the camera's screen up (the view-plane up, not the current up). `2` turns billboarding off and honors the node's world rotation. |
 | `bFilter` | `0` (default) samples linearly across a mip chain, so a panel drawn smaller than its raster reads from a lower mip (steady glyphs while moving and at a distance). `1` is nearest, with no mips (texel-exact, blocky when enlarged, aliased when small). `2` samples linearly from the full-size level only (crisp at about one texel per screen pixel, swims when small); it uses Halogen's `mipmap` sampler extension, and other devices keep mipmaps. Other values are treated as `0`. A change on a live node rebuilds the panel's renderer entry. |
 
-The unit quad is `[-0.5, 0.5]` in XY with `+Z` as the normal, so the X column length is the full width. Panels do not contribute to `dMaxReach` (see `Control.md`).
+The compositor draws the renderer's unit quad (`[-0.5, 0.5]` in its XY, `+Z`
+its normal) with its X column the panel's right times the width, its Y column
+the panel's up times the height, and its centre half the height above the
+origin, submit-relative with the rest of the scene.
 
 ## Fabric Ownership Modes
 

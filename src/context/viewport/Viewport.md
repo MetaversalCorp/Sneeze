@@ -31,8 +31,9 @@ Owned by CONTEXT. pImpl pattern.
 - Input: `Input_Mouse()` / `Input_Key()` (accumulated under `m_mxInput`).
 - Framebuffer: `FrameBuffer_Write()` / `FrameBuffer_Capture()` /
   `FrameBuffer_Release()` (producer-consumer with mutex).
-- Timing: `Accumulate()` tracks per-section durations; `Diagnostics()` logs
-  FPS and averages once per second.
+- Timing: `Accumulate()` tracks per-section durations; `Diagnostics()`
+  publishes the rates and averages once per second (the TEMPORARY
+  `RENDERING` snapshot).
 - Scene invalidation: `Scene_Invalidate()` (set, called from any thread) /
   `Scene_Invalidate_Consume()` (test-and-clear, called by the compositor) carry
   a request to fully rebuild the renderer scene across threads (atomic flag).
@@ -82,7 +83,7 @@ framebuffer publish path is skipped entirely.
 
 | Type | Purpose |
 |------|---------|
-| `SPHERE_DATA` | Position, radius, color, optional texture pixels, emissive flag, `mOrient` (body rotation the textured sphere follows; identity by default) |
+| `SPHERE_DATA` | Position, `fd3Radius` (semi-axes along `mOrient`'s axes; an untextured sphere takes the largest), color, optional texture pixels, emissive flag, `mOrient` (body rotation the textured ellipsoid follows; identity by default) |
 | `CURVE_POINT` | Vertex with position and radius |
 | `CURVE_DATA` | Polyline (vector of CURVE_POINTs) with color |
 | `STARFIELD_POINT` | One point in the batched star field: submit-relative position, radius, color. Compiled only when `STARFIELD` is defined (nothing defines it), together with `SubmitStarfield` |
@@ -118,6 +119,7 @@ any thread (one mutex) and read by the compositor every frame:
 | Accessor | Range | Meaning |
 |---|---|---|
 | `Ambient (float)` / `Ambient ()` | [`AMBIENT_MIN`, `AMBIENT_MAX`] = [0, 1] | Scene ambient intensity; the compositor maps 1 to the renderer's useful maximum (`Control.md` "Lighting"). |
+| `Zoom (float)` / `Zoom ()` | [`ZOOM_MIN`, `ZOOM_MAX`] = [0.1, 10] | Magnification; 1 shows the world the size the eye sees it, under 1 is wider, over 1 narrower (`Control.md` "Field of view"). |
 | `Spread (float)` / `Spread ()` | [`SPREAD_MIN`, `SPREAD_MAX`] = [0.1, 1] | Celestial spread; pulls celestial systems toward their parents (`Control.md` "Celestial spread"). |
 | `TimeScale (float)` / `TimeScale ()` | any finite value | Simulated seconds per real second; 0 freezes, negative runs backward. |
 | `TrailLength (float)` / `TrailLength ()` | [`TRAIL_LENGTH_MIN`, `TRAIL_LENGTH_MAX`] = [0, 1] | Share of a full orbit each orbit trail covers; 0 draws no trails (`Control.md` "Orbit trails"). |
@@ -127,11 +129,17 @@ any thread (one mutex) and read by the compositor every frame:
 The setters clamp to the range and ignore non-finite values. Changing the time
 scale rebases the clock at the current simulated time, so the clock never jumps.
 `SCENE::Primary_Apply` seeds all of them on every primary-fabric load: the
-ambient from the resolved `Primary.Ambient`, spread and time scale from
-`Primary.Celestial` (default 1), and a clock reset (`Scene.md`). A host's
-Settings sliders read them when shown and write them on change; nothing is
-persisted. The compositor copies `Time ()` into the public `m_ttNow` once per
+ambient from the resolved `Primary.Ambient`, the zoom from `Primary.Camera`,
+spread, time scale and trail length from `Primary.Celestial`, each falling back
+to the user's saved default and then the built-in one, and a clock reset
+(`Scene.md`). A host's Settings sliders read them when shown and write them on
+change. The compositor copies `Time ()` into the public `m_ttNow` once per
 frame so every reader in that frame sees the same instant.
+
+`DisplayScale (float)` / `DisplayScale ()` is the display's physical pixels per
+logical pixel (the OS display scale, 1 at 96 DPI), set by the host each frame
+for the display the view is on; it is not seeded or saved. Together with the
+zoom it sets the field of view.
 
 In `BuildScene` the ANARI backend switches on each placed light's `eType`:
 
@@ -229,7 +237,11 @@ factors, optional decoded RGBA8 base-color, emissive, metallic-roughness, normal
 glTF `wrapS`/`wrapT`, default REPEAT, plus mag filter and a Filament `KHR_texture_transform` UV matrix), `nTextureTexCoord` / `nEmissiveTexCoord` (0 or 1), `bUnlit` (`KHR_materials_unlit` without MToon), `bDoubleSided` (glTF `doubleSided`, default false), `eAlpha` (`kOPAQUE` / `kMASK` / `kBLEND`) with `fAlphaCutoff` for MASK, and a stable instance
 identity (`pInstanceOwner` = the scene `NODE*`, `nDrawIx` = slot in that node's
 `GLTF_RENDER_MODEL::aMesh`). The caller owns the backing storage for the
-lifetime of the submission (same contract as `PANEL_DATA`).
+lifetime of the submission (same contract as `PANEL_DATA`). `Mesh_IsDrawable`
+says which draws the renderer draws: any with positions except a rigid draw
+whose vertices all sit on one point, which shows nothing and whose empty box
+Filament refuses (streamed 3D tiles carry them). The compositor uses the same
+test for the tile draws it submits and waits on.
 
 Planetary rings use the same path: the compositor's ring cache (`RING_CACHE`)
 owns a unit annulus from `GenerateUnitRing` (`UVSphere.cpp`: outer radius 1,
@@ -418,7 +430,11 @@ or texture rebuilds the scene.
 
 - **Textured sphere** -- the shared unit UV sphere carrying the texture as
   vertex colours, placed by its own instance (transform = radius x
-  orientation + position). A move commits only the instance transform.
+  orientation + position). A move commits only the instance transform. The
+  texture is equirectangular in geodetic latitude and longitude: each vertex
+  takes the colour at those of the ellipsoid's normal at its point, so the
+  colours are baked for a texture on a shape (its Y and Z semi-axes over its
+  X, the `SPHERE_COLOR_CACHE` key), and a change of shape recreates the entry.
 - **Untextured sphere** -- an ANARI `"sphere"` geometry on a direct world
   surface; a move re-commits its geometry.
 - A sphere's texture pixels and its colour are sRGB-encoded and are decoded to
@@ -494,17 +510,15 @@ The camera is a free-fly model. Its state is an eye position plus a facing:
   origin in world metres as of the last frame. The compositor keeps both
   current (see Control.md "Camera root").
 - `m_dm33Frame` -- the up frame in WORLD axes: unit columns X, Y, Z (Z is up),
-  set by the compositor from the node that says which way is up (see
-  Control.md "Which way is up"). Identity until then.
+  set by the compositor each frame from the regions holding the eye, turning
+  across the zone just inside each region's bound (see Control.md "Which way
+  is up"). Identity until then.
 - `m_dTheta` / `m_dPhi` -- yaw (azimuth about the up frame's +Z) and pitch
   from its XY plane. The look direction derives from these; the eye never
   derives from a pivot + distance.
-- `m_bHalted` -- set while the eye has crossed into a region whose up differs
-  and the user has not yet accepted it (`VIEWPORT::Reorient`): the wheel and
-  keys do nothing; looking around still works.
 - `m_dv3RootBody` (the centre of Root's body as an offset from Root, world
-  axes), `m_dRootDistance` (the eye's distance from it), `m_dRootRadius`
-  (atmosphere = bounding sphere), `m_dRootSurfaceRadius` (surface sphere) --
+  axes), `m_dRootDistance` (the eye's distance from it), `m_dRootSurfaceRadius`
+  (the surface's `Radius ()`, its X semi-axis) --
   fed by the compositor each frame. The hard floor stops on the surface
   ellipsoid `m_de6RootSurface` (in the surface's local frame) in `m_dm33RootSurface`
   (those axes in world), along the ray from the body centre through the eye.
@@ -514,10 +528,15 @@ The camera is a free-fly model. Its state is an eye position plus a facing:
   surface, or above the bounding sphere of a celestial node whose contents have
   not streamed in (never more than above Root's surface), fed by the compositor
   each frame (`View_Altitude`); it governs key travel speed and the wheel step.
-  Root's own surface is the ellipsoid, so the equatorial sphere does not count
-  as the ground. Never negative once measured; -1 until then.
+  Every surface is its ellipsoid, so the sphere of its largest semi-axis does
+  not count as the ground. Never negative once measured; -1 until then.
 - `m_dv3LookForward` / `m_dv3LookUp` -- the final look basis in world axes, written by
   `Update()`. The compositor builds the camera from these.
+- `m_dTravelSeconds` -- how long the eye travelled this frame, written by
+  `Update()`: the frame's time while a key moves it, plus a tenth of a second
+  per wheel notch (`NAV_TURBO_NOTCHES`, a steady spin); 0 while it is still.
+  The compositor turns up only while the eye travels (see Control.md "Which
+  way is up").
 
 | Input | Action |
 |-------|--------|
@@ -525,7 +544,7 @@ The camera is a free-fly model. Its state is an eye position plus a facing:
 | Scroll wheel | Glide the eye forward/back along the ray through the pointer (the view centre while dragging), so the point under the pointer stays under it |
 | W / S | Move forward / back along the facing ray |
 | A / D | Strafe left / right |
-| Space / Ctrl | Rise / descend along up |
+| Space or E / Q | Rise / descend along up |
 | Shift + keys | Turbo: the keys travel as fast as a steady spin of the wheel |
 | XR left stick / right stick Y | Strafe along the left controller's aim / rise and descend (`Move()`) |
 | XR grip + stick | Boost: the stick travels up to `NAV_BOOST_MULTIPLIER` (`10`) times faster, scaled by how hard the harder-pressed grip is squeezed |
@@ -533,22 +552,22 @@ The camera is a free-fly model. Its state is an eye position plus a facing:
 `Update()` evolves this state from one frame of input. Each wheel notch covers
 `SCROLL_FRACTION` (`0.10`) of the travel altitude below (at least `SCROLL_MIN_M`,
 `10` m, so the wheel can lift off a surface). Key travel is a speed of `NAV_SURFACE_CRAWL_MPS + NAV_SPEED_SLOPE * dMoveScale * altitude` metres per
-second (`2.0` and `0.407`); with Shift held it is at least `NAV_TURBO_NOTCHES`
+second (`2.0` and `0.06615`; `dMoveScale` is the host's speed setting, 1.0 at
+its default); with Shift held it is at least `NAV_TURBO_NOTCHES`
 (`10`) wheel notches a second, one altitude per second whatever the move
 scale. Altitude is `m_dAltitude`, the height above the
 nearest body's surface or unloaded system's bounding sphere, so travel is fast in the gulfs between bodies and eases
 to a crawl at any surface, whatever the eye is anchored to. A
 hard floor stops the eye on the surface ellipsoid of Root's body, keeping the
 step's full length as travel along the surface. Forward and right come from
-yaw and pitch in the up frame; Space and Ctrl move along its +Z.
+yaw and pitch in the up frame; Space, E and Q move along its +Z.
 `MOUSE_SENSITIVITY` is `0.002`.
 
 `Frame (dm33Frame, bKeepLook)` sets the up frame. With `bKeepLook` the look keeps
-pointing where it was in the world (used at placement and while the scene
-streams in); without it the look turns by the shortest arc that carries the
+pointing where it was in the world (every frame, as the up turns across a
+region's zone); without it the look turns by the shortest arc that carries the
 old up onto the new, as someone standing on the ground tilts with it (used
-when the user accepts a new up, and when the nearest terrestrial object
-changes). Yaw and pitch are re-derived in
+when the nearest terrestrial object changes). Yaw and pitch are re-derived in
 the new frame, pitch held short of the poles. `Forward ()` is the look in world
 axes.
 
@@ -562,12 +581,6 @@ whole-scene frame) happens once, after the primary fabric resolves
 (`IsPrimaryResolved()`); thereafter the state is the user's and is never
 overridden, except that inside a body the eye rides its spin and the up follows
 the ground (see `Control.md` "Which way is up").
-
-When the view halts at a boundary the compositor calls
-`IVIEWPORT::OnReorient (true, sFrom, sTo)` on the compositor thread; the host
-tells the user their orientation will change from `sFrom` to `sTo` and calls
-`VIEWPORT::Reorient ()` on their click. `OnReorient (false, ...)` means the
-halt ended on its own (the eye is back in the region it came from).
 
 ## INPUT
 

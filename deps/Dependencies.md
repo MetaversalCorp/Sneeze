@@ -62,7 +62,9 @@ two modes because there are two moments that matter:
   ref resolves to locally. Runs on **every build** (the deps `-DDEP=<x>` path,
   and `sneeze_verify_all` from the Sneeze src build). It
   catches a tag/SHA the manifest bumped but the clone never moved. It does **not**
-  detect a branch's upstream moving — that needs the network.
+  detect a branch's upstream moving — that needs the network. A branch checkout
+  that descends from its remote-tracking tip holds commits made in the clone and
+  not yet pushed; it is `AHEAD`, a warning that never halts the build.
 - **FRESHNESS** — OFFLINE plus, for a branch ref, one read-only `git ls-remote`
   to compare against the upstream tip: local equal-or-ahead is OK, behind is
   flagged. Runs **only** in the explicit sync step (`-Verify` / `-Sync`), which
@@ -72,9 +74,10 @@ This split is deliberate: normal builds stay offline and fast; the network is
 touched only when you deliberately ask "am I up to date with upstream?" right
 after pulling latest Sneeze.
 
-Status values: `OK`, `SKIP` (dep not enabled/cloned), `MISMATCH` (tag/SHA
-wrong), `BEHIND` (branch behind upstream, FRESHNESS only), `UNKNOWN`, and
-`STALE`.
+Status values: `OK`, `SKIP` (dep not enabled/cloned), `AHEAD` (branch holds
+local commits not yet pushed; reported, never fails), `MISMATCH` (tag/SHA
+wrong), `BEHIND` (branch behind upstream, or holding local commits while
+upstream moved on; FRESHNESS only), `UNKNOWN`, and `STALE`.
 
 An uncloned dep still reports `SKIP`. The offline build gate does not halt on
 that, so a deps configure can clone through ExternalProject. The standalone
@@ -116,8 +119,8 @@ Three steps, matching how you actually work:
    - Windows: `.\scripts\build-windows.ps1 -Verify`
    - Linux/macOS: `./scripts/build-deps.sh --verify`
 
-   Read-only. Reports every dep in FRESHNESS mode (`OK` / `BEHIND` / `MISMATCH` /
-   `STALE`); exits non-zero if anything is stale. If it flags something,
+   Read-only. Reports every dep in FRESHNESS mode (`OK` / `AHEAD` / `BEHIND` /
+   `MISMATCH` / `STALE`); exits non-zero if anything is out of date or stale. If it flags something,
    bring it into line:
    - `.\scripts\build-windows.ps1 -Sync` (all) or `-Only <dep> -Sync` (one)
    - `./scripts/build-deps.sh --sync` (all) or `--only <dep> --sync` (one)
@@ -127,8 +130,9 @@ Three steps, matching how you actually work:
    - **Moves** the out-of-date checkouts: a tag/SHA ref is fetched and checked
      out; a branch ref is fetched and **fast-forwarded** (never a hard reset —
      local commits worked ahead of the branch are preserved; a diverged branch is
-     left as-is with a warning). A shallow clone is reset to the remote tip,
-     because a depth-1 history cannot prove the fast-forward.
+     left as-is with a warning). A shallow clone that cannot fast-forward and
+     holds no local commits is reset to the remote tip, because a depth-1
+     history cannot prove the fast-forward.
    - **Rebuilds**, in **both Debug and Release** (the checkout is shared across
      configs; the two build trees are not), every in-scope dep that moved, is
      **missing a build stamp**, or **transitively depends on any dep being
@@ -137,7 +141,9 @@ Three steps, matching how you actually work:
      stamp, still drags its already-stamped dependents along).
    - With `-Only <dep>`, the scope is that dep **and its dependents** (never its
      dependencies — an out-of-date dependency of the target is reported by
-     `-Verify`, not touched here).
+     `-Verify`, not touched here). No checkout outside the scope moves, and the
+     rebuild's configure gates only the deps it rebuilds and what they build
+     against, so an out-of-date dep the rebuild does not use cannot block it.
    - **Resumable.** The rebuild set is scrubbed in both configs **up front**, so a
      build that fails partway leaves honest "not built" state (no stamp) in both
      configs. Fix the error and re-run `-Sync`: the missing-stamp clause makes it
@@ -145,7 +151,8 @@ Three steps, matching how you actually work:
      means the first `-Sync` builds any config you have never built.)
 3. **Build normally** — `.\scripts\build-windows.ps1` (or `-All` for first-time
    deps+Sneeze). The OFFLINE gate confirms checkouts match the manifest and halts
-   with the offending dep named if not. Nothing is fetched or moved.
+   with the offending dep named if not; local commits not yet pushed only warn.
+   Nothing is fetched or moved.
 
 ## Reporting: `tools/DepGraph/depgraph.py`
 
@@ -214,47 +221,29 @@ the recipe, run twice by the recipe: at deps configure (existing clone) and as
 
 When you add or edit a patch script:
 
-1. Name it in **both** sidecar lists: `$DepSidecars` in `scripts/dep-sync.ps1`
-   and `sidecars()` in `scripts/ci-dep-fingerprint.sh`. The first clears the
-   dep's build stamp when the script is newer (Windows and Quest builds only,
-   see below); the second puts the script in the CI cache key.
+1. Name it in the sidecar lists: the filament recipe list in
+   `scripts/dep-sync.ps1` and `scripts/build-deps.sh`, and `sidecars()` in
+   `scripts/ci-dep-fingerprint.sh`. The first two clear the dep's build stamp
+   when the script is newer; the last puts the script in the CI cache key.
 2. Keep it idempotent, and make it fail loudly when the expected source text is
    not found.
 
 ### Applying a patch change on an existing machine
 
-**Known gap: Linux and macOS.** Stamp invalidation exists only in
-`scripts/dep-sync.ps1`, which `build-windows.ps1` and `build-android.ps1` load.
-`scripts/build-deps.sh` has no equivalent, so on Linux and macOS a changed
-recipe or patch script does **not** clear the dep's stamp, and
-`./scripts/build-deps.sh --only <dep>` skips an already-stamped dep without
-warning. There, always rebuild the patched dep with `--rebuild`:
-`./scripts/build-deps.sh --only filament --rebuild`. CI is not affected: its
-cache keys already include the patch scripts.
-
-On Windows and Quest, a changed patch script or recipe clears only the
-**patched dep's** stamp, and only on a non-`-Sync` deps build (`-Deps`, or
-`-Only <dep>`). On every platform, the patched dep's dependents keep their
-stamps and are skipped, so their outputs go stale. Rebuild them by hand, in
-this order, for each platform you build:
-
-1. Rebuild the patched dep: `.\scripts\build-windows.ps1 -Only filament`
-   (Linux/macOS: `./scripts/build-deps.sh --only filament --rebuild`). Check
-   that the install tree under
-   `deps/builds/<platform>/release/libs/filament/install/` has fresh
-   timestamps.
-2. Rebuild the dependent whose output carries the patch, with a full scrub:
-   `.\scripts\build-windows.ps1 -Only halogen -Rebuild`, and for Quest
-   `.\scripts\build-android.ps1 -Only halogen -Rebuild` (Linux/macOS:
-   `./scripts/build-deps.sh --only halogen --rebuild`).
-3. Rebuild the app (Rubidium) so it packages the new Halogen library.
+A changed patch script or recipe clears that dep's stamp and the stamps of
+every dep built on it, on Windows, Quest, Linux, and macOS. A full `-Deps`
+then rebuilds them in the same run. CI cache keys already include the patch
+scripts.
 
 Halogen compiles its `.mat` materials with the Windows host `matc`, which embeds
 Filament's shader sources, and its CMake does not track `matc` as an input. A
 Halogen build tree that is not scrubbed keeps the old compiled materials
-without any warning. This is why the shader patch needs step 2 even though
-nothing in Halogen changed. `-Sync` does this automatically, because it
-rebuilds every dependent of a rebuilt dep.
+without any warning. `-Sync` rebuilds every dependent of a rebuilt dep.
+After a shader-patch change, rebuild Halogen with a full scrub:
+`.\scripts\build-windows.ps1 -Only halogen -Rebuild`, and for Quest
+`.\scripts\build-android.ps1 -Only halogen -Rebuild` (Linux/macOS:
+`./scripts/build-deps.sh --only halogen --rebuild`). Then rebuild the app
+(Rubidium) so it packages the new Halogen library.
 
 A fresh machine needs none of this: every dep builds from scratch with the
 patches applied.

@@ -54,7 +54,7 @@ namespace SNEEZE
    {
       uint64_t                                              qwKey           = 0;
       ECLIPS3::DPOINT3                                      dp3Position;
-      float                                                 fRadius;
+      ECLIPS3::FDIAGONAL3                                   fd3Radius;      // semi-axes along mOrient's axes
       RGB                                                   rgbColor;
 
       // The body's own orientation in the render frame (rotation only, unit
@@ -200,7 +200,13 @@ namespace SNEEZE
       // Compositor frustum test. False = leave GPU buffers in place but omit
       // this instance from the world bind list (SyncMeshes must not retire it).
       bool                                                  bVisible        = true;
+      bool                                                  bTile           = false;     // 3D Tiles ground, admitted ahead of other meshes
    };
+
+   // A draw the renderer draws. A rigid draw whose vertices all sit on one
+   // point is not one: it shows nothing, and a renderer may refuse its empty
+   // box. Streamed 3D tiles carry them.
+   bool Mesh_IsDrawable (const MESH_DATA& Mesh_Data);
 
    // One cut prism in world metres, taken from a resident node's Cut and frame.
    struct CUT_PRISM
@@ -441,6 +447,9 @@ namespace SNEEZE
       virtual void LoadElapsed   (double dSeconds) { (void) dSeconds; }
       virtual void DisplayElapsed (double dSeconds) { (void) dSeconds; }
       virtual bool Mesh_Streaming () const { return false; }
+      // A rigid draw (owner and draw index, as submitted) the renderer has
+      // admitted and is drawing.
+      virtual bool Mesh_Shown (const void* pOwner, uint32_t nDrawIx) const { (void) pOwner; (void) nDrawIx; return true; }
       virtual void EndFrame () = 0;
 
       // Forces a full scene rebuild on the next frame (e.g. after a scene swap).
@@ -490,6 +499,7 @@ namespace SNEEZE
          ECLIPS3::DPOINT3                  dp3Eye                = { 0.0, 0.0, 0.0 };   // camera position the build saw, metres
          double                            dEyeNear              = 0.0;      // nearest trail point to dp3Eye, metres
          double                            dFactor               = 0.0;      // spread factor on the orbit points
+         double                            dScreenFrac           = 0.0;      // tube radius as a fraction of camera distance
          double                            dTrailLength          = 0.0;      // share of a full orbit it covers
       };
 
@@ -506,6 +516,7 @@ namespace SNEEZE
          double                            dReach                = 0.0;      // how far the guides reach from the centre, metres
          ECLIPS3::DPOINT3                  dp3Eye                = { 0.0, 0.0, 0.0 };   // camera at build, metres
          double                            dNear                 = 0.0;      // guides' nearest distance to the camera at build, metres
+         double                            dScreenFrac           = 0.0;      // tube radius as a fraction of camera distance at build
       };
 
       // One ring: its unit geometry (see GenerateUnitRing), rebuilt only when
@@ -550,19 +561,15 @@ namespace SNEEZE
       // renderer scene."
       SCENE*                               m_pScene_Last         = nullptr;
 
-      // Which way is up (see View_Up in Compositor.cpp). The region whose up
-      // the view has accepted, the node whose axes gave it, and its name for
-      // the host's message; while the view is halted at a boundary, the region
-      // crossed into. Nodes are compared, never dereferenced. Until the user
-      // first moves after a placement (m_bUp_Settled), a region change is
-      // taken without a halt: it comes from the scene streaming in, not from
-      // the user crossing anything.
-      bool                                 m_bUp_Known           = false;
-      bool                                 m_bUp_Settled         = false;
+      // Which way is up (see View_Up in Compositor.cpp): last frame's region
+      // and the node whose axes gave its up, so a new source within one body
+      // can be told from a crossing. Compared, never dereferenced; null after
+      // a placement. m_dv3Up_Target is the up the view was turning toward
+      // last frame (WORLD axes): while the eye is still, up turns only as far
+      // as that has moved since (see Up_Limit).
       const NODE*                          m_pUp_Region          = nullptr;
       const NODE*                          m_pUp_Source          = nullptr;
-      const NODE*                          m_pUp_Pending         = nullptr;
-      std::string                          m_sUp_Region;
+      ECLIPS3::DVECTOR3                    m_dv3Up_Target        = { 0.0, 0.0, 1.0 };
 
       // Inside a body the eye rides it: the root it rode last frame and that
       // node's world rotation then (unit columns), so the next frame can turn
@@ -576,6 +583,12 @@ namespace SNEEZE
       // Terrestrial cull ratio for this tab (see Cull_Terrestrial_Adjust).
       // 0 means the next frame starts it at TERRESTRIAL_LOAD_ANGULAR_RATIO.
       double                               m_dCull_Terrestrial   = 0.0;
+
+      // Tile screen-space error cutoff for this tab (see Tile_Sse_Adjust),
+      // and the bytes of the tiles this frame's selection asks for, which
+      // drive it. 0 means the next frame starts it at TILESET_SSE_MAX.
+      double                               m_dTile_Sse           = 0.0;
+      size_t                               m_nTile_Bytes_Select  = 0;
 
       std::unordered_map<uint64_t, double>        m_mapExtent;
       std::unordered_map<uint64_t, TRAIL_CACHE>   m_mapTrail;
@@ -604,6 +617,7 @@ namespace SNEEZE
          std::vector<uint32_t>                 aDrawIx;
          std::chrono::steady_clock::time_point tpAsked;
          uint64_t                              nFrameDrawn  = 0;
+         uint64_t                              nFrameSelected = 0;   // first frame of the current run as the selection
          ECLIPS3::DMATRIX44                    mDrawn       = {};
          bool                                  bDrawnZUp    = false;
          uint64_t                              qwCut        = 0;
@@ -617,6 +631,14 @@ namespace SNEEZE
       // was not asked for, same as m_mapHold. Nodes are compared, never dereferenced.
       std::unordered_map<const NODE*, std::unordered_map<std::string, RESOURCE_HOLD>> m_mapHold_External;
       uint32_t                                                                       m_nTileDraw_Next = 1;
+      // Tiles already on screen a cut may still clip this frame
+      // (TILESET_CUT_PER_FRAME), refilled the first time one asks in a frame.
+      uint64_t                                                                       m_nFrame_Cut     = 0;
+      uint32_t                                                                       m_nCut_Left      = 0;
+      // Per tileset node, the last frame every tile it selected was on screen.
+      // A tile replaced before then has been covered and lingers no longer
+      // than TILESET_LINGER_FRAMES. Dropped with the node's m_mapHold_Tile.
+      std::unordered_map<const NODE*, uint64_t>                                      m_mapTile_Shown;
    };
 }
 

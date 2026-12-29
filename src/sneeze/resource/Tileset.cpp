@@ -292,10 +292,11 @@ namespace
       double                                                       dFromBody;      // its length
       double                                                       dOccluder;      // radius of a sphere wholly inside the body, or 0 when the test is off
       double                                                       dAltitude;      // height above the body surface, or < 0 when unknown
-      double                                                       dSseMax;        // TILESET_SSE_MAX: refine while the screen-space error exceeds it
+      double                                                       dSseMax;        // the caller's cutoff: refine while the screen-space error exceeds it
       bool                                                         bKeepReplaced;  // keep a replaced parent loaded while its children are admitted
       FN_TILESET_CONTENT                                           fnContent;
       FN_TILESET_HELD                                              fnHeld;
+      FN_TILESET_HELD                                              fnShown;
       void*                                                        pUser;
       std::vector<TILESET_DRAW>*                                   paDraw;
       std::unordered_map<const TILESET*, std::vector<int8_t>>      mapHeld;    // Tree_Held per tile this frame: -1 unknown, 0, 1
@@ -304,13 +305,16 @@ namespace
    // Screen-space distance. The gap to the volume is 0 once the eye is inside
    // it, which would refine to the leaves from any height. Above a body the
    // altitude is used when it is greater, so the coarser tile stays until the
-   // eye is nearer the ground. At the ground the altitude is 0.
-   static double Sse_Distance (double dGap, double dAltitude)
+   // eye is nearer the ground. At the ground the altitude is 0. The altitude is
+   // measured to the body's ellipsoid, not the terrain, so it never counts for
+   // more than the tile's own radius: a small tile holding the eye is within
+   // that radius of the ground whatever the ellipsoid says.
+   static double Sse_Distance (double dGap, double dAltitude, double dRadius)
    {
       double dDist = dGap;
 
       if (dAltitude >= 0.0  &&  dAltitude > dDist)
-         dDist = dAltitude;
+         dDist = std::max (dGap, std::min (dAltitude, dRadius));
       if (dDist < 1.0e-7)
          dDist = 1.0e-7;
 
@@ -493,6 +497,20 @@ namespace
       // otherwise an empty root would hide every GLB under it.
       bRefine = !Tile.aChild.empty ()  &&  (dSse > dCut  ||  Tile.aContent.empty ());
 
+      // A replacing tile still on its way to the screen is not stepped past.
+      // Its parent lingers under it meanwhile, one level coarser. Its
+      // children are still visited, so they load in the meantime.
+      bool bWait = false;
+
+      if (bRefine  &&  !Tile.bAdditive  &&  Sel.fnShown != nullptr)
+      {
+         for (const std::string& sUrl : Tile.aContent)
+         {
+            if (!bWait  &&  !Sel.fnShown (sUrl, Sel.pUser))
+               bWait = true;
+         }
+      }
+
       if (bRefine  &&  Tile.bAdditive)
       {
          bool bSelf = true;
@@ -522,7 +540,7 @@ namespace
                bChildren = false;
          }
 
-         if (!bChildren)
+         if (!bChildren  ||  bWait)
          {
             Sel.paDraw->erase (Sel.paDraw->begin () + static_cast<std::ptrdiff_t> (nMark), Sel.paDraw->end ());
 
@@ -585,7 +603,7 @@ namespace
          if (!Tileset.bError_Metres)
             dError *= Mat4_MaxScale (mVolume);
          if (dError > 0.0  &&  Sel.pdp3Eye != nullptr)
-            dSse = dError * Sel.dPixelPerRad / Sse_Distance (dDist, Sel.dAltitude);
+            dSse = dError * Sel.dPixelPerRad / Sse_Distance (dDist, Sel.dAltitude, dRadius);
 
          if (!Past_Horizon (Sel, dp3Center, dRadius))
          {
@@ -1181,7 +1199,7 @@ eTILESET_PARSE SNEEZE::Tileset_Load (const uint8_t* pData, size_t nLen, const st
    return eResult;
 }
 
-void SNEEZE::Tileset_Select (const TILESET& Tileset, const DMATRIX44& mNode, const DPOINT3* pdp3Eye, double dPixelPerRad, double dOccluder, double dAltitude, const TILESET_FRUSTUM* pFrustum, FN_TILESET_CONTENT fnContent, FN_TILESET_HELD fnHeld, void* pUser, std::vector<TILESET_DRAW>& aDraw, double* pdReach, bool bKeepReplaced)
+void SNEEZE::Tileset_Select (const TILESET& Tileset, const DMATRIX44& mNode, const DPOINT3* pdp3Eye, double dPixelPerRad, double dSseMax, double dOccluder, double dAltitude, const TILESET_FRUSTUM* pFrustum, FN_TILESET_CONTENT fnContent, FN_TILESET_HELD fnHeld, FN_TILESET_HELD fnShown, void* pUser, std::vector<TILESET_DRAW>& aDraw, double* pdReach, bool bKeepReplaced)
 {
    if (pdReach)
       *pdReach = 0.0;
@@ -1208,10 +1226,11 @@ void SNEEZE::Tileset_Select (const TILESET& Tileset, const DMATRIX44& mNode, con
       Sel.dFromBody    = 0.0;
       Sel.dOccluder    = 0.0;
       Sel.dAltitude    = dAltitude;
-      Sel.dSseMax      = TILESET_SSE_MAX;
+      Sel.dSseMax      = dSseMax;
       Sel.bKeepReplaced = bKeepReplaced;
       Sel.fnContent    = nullptr;
       Sel.fnHeld       = fnHeld;
+      Sel.fnShown      = fnShown;
       Sel.pUser        = pUser;
       if (pdp3Eye != nullptr)
       {
@@ -1233,7 +1252,7 @@ void SNEEZE::Tileset_Select (const TILESET& Tileset, const DMATRIX44& mNode, con
       if (Tileset.bError_Metres  &&  Tileset.dGeometricError >= 0.0  &&  pdp3Eye != nullptr)
       {
          const double dDist = std::max (0.0, pdp3Eye->Distance (dp3Center) - dRadius);
-         const double dSse  = Tileset.dGeometricError * dPixelPerRad / Sse_Distance (dDist, dAltitude);
+         const double dSse  = Tileset.dGeometricError * dPixelPerRad / Sse_Distance (dDist, dAltitude, dRadius);
 
          bHide = dSse <= Sel.dSseMax;
       }

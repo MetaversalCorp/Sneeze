@@ -69,7 +69,6 @@
 #define NODE_KEY_PANEL_WIDTH                  "nWidth"
 #define NODE_KEY_PANEL_HEIGHT                 "nHeight"
 #define NODE_KEY_PANEL_DENSITY                "bDensity"
-#define NODE_KEY_PANEL_SCALE                  "sScale"
 #define NODE_KEY_PANEL_BILLBOARD              "sBillboard"
 #define NODE_KEY_PANEL_FILTER                 "sFilter"
 
@@ -99,13 +98,13 @@ namespace SNEEZE
       "mantle", "water", "land", "country", "territory", "state", "county", "city", "community", "sector", "parcel",
    };
 
-   // sSubtype names by Map subtype number (spec section 4.4).
-   static const char* s_asSubtype_Surface[] = { "spherical", "cylindrical", "cartesian", };
+   // sSubtype names by Map subtype number (spec section 4.4). A surface and a
+   // mantle share theirs, in eSUBTYPE_COORD order.
+   static const char* s_asSubtype_Coord[]   = { "", "cartesian", "cylindrical", "geodetic", };
    static const char* s_asSubtype_Debris[]  = { "", "ring", "comet", "asteroid", };
    static const char* s_asSubtype_Water[]   = { "", "ocean", "sea", };
 
    // Panel choices by PANEL_PROPERTIES value (spec section 5.7).
-   static const char* s_asPanel_Scale[]     = { "fov", "node", };
    static const char* s_asPanel_Billboard[] = { "world", "camera", "off", };
    static const char* s_asPanel_Filter[]    = { "mipmap", "nearest", "linear", };
 
@@ -143,6 +142,12 @@ namespace SNEEZE
    static bool IsWater (uint16_t wClass, uint8_t bType)
    {
       return wClass == RMAP::MAP::MAP_OBJECT_CLASS_TERRESTRIAL  &&  bType == RMAP::MAP::MAP_OBJECT_TERRESTRIAL::WATER;
+   }
+
+   static bool IsCoord (uint16_t wClass, uint8_t bType)
+   {
+      return IsCelestial (wClass, bType, RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_SURFACE)
+          ||  (wClass == RMAP::MAP::MAP_OBJECT_CLASS_TERRESTRIAL  &&  bType == RMAP::MAP::MAP_OBJECT_TERRESTRIAL::MANTLE);
    }
 
    const char* Node_Type_Name (uint16_t wClass, uint8_t bType)
@@ -201,8 +206,8 @@ namespace SNEEZE
    {
       const char* sResult = "";
 
-      if (IsCelestial (wClass, bType, RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_SURFACE))
-         sResult = Name_At (s_asSubtype_Surface, NODE_COUNT (s_asSubtype_Surface), bSubtype);
+      if (IsCoord (wClass, bType))
+         sResult = Name_At (s_asSubtype_Coord, NODE_COUNT (s_asSubtype_Coord), bSubtype);
       else if (IsDebris (wClass, bType))
          sResult = Name_At (s_asSubtype_Debris, NODE_COUNT (s_asSubtype_Debris), bSubtype);
       else if (IsWater (wClass, bType))
@@ -215,8 +220,8 @@ namespace SNEEZE
    {
       bool bResult = false;
 
-      if (IsCelestial (wClass, bType, RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_SURFACE))
-         bResult = Name_Find (s_asSubtype_Surface, NODE_COUNT (s_asSubtype_Surface), sSubtype, bSubtype);
+      if (IsCoord (wClass, bType))
+         bResult = Name_Find (s_asSubtype_Coord, NODE_COUNT (s_asSubtype_Coord), sSubtype, bSubtype);
       else if (IsDebris (wClass, bType))
          bResult = Name_Find (s_asSubtype_Debris, NODE_COUNT (s_asSubtype_Debris), sSubtype, bSubtype);
       else if (IsWater (wClass, bType))
@@ -473,7 +478,6 @@ namespace SNEEZE
       Panel.nWidth     = static_cast<uint16_t> ((std::min) ((std::max) (nWidth,   int64_t (0)), int64_t (PANEL_TEX_MAX)));
       Panel.nHeight    = static_cast<uint16_t> ((std::min) ((std::max) (nHeight,  int64_t (0)), int64_t (PANEL_TEX_MAX)));
       Panel.bDensity   = static_cast<uint8_t>  ((std::min) ((std::max) (nDensity, int64_t (0)), int64_t (PANEL_DENSITY_MAX)));
-      Panel.bScale     = static_cast<uint8_t>  (Panel_Choice (j, NODE_KEY_PANEL_SCALE,     s_asPanel_Scale,     NODE_COUNT (s_asPanel_Scale)));
       Panel.bBillboard = static_cast<uint8_t>  (Panel_Choice (j, NODE_KEY_PANEL_BILLBOARD, s_asPanel_Billboard, NODE_COUNT (s_asPanel_Billboard)));
       Panel.bFilter    = static_cast<uint8_t>  (Panel_Choice (j, NODE_KEY_PANEL_FILTER,    s_asPanel_Filter,    NODE_COUNT (s_asPanel_Filter)));
 

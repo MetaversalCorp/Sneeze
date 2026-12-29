@@ -405,10 +405,11 @@ namespace
          sResult = "";
       else if (IsCelestial (Kind, RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_SURFACE))
       {
-         if (bSubtype != 0)
-            sResult = Node_Subtype_Name (Kind.wClass, Kind.bType, bSubtype);
-         if (bSubtype != 0  &&  sResult.empty ())
-            Note ("surface subtype " + sOld + " dropped (spherical)", sLabel);
+         // An older surface is 0 spherical, 1 cylindrical, 2 cartesian.
+         if (bSubtype <= 2)
+            sResult = Node_Subtype_Name (Kind.wClass, Kind.bType, static_cast<uint8_t> (3 - bSubtype));
+         if (sResult.empty ())
+            Note ("surface subtype " + sOld + " dropped", sLabel);
       }
       else if (bDebris  &&  bRing)
       {
@@ -565,7 +566,6 @@ namespace
          Copy_Nonzero (jProperty, "nWidth",   jOut, "nWidth");
          Copy_Nonzero (jProperty, "nHeight",  jOut, "nHeight");
          Copy_Nonzero (jProperty, "bDensity", jOut, "bDensity");
-         Choice (jProperty, "bScale",     "sScale",     { "fov", "node" },                 sLabel, jOut);
          Choice (jProperty, "bBillboard", "sBillboard", { "world", "camera", "off" },      sLabel, jOut);
          Choice (jProperty, "bFilter",    "sFilter",    { "mipmap", "nearest", "linear" }, sLabel, jOut);
       }

@@ -33,14 +33,16 @@ static constexpr float PI_F = static_cast<float> (ECLIPS3::PI);
 // fraction of the remaining distance each second, so the approach takes about the
 // same time however far out you start (fast far, easing near). The crawl is a true
 // speed independent of move-scale (touchdown is always ~2 m/s); the proportional
-// term scales with move-scale. The slope is tuned so that at the hosts' default
-// move-scale (about 0.1625), the Moon's height above Earth (3.78e8 m) -> 25e6 m/s.
-static constexpr double NAV_SURFACE_CRAWL_MPS = 2.0;    // fixed touchdown speed at the surface (ignores move-scale)
-static constexpr double NAV_SPEED_SLOPE       = 0.407;  // m/s per metre of altitude at move-scale 1.0
-static constexpr double NAV_TURBO_NOTCHES     = 10.0;   // Shift: keys travel as fast as this many wheel notches a second (ignores move-scale)
-static constexpr double NAV_BOOST_MULTIPLIER  = 10.0;   // XR grip fully squeezed: stick travel at this many times the normal speed
-static constexpr float  KEY_PAN_FRACTION      = 0.02f;  // fraction of the rig distance per held frame at 60 Hz
+// term scales with move-scale. The slope is tuned so that at the default
+// move-scale (1.0), the Moon's height above Earth (3.78e8 m) -> 25e6 m/s.
+static constexpr double NAV_SURFACE_CRAWL_MPS = 2.0;      // fixed touchdown speed at the surface (ignores move-scale)
+static constexpr double NAV_SPEED_SLOPE       = 0.06615;  // m/s per metre of altitude at move-scale 1.0
+static constexpr double NAV_TURBO_NOTCHES     = 10.0;     // Shift: keys travel as fast as this many wheel notches a second (ignores move-scale)
+static constexpr double NAV_BOOST_MULTIPLIER  = 10.0;     // XR grip fully squeezed: stick travel at this many times the normal speed
+static constexpr float  KEY_PAN_FRACTION      = 0.02f;    // fraction of the rig distance per held frame at 60 Hz
 static constexpr float  KEY_PAN_REFERENCE_HZ  = 60.0f;
+
+static constexpr int RENDERING_TREND_S = 10;   // TEMPORARY -- seconds VIEWPORT::RENDERING::Window_Trend covers
 
 // ===========================================================================
 // Impl
@@ -245,7 +247,7 @@ public:
    }
 
    void Input_Key (bool bKeySpace, bool bKeyPlus, bool bKeyMinus,
-                   bool bKeyA, bool bKeyS, bool bKeyD, bool bKeyW, bool bKeyCtrl, bool bKeyShift)
+                   bool bKeyA, bool bKeyS, bool bKeyD, bool bKeyW, bool bKeyQ, bool bKeyE, bool bKeyShift)
    {
       std::lock_guard<std::mutex> guard (m_mxInput);
 
@@ -256,7 +258,8 @@ public:
       m_Input.bKeyS     = bKeyS;
       m_Input.bKeyD     = bKeyD;
       m_Input.bKeyW     = bKeyW;
-      m_Input.bKeyCtrl  = bKeyCtrl;
+      m_Input.bKeyQ     = bKeyQ;
+      m_Input.bKeyE     = bKeyE;
       m_Input.bKeyShift = bKeyShift;
    }
 
@@ -462,20 +465,47 @@ public:
    bool                    m_bAlignment = false;
    VIEWPORT::ALIGNMENT     m_Alignment;
 
-   // TEMPORARY movement and position diagnostics (written by the compositor,
-   // read by the host)
+   // TEMPORARY movement, position and rendering diagnostics (written by the
+   // compositor, read by the host)
    std::mutex              m_mxDiagnostic;
    MOVEMENT                m_Movement;
    POSITION                m_Position;
+   RENDERING               m_Rendering;
+
+   // TEMPORARY sums of one second of frames for the rendering trend (written
+   // and read by Diagnostics only): this second's, and a ring of the last
+   // RENDERING_TREND_S.
+   struct RENDERING_SUM
+   {
+      double dSecond  = 0.0;
+      int    nFrame   = 0;
+      int    nPresent = 0;
+      double dWidth   = 0.0;
+      double dHeight  = 0.0;
+      double dSphere  = 0.0;
+      double dCurve   = 0.0;
+      double dMesh    = 0.0;
+      double dInput   = 0.0;
+      double dScene   = 0.0;
+      double dSubmit  = 0.0;
+      double dRender  = 0.0;
+      double dPublish = 0.0;
+   };
+
+   RENDERING_SUM           m_Rendering_Sum;
+   RENDERING_SUM           m_aRendering_Trend[RENDERING_TREND_S];
+   int                     m_nRendering_Trend = 0;   // the ring slot the next second goes in
 
    // Presentation (set from any thread, read by the compositor). The clock
    // read m_ttBase at m_tpBase and advances at m_fTimeScale from there.
    mutable std::mutex                    m_mxPresent;
-   float                                 m_fAmbient     = 0.0f;
-   float                                 m_fSpread      = 1.0f;
-   float                                 m_fTimeScale   = 1.0f;
-   float                                 m_fTrailLength = 1.0f / 3.0f;
-   int64_t                               m_ttBase       = 0;
+   float                                 m_fAmbient      = 0.0f;
+   float                                 m_fZoom         = 1.0f;
+   float                                 m_fDisplayScale = 1.0f;
+   float                                 m_fSpread       = 1.0f;
+   float                                 m_fTimeScale    = 1.0f;
+   float                                 m_fTrailLength  = 1.0f / 3.0f;
+   int64_t                               m_ttBase        = 0;
    std::chrono::steady_clock::time_point m_tpBase;
 
    int64_t Time_Locked () const
@@ -488,11 +518,19 @@ public:
    // Set once the primary fabric's presentation block has been applied (with or
    // without an authored camera). Gates all camera placement in the compositor.
    std::atomic<bool>       m_bPrimary_Resolved { false };
-
-   // Set by the host when the user accepts a new up; consumed by the compositor.
-   std::atomic<bool>       m_bReorient { false };
 };
 
+
+// ===========================================================================
+// MESH_DATA
+// ===========================================================================
+
+bool SNEEZE::Mesh_IsDrawable (const MESH_DATA& Mesh_Data)
+{
+   bool bPoint = Mesh_Data.bBound  &&  Mesh_Data.nSkin < 0  &&  Mesh_Data.aBoundMin[0] == Mesh_Data.aBoundMax[0]  &&  Mesh_Data.aBoundMin[1] == Mesh_Data.aBoundMax[1]  &&  Mesh_Data.aBoundMin[2] == Mesh_Data.aBoundMax[2];
+
+   return Mesh_Data.pfPosition  &&  Mesh_Data.uCount_Vertex > 0  &&  !bPoint;
+}
 
 // ===========================================================================
 // VIEWPORT
@@ -503,7 +541,6 @@ VIEWPORT::VIEWPORT (CONTEXT* pContext) :
    m_ttNow         (0),
    m_nFrameCount   (0),
    m_nPresentCount (0),
-   m_nDisplayHz    (0),
    m_dFpsAccum     (0.0),
    m_dAccumInput   (0.0),
    m_dAccumScene   (0.0),
@@ -688,7 +725,7 @@ void VIEWPORT::Alignment_Clear ()
 }
 
 // ---------------------------------------------------------------------------
-// TEMPORARY movement and position diagnostics
+// TEMPORARY movement, position and rendering diagnostics
 // ---------------------------------------------------------------------------
 
 void VIEWPORT::Movement (const MOVEMENT& Movement)
@@ -719,6 +756,20 @@ VIEWPORT::POSITION VIEWPORT::Position () const
    return m_pImpl->m_Position;
 }
 
+void VIEWPORT::Rendering (const RENDERING& Rendering)
+{
+   std::lock_guard<std::mutex> guard (m_pImpl->m_mxDiagnostic);
+
+   m_pImpl->m_Rendering = Rendering;
+}
+
+VIEWPORT::RENDERING VIEWPORT::Rendering () const
+{
+   std::lock_guard<std::mutex> guard (m_pImpl->m_mxDiagnostic);
+
+   return m_pImpl->m_Rendering;
+}
+
 // ---------------------------------------------------------------------------
 // Presentation
 // ---------------------------------------------------------------------------
@@ -736,6 +787,21 @@ float VIEWPORT::Ambient () const
    std::lock_guard<std::mutex> guard (m_pImpl->m_mxPresent);
 
    return m_pImpl->m_fAmbient;
+}
+
+void VIEWPORT::Zoom (float fZoom)
+{
+   std::lock_guard<std::mutex> guard (m_pImpl->m_mxPresent);
+
+   if (std::isfinite (fZoom))
+      m_pImpl->m_fZoom = std::clamp (fZoom, ZOOM_MIN, ZOOM_MAX);
+}
+
+float VIEWPORT::Zoom () const
+{
+   std::lock_guard<std::mutex> guard (m_pImpl->m_mxPresent);
+
+   return m_pImpl->m_fZoom;
 }
 
 void VIEWPORT::Spread (float fSpread)
@@ -833,16 +899,6 @@ bool VIEWPORT::IsPrimaryResolved () const
    return m_pImpl->m_bPrimary_Resolved.load (std::memory_order_acquire);
 }
 
-void VIEWPORT::Reorient ()
-{
-   m_pImpl->m_bReorient.store (true);
-}
-
-bool VIEWPORT::Reorient_Consume ()
-{
-   return m_pImpl->m_bReorient.exchange (false);
-}
-
 void VIEWPORT::Camera_Live (DPOINT3& dp3Position, DQUAT4& dq4Rotation) const
 {
    bool bLive = false;
@@ -921,6 +977,21 @@ void VIEWPORT::Resize (int nWidth, int nHeight)
    m_pImpl->m_nHeight = nHeight;
 }
 
+void VIEWPORT::DisplayScale (float fDisplayScale)
+{
+   std::lock_guard<std::mutex> guard (m_pImpl->m_mxPresent);
+
+   if (std::isfinite (fDisplayScale)  &&  fDisplayScale > 0.0f)
+      m_pImpl->m_fDisplayScale = fDisplayScale;
+}
+
+float VIEWPORT::DisplayScale () const
+{
+   std::lock_guard<std::mutex> guard (m_pImpl->m_mxPresent);
+
+   return m_pImpl->m_fDisplayScale;
+}
+
 // ---------------------------------------------------------------------------
 // Input
 // ---------------------------------------------------------------------------
@@ -931,9 +1002,9 @@ void VIEWPORT::Input_Mouse (int nX, int nY, int nDX, int nDY, float dScrollY, bo
 }
 
 void VIEWPORT::Input_Key (bool bKeySpace, bool bKeyPlus, bool bKeyMinus,
-                          bool bKeyA, bool bKeyS, bool bKeyD, bool bKeyW, bool bKeyCtrl, bool bKeyShift)
+                          bool bKeyA, bool bKeyS, bool bKeyD, bool bKeyW, bool bKeyQ, bool bKeyE, bool bKeyShift)
 {
-   m_pImpl->Input_Key (bKeySpace, bKeyPlus, bKeyMinus, bKeyA, bKeyS, bKeyD, bKeyW, bKeyCtrl, bKeyShift);
+   m_pImpl->Input_Key (bKeySpace, bKeyPlus, bKeyMinus, bKeyA, bKeyS, bKeyD, bKeyW, bKeyQ, bKeyE, bKeyShift);
 }
 
 #ifdef TEMPORARY_DIGIT_KEYS
@@ -1052,40 +1123,93 @@ void VIEWPORT::Diagnostics (bool bPresented)
 
    m_dFpsAccum += std::chrono::duration<double> (tpNow - m_tpLastFrame).count ();
 
+   RENDERER* pRenderer = Renderer ();
+
+   // TEMPORARY -- this frame's size and counts, summed for the rendering trend.
+   if (pRenderer)
+   {
+      Impl::RENDERING_SUM& Sum = m_pImpl->m_Rendering_Sum;
+
+      Sum.dWidth  += pRenderer->GetWidth ();
+      Sum.dHeight += pRenderer->GetHeight ();
+      Sum.dSphere += pRenderer->SubmittedSpheres ();
+      Sum.dCurve  += pRenderer->SubmittedCurves ();
+      Sum.dMesh   += pRenderer->SubmittedMeshes ();
+   }
+
    if (m_dFpsAccum >= 1.0  &&  m_nFrameCount > 0)
    {
-      double dAvgInput   = m_dAccumInput   / m_nFrameCount * 1000.0;
-      double dAvgScene   = m_dAccumScene   / m_nFrameCount * 1000.0;
-      double dAvgSubmit  = m_dAccumSubmit  / m_nFrameCount * 1000.0;
-      double dAvgRender  = m_dAccumRender  / m_nFrameCount * 1000.0;
-      double dAvgPublish = m_dAccumPublish / m_nFrameCount * 1000.0;
-      double dAvgTick    = m_dFpsAccum     / m_nFrameCount * 1000.0;
-      int    nDisplayHz  = static_cast<int> (m_nPresentCount / m_dFpsAccum + 0.5);
+      // TEMPORARY -- the host's inspector reads this second and the last
+      // RENDERING_TREND_S.
+      Impl::RENDERING_SUM& Sum = m_pImpl->m_Rendering_Sum;
 
-      m_nDisplayHz = nDisplayHz;
+      Sum.dSecond  = m_dFpsAccum;
+      Sum.nFrame   = m_nFrameCount;
+      Sum.nPresent = m_nPresentCount;
+      Sum.dInput   = m_dAccumInput;
+      Sum.dScene   = m_dAccumScene;
+      Sum.dSubmit  = m_dAccumSubmit;
+      Sum.dRender  = m_dAccumRender;
+      Sum.dPublish = m_dAccumPublish;
 
-      int nFrameWidth  = 0;
-      int nFrameHeight = 0;
-      int nSphere      = 0;
-      int nCurve       = 0;
-      int nMesh        = 0;
+      m_pImpl->m_aRendering_Trend[m_pImpl->m_nRendering_Trend] = Sum;
+      m_pImpl->m_nRendering_Trend = (m_pImpl->m_nRendering_Trend + 1) % RENDERING_TREND_S;
+      Sum = Impl::RENDERING_SUM ();
 
-      RENDERER* pRenderer = Renderer ();
-      if (pRenderer)
+      Impl::RENDERING_SUM Total;
+
+      for (const Impl::RENDERING_SUM& Second : m_pImpl->m_aRendering_Trend)
       {
-         nFrameWidth  = pRenderer->GetWidth ();
-         nFrameHeight = pRenderer->GetHeight ();
-         nSphere      = pRenderer->SubmittedSpheres ();
-         nCurve       = pRenderer->SubmittedCurves ();
-         nMesh        = pRenderer->SubmittedMeshes ();
+         Total.dSecond  += Second.dSecond;
+         Total.nFrame   += Second.nFrame;
+         Total.nPresent += Second.nPresent;
+         Total.dWidth   += Second.dWidth;
+         Total.dHeight  += Second.dHeight;
+         Total.dSphere  += Second.dSphere;
+         Total.dCurve   += Second.dCurve;
+         Total.dMesh    += Second.dMesh;
+         Total.dInput   += Second.dInput;
+         Total.dScene   += Second.dScene;
+         Total.dSubmit  += Second.dSubmit;
+         Total.dRender  += Second.dRender;
+         Total.dPublish += Second.dPublish;
       }
 
-      char szFps[384];
-      std::snprintf (szFps, sizeof (szFps),
-         "display %d Hz  (presented %d | compositor %d | frame %dx%d | spheres %d | curves %d | meshes %d | tick %.1f ms | input %.1f ms | scene %.1f ms | submit %.1f ms | render %.1f ms | publish %.1f ms)",
-         nDisplayHz, m_nPresentCount, m_nFrameCount, nFrameWidth, nFrameHeight, nSphere, nCurve, nMesh, dAvgTick, dAvgInput, dAvgScene, dAvgSubmit, dAvgRender, dAvgPublish);
+      RENDERING Rendering;
 
-      Engine ()->Log (IENGINE::kLOGLEVEL_Trace, "FPS", std::string (szFps));
+      if (pRenderer)
+      {
+         Rendering.Window_Last.dWidth  = pRenderer->GetWidth ();
+         Rendering.Window_Last.dHeight = pRenderer->GetHeight ();
+         Rendering.Window_Last.dSphere = pRenderer->SubmittedSpheres ();
+         Rendering.Window_Last.dCurve  = pRenderer->SubmittedCurves ();
+         Rendering.Window_Last.dMesh   = pRenderer->SubmittedMeshes ();
+      }
+
+      Rendering.Window_Last.dDisplayHz    = m_nPresentCount / m_dFpsAccum;
+      Rendering.Window_Last.dCompositorHz = m_nFrameCount   / m_dFpsAccum;
+      Rendering.Window_Last.dTick         = m_dFpsAccum     / m_nFrameCount * 1000.0;
+      Rendering.Window_Last.dInput        = m_dAccumInput   / m_nFrameCount * 1000.0;
+      Rendering.Window_Last.dScene        = m_dAccumScene   / m_nFrameCount * 1000.0;
+      Rendering.Window_Last.dSubmit       = m_dAccumSubmit  / m_nFrameCount * 1000.0;
+      Rendering.Window_Last.dRender       = m_dAccumRender  / m_nFrameCount * 1000.0;
+      Rendering.Window_Last.dPublish      = m_dAccumPublish / m_nFrameCount * 1000.0;
+
+      Rendering.Window_Trend.dDisplayHz    = Total.nPresent / Total.dSecond;
+      Rendering.Window_Trend.dCompositorHz = Total.nFrame   / Total.dSecond;
+      Rendering.Window_Trend.dWidth        = Total.dWidth   / Total.nFrame;
+      Rendering.Window_Trend.dHeight       = Total.dHeight  / Total.nFrame;
+      Rendering.Window_Trend.dSphere       = Total.dSphere  / Total.nFrame;
+      Rendering.Window_Trend.dCurve        = Total.dCurve   / Total.nFrame;
+      Rendering.Window_Trend.dMesh         = Total.dMesh    / Total.nFrame;
+      Rendering.Window_Trend.dTick         = Total.dSecond  / Total.nFrame * 1000.0;
+      Rendering.Window_Trend.dInput        = Total.dInput   / Total.nFrame * 1000.0;
+      Rendering.Window_Trend.dScene        = Total.dScene   / Total.nFrame * 1000.0;
+      Rendering.Window_Trend.dSubmit       = Total.dSubmit  / Total.nFrame * 1000.0;
+      Rendering.Window_Trend.dRender       = Total.dRender  / Total.nFrame * 1000.0;
+      Rendering.Window_Trend.dPublish      = Total.dPublish / Total.nFrame * 1000.0;
+
+      this->Rendering (Rendering);
 
       m_nFrameCount   = 0;
       m_nPresentCount = 0;
@@ -1152,23 +1276,12 @@ void VIEWPORT::VIEW::Frame (const DMATRIX33& dm33Frame, bool bKeepLook)
 
 void VIEWPORT::VIEW::Update (int nDX, int nDY, float dScrollY, double dPointerX, double dPointerY, bool bMouseLeft, bool bMouseRight,
                              bool bKeyA, bool bKeyS, bool bKeyD, bool bKeyW,
-                             bool bKeySpace, bool bKeyCtrl, bool bKeyShift, float dMoveScale, float dDeltaSeconds)
+                             bool bKeySpace, bool bKeyQ, bool bKeyE, bool bKeyShift, float dMoveScale, float dDeltaSeconds)
 {
    // Free-fly camera. The eye (m_dv3Position) is the state; the facing is yaw
    // (m_dTheta, about the up frame's +Z) and pitch (m_dPhi), so the horizon
    // never rolls. Dragging turns the head in place; the wheel and the keys
-   // slide the eye, except while halted at a boundary (m_bHalted), when they
-   // do nothing. Everything here is in world axes and Root-centred.
-   if (m_bHalted)
-   {
-      dScrollY  = 0.0f;
-      bKeyA     = false;
-      bKeyS     = false;
-      bKeyD     = false;
-      bKeyW     = false;
-      bKeySpace = false;
-      bKeyCtrl  = false;
-   }
+   // slide the eye. Everything here is in world axes and Root-centred.
 
    // Mouse-left drag turns the view in place -- no positional change. Left/right
    // yaws, up/down pitches; pitch is clamped just shy of the poles so the look
@@ -1183,8 +1296,8 @@ void VIEWPORT::VIEW::Update (int nDX, int nDY, float dScrollY, double dPointerX,
    // Facing basis from yaw/pitch in the up frame, carried into world axes.
    // Forward is the full look ray (carries pitch) and drives both the wheel and
    // W/S, so forward always goes where you look -- face the ground and W dives
-   // toward it, same as Ctrl. Right stays level (strafe); Space and Ctrl lift
-   // along the frame's up.
+   // toward it, same as Q. Right stays level (strafe); Space and E rise and Q
+   // descends along the frame's up.
    double dCosT = std::cos (static_cast<double> (m_dTheta));
    double dSinT = std::sin (static_cast<double> (m_dTheta));
 
@@ -1198,20 +1311,23 @@ void VIEWPORT::VIEW::Update (int nDX, int nDY, float dScrollY, double dPointerX,
    // same law applies everywhere -- there is no separate "atmosphere"
    // slow-down. The eye eases to the crawl speed at, and is stopped by the hard
    // floor at, the body's SURFACE sphere (m_dRootSurfaceRadius), NOT the
-   // atmosphere (m_dRootRadius); you descend THROUGH the atmosphere, slowing as
+   // atmosphere; you descend THROUGH the atmosphere, slowing as
    // you near the surface, and never sink past the surface.
    double dRootDist = (m_dRootDistance      > 0.0) ? m_dRootDistance      : 1.0;
    double dSurface  = (m_dRootSurfaceRadius > 0.0) ? m_dRootSurfaceRadius : 0.0;
    double dAltitude = (m_dAltitude >= 0.0) ? m_dAltitude : std::max (0.0, dRootDist - dSurface);
-   double dSpeedMps = NAV_SURFACE_CRAWL_MPS
-                    + NAV_SPEED_SLOPE * static_cast<double> (dMoveScale) * dAltitude;
+
+   double dSpeedMps_Key = NAV_SURFACE_CRAWL_MPS + NAV_SPEED_SLOPE * static_cast<double> (dMoveScale) * dAltitude;
+   double dWheelStep    = std::max (dAltitude, SCROLL_MIN_M) * SCROLL_FRACTION;
 
    // Shift is turbo: the keys travel as fast as a steady spin of the wheel.
-   if (bKeyShift)
-      dSpeedMps = std::max (dSpeedMps, NAV_TURBO_NOTCHES * SCROLL_FRACTION * std::max (dAltitude, SCROLL_MIN_M));
+   double dSpeedMps_Shift = std::max (dSpeedMps_Key, NAV_TURBO_NOTCHES * dWheelStep);
+   double dSpeedMps       = bKeyShift ? dSpeedMps_Shift : dSpeedMps_Key;
 
    // The pre-move eye: the surface floor below needs it for the skim normal.
    DVECTOR3 dv3Start = m_dv3Position;
+
+   m_dTravelSeconds = std::fabs (static_cast<double> (dScrollY)) / NAV_TURBO_NOTCHES;
 
    // Wheel glides the eye along the ray through the pointer (the view centre
    // while the drag turns the head): moving straight toward a point keeps it
@@ -1220,7 +1336,7 @@ void VIEWPORT::VIEW::Update (int nDX, int nDY, float dScrollY, double dPointerX,
    // Positive scroll moves closer.
    if (dScrollY != 0.0f)
    {
-      double dGlide  = static_cast<double> (dScrollY) * std::max (dAltitude, SCROLL_MIN_M) * SCROLL_FRACTION;
+      double dGlide  = static_cast<double> (dScrollY) * dWheelStep;
       double dPointX = bMouseLeft ? 0.0 : dPointerX;
       double dPointY = bMouseLeft ? 0.0 : dPointerY;
 
@@ -1231,22 +1347,25 @@ void VIEWPORT::VIEW::Update (int nDX, int nDY, float dScrollY, double dPointerX,
       m_dv3Position += dv3Ray.Unit () * dGlide;
    }
 
-   // WASD slides relative to facing; Space / Ctrl lift along the frame's up. A
-   // diagonal combination is normalised so it is not faster.
-   if (bKeyA  ||  bKeyS  ||  bKeyD  ||  bKeyW  ||  bKeySpace  ||  bKeyCtrl)
+   // WASD slides relative to facing; Space / E rise and Q descends along the
+   // frame's up. A diagonal combination is normalised so it is not faster.
+   if (bKeyA  ||  bKeyS  ||  bKeyD  ||  bKeyW  ||  bKeySpace  ||  bKeyQ  ||  bKeyE)
    {
       double   dStep   = dSpeedMps * static_cast<double> (dDeltaSeconds);
       DVECTOR3 dv3Move = { 0.0, 0.0, 0.0 };
 
-      if (bKeyW)     dv3Move += dv3Fwd;
-      if (bKeyS)     dv3Move -= dv3Fwd;
-      if (bKeyD)     dv3Move += dv3Right;
-      if (bKeyA)     dv3Move -= dv3Right;
-      if (bKeySpace) dv3Move += dv3Up;
-      if (bKeyCtrl)  dv3Move -= dv3Up;
+      if (bKeyW)                dv3Move += dv3Fwd;
+      if (bKeyS)                dv3Move -= dv3Fwd;
+      if (bKeyD)                dv3Move += dv3Right;
+      if (bKeyA)                dv3Move -= dv3Right;
+      if (bKeySpace  ||  bKeyE) dv3Move += dv3Up;
+      if (bKeyQ)                dv3Move -= dv3Up;
 
       if (dv3Move.Length () > 1e-6)
-         m_dv3Position += dv3Move.Unit () * dStep;
+      {
+         m_dv3Position    += dv3Move.Unit () * dStep;
+         m_dTravelSeconds += static_cast<double> (dDeltaSeconds);
+      }
    }
 
    // Hard floor on the surface ellipsoid. The stop distance is the ellipsoid
@@ -1293,27 +1412,19 @@ void VIEWPORT::VIEW::Update (int nDX, int nDY, float dScrollY, double dPointerX,
 
    // TEMPORARY -- report the ACTUAL motion: real eye displacement this frame over
    // frame time (captures move-scale, diagonal normalisation, scroll and the surface
-   // clamp), paired with the CURRENT post-move altitude. Remove when settled.
-   DVECTOR3 dv3Now       = m_dv3Position - m_dv3RootBody;
-   double   dEyeDistNow  = dv3Now.Length ();
-   double   dMovedDist   = (m_dv3Position - dv3Start).Length ();
+   // clamp). Remove when settled.
+   double dMovedDist = (m_dv3Position - dv3Start).Length ();
 
-   // alt-planet = above the ATMOSPHERE sphere (planet object's radius); alt-surface
-   // = above the surface ellipsoid along this ray. Both are measured from the
-   // body's centre (m_dv3RootBody).
-   double dSurfaceNow = Surface_Radius (*this, dv3Now);
-   if (dSurfaceNow <= 0.0)
-      dSurfaceNow = m_dRootSurfaceRadius;
-   m_dDiag_SpeedMps   = (dDeltaSeconds > 0.0f) ? dMovedDist / static_cast<double> (dDeltaSeconds) : 0.0;
-   m_dDiag_AltSurface = dEyeDistNow - dSurfaceNow;
-   m_dDiag_RootDist   = dEyeDistNow;
+   m_dDiag_SpeedMps       = (dDeltaSeconds > 0.0f) ? dMovedDist / static_cast<double> (dDeltaSeconds) : 0.0;
+   m_dDiag_SpeedMps_Key   = dSpeedMps_Key;
+   m_dDiag_SpeedMps_Shift = dSpeedMps_Shift;
+   m_dDiag_WheelStep      = dWheelStep;
+   m_dDiag_Altitude       = dAltitude;
 }
 
 void VIEWPORT::VIEW::Move (float dStrafe, float dForward, float dUp, float dLookX, float dLookY,
                            float dBoost, float dMoveScale, float dDeltaSeconds)
 {
-   if (!m_bHalted)
-   {
       double dFwdX = static_cast<double> (dLookX);
       double dFwdY = static_cast<double> (dLookY);
       double dLook = std::hypot (dFwdX, dFwdY);
@@ -1384,7 +1495,6 @@ void VIEWPORT::VIEW::Move (float dStrafe, float dForward, float dUp, float dLook
             }
          }
       }
-   }
 }
 
 void VIEWPORT::VIEW::Yaw (float dRadians)

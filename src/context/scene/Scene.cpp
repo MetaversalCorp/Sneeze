@@ -28,6 +28,10 @@ using namespace ECLIPS3;
 // dark by accident).
 #define SCENE_DEFAULT_AMBIENT 1.0f
 
+// Default zoom, on the viewport's [ZOOM_MIN, ZOOM_MAX] scale: about 60 degrees
+// across 1080 pixels at a display scale of 1.
+#define SCENE_DEFAULT_ZOOM 0.35f
+
 // Defaults for the "Celestial" presentation values a fabric omits.
 #define SCENE_DEFAULT_SPREAD       1.0f
 #define SCENE_DEFAULT_TIMESCALE    1.0f
@@ -44,6 +48,7 @@ using namespace ECLIPS3;
 #define PRIMARY_KEY_CAMERA                           "Camera"
 #define PRIMARY_KEY_CAMERA_POSITION                  "dp3Position"
 #define PRIMARY_KEY_CAMERA_ROTATION                  "dq4Rotation"
+#define PRIMARY_KEY_CAMERA_ZOOM                      "fZoom"
 #define PRIMARY_KEY_BACKGROUND                       "rgbBackground"
 #define PRIMARY_KEY_AMBIENT                          "Ambient"
 #define PRIMARY_KEY_AMBIENT_BRIGHTNESS               "fBrightness"
@@ -62,16 +67,17 @@ using namespace ECLIPS3;
 // The "fabric couldn't load" error page: a single panel node injected via
 // Branch_Add when a PRIMARY fabric fails to fetch/parse/open. The node JSON
 // keys mirror the SOM node schema (kept as their own constants per the
-// per-context key convention); the page is sized by aspect only (Bound)
-// and carries a constant RML document.
+// per-context key convention); the page is sized in metres (Bound.yz),
+// viewed from ERROR_PAGE_DISTANCE metres, and carries a constant RML document.
 #define ERROR_KEY_TYPE          "sType"
 #define ERROR_KEY_NAME          "wsName"
 #define ERROR_KEY_BOUND         "dd3Bound"
 
 #define ERROR_PAGE_TYPE         "panel"
 #define ERROR_PAGE_NAME         "Error"
-#define ERROR_PAGE_ASPECT_W     1.6
-#define ERROR_PAGE_ASPECT_H     0.9
+#define ERROR_PAGE_WIDTH        1.6
+#define ERROR_PAGE_HEIGHT       0.9
+#define ERROR_PAGE_DISTANCE     1.6
 #define ERROR_PAGE_BG_R         0.06f
 #define ERROR_PAGE_BG_G         0.07f
 #define ERROR_PAGE_BG_B         0.09f
@@ -190,6 +196,27 @@ public:
 class SCENE::Impl
 {
 public:
+   // The tab's presentation values the primary fabric authors, each with a
+   // flag telling whether it does, the clock's start time when it gives one,
+   // and the two scene lights as its load resolved them.
+   struct PRESENTATION
+   {
+      bool        bAmbient     = false;
+      float       fAmbient     = 0.0f;
+      bool        bZoom        = false;
+      float       fZoom        = 0.0f;
+      bool        bSpread      = false;
+      float       fSpread      = 0.0f;
+      bool        bTimeScale   = false;
+      float       fTimeScale   = 0.0f;
+      bool        bTrailLength = false;
+      float       fTrailLength = 0.0f;
+      bool        bNow         = false;
+      int64_t     ttNow        = 0;
+      SCENE_LIGHT Scene_Light_Ambient;        // its intensity is the viewport's ambient
+      SCENE_LIGHT Scene_Light_Directional;
+   };
+
    Impl (SCENE* pScene, CONTEXT* pContext) :
       m_pScene            (pScene),
       m_pContext          (pContext),
@@ -428,6 +455,58 @@ public:
       }
    }
 
+   // One presentation value from a "Primary" sub-block: bValue tells whether
+   // the block carries a number under pszKey.
+   static void Presentation_Read (const nlohmann::json& jBlock, const char* pszKey, bool& bValue, float& fValue)
+   {
+      bValue = jBlock.contains (pszKey)  &&  jBlock[pszKey].is_number ();
+
+      if (bValue)
+         fValue = jBlock[pszKey].get<float> ();
+   }
+
+   static float Presentation_Value (bool bFabric, float fFabric, bool bUser, float fUser, float fBuiltIn)
+   {
+      return bFabric ? fFabric : (bUser ? fUser : fBuiltIn);
+   }
+
+   // Seeds the tab's viewport with its ambient intensity, zoom, spread, time
+   // scale and trail length, seats the scene's ambient and directional
+   // lights, and restarts its clock at the fabric's start time, else the wall
+   // clock. Each value comes from the primary fabric (m_Presentation), else
+   // the user's saved default (ENGINE::CONFIG::Default), else the built-in
+   // SCENE_DEFAULT_*.
+   void Presentation_Apply ()
+   {
+      ENGINE::CONFIG Config;
+      PRESENTATION   Presentation;
+      VIEWPORT*      pViewport = m_pContext->Viewport ();
+
+      m_pContext->Engine ()->GetConfig (Config);
+
+      {
+         std::lock_guard<std::recursive_mutex> guard (m_mxScene);
+
+         Presentation = m_Presentation;
+      }
+
+      pViewport->Ambient     (Presentation_Value (Presentation.bAmbient,     Presentation.fAmbient,     Config.Default.bAmbient,     Config.Default.fAmbient,     SCENE_DEFAULT_AMBIENT));
+      pViewport->Zoom        (Presentation_Value (Presentation.bZoom,        Presentation.fZoom,        Config.Default.bZoom,        Config.Default.fZoom,        SCENE_DEFAULT_ZOOM));
+      pViewport->Spread      (Presentation_Value (Presentation.bSpread,      Presentation.fSpread,      Config.Default.bSpread,      Config.Default.fSpread,      SCENE_DEFAULT_SPREAD));
+      pViewport->TimeScale   (Presentation_Value (Presentation.bTimeScale,   Presentation.fTimeScale,   Config.Default.bTimeScale,   Config.Default.fTimeScale,   SCENE_DEFAULT_TIMESCALE));
+      pViewport->TrailLength (Presentation_Value (Presentation.bTrailLength, Presentation.fTrailLength, Config.Default.bTrailLength, Config.Default.fTrailLength, SCENE_DEFAULT_TRAILLENGTH));
+
+      Presentation.Scene_Light_Ambient.fIntensity = pViewport->Ambient ();
+
+      Ambient     (Presentation.Scene_Light_Ambient);
+      Directional (Presentation.Scene_Light_Directional);
+
+      if (Presentation.bNow)
+         pViewport->Time (Presentation.ttNow);
+      else
+         pViewport->Time_Reset ();
+   }
+
    // Applies the primary fabric's "Primary" presentation block: the initial
    // camera pose (absolute world position metres + orientation quaternion), the
    // background colour ("RRGGBB" hex), the two scene-global lights (ambient
@@ -439,35 +518,17 @@ public:
    // scene is seeded with the default white ambient and is never dark by
    // accident. A fabric that authors either (even to zero brightness) takes
    // full ownership of its lighting.
-   // The tab's viewport is re-seeded with the ambient intensity, spread, time
-   // scale and trail length on every load, and its clock restarts at the wall
-   // clock (or the fabric's start time). Each value comes from the fabric, else
-   // the user's saved default (ENGINE::CONFIG::Default), else the built-in
-   // SCENE_DEFAULT_*.
+   // The tab's viewport is re-seeded with the ambient intensity, zoom, spread,
+   // time scale and trail length on every load (see Presentation_Apply), and
+   // its clock restarts at the wall clock (or the fabric's start time).
    void Primary_Apply (MSF* pMsf, const std::string& sUrl)
    {
       const nlohmann::json& jPayload = pMsf->Payload ();
 
-      ENGINE::CONFIG Config;
-
-      m_pContext->Engine ()->GetConfig (Config);
-
-      float fAmbient_Default     = Config.Default.bAmbient     ? Config.Default.fAmbient     : SCENE_DEFAULT_AMBIENT;
-      float fSpread_Default      = Config.Default.bSpread      ? Config.Default.fSpread      : SCENE_DEFAULT_SPREAD;
-      float fTimeScale_Default   = Config.Default.bTimeScale   ? Config.Default.fTimeScale   : SCENE_DEFAULT_TIMESCALE;
-      float fTrailLength_Default = Config.Default.bTrailLength ? Config.Default.fTrailLength : SCENE_DEFAULT_TRAILLENGTH;
-
-      SCENE_LIGHT Scene_Light_Ambient;         // struct default: white, brightness 0
-      SCENE_LIGHT Scene_Light_Directional;     // struct default: white, brightness 0, +X (identity forward)
+      PRESENTATION Presentation;               // lights by struct default: white, brightness 0, +X (identity forward)
 
       bool  bAmbient     = false;
       bool  bDirectional = false;
-      float fSpread      = fSpread_Default;
-      float fTimeScale   = fTimeScale_Default;
-      float fTrailLength = fTrailLength_Default;
-
-      bool    bNow  = false;
-      int64_t ttNow = 0;
 
       if (jPayload.is_object ()  &&  jPayload.contains (PRIMARY_KEY_BLOCK)  &&  jPayload[PRIMARY_KEY_BLOCK].is_object ())
       {
@@ -477,6 +538,7 @@ public:
          {
             const nlohmann::json& jCamera = jPrimary[PRIMARY_KEY_CAMERA];
             VIEWPORT::CAMERA Camera;
+            bool             bPose = false;
 
             if (jCamera.contains (PRIMARY_KEY_CAMERA_POSITION)  &&  jCamera[PRIMARY_KEY_CAMERA_POSITION].is_array ())
             {
@@ -484,6 +546,8 @@ public:
 
                for (int i = 0; i < 3  &&  i < static_cast<int> (jCamera[PRIMARY_KEY_CAMERA_POSITION].size ()); ++i)
                   *apdPosition[i] = jCamera[PRIMARY_KEY_CAMERA_POSITION][i].get<double> ();
+
+               bPose = true;
             }
 
             if (jCamera.contains (PRIMARY_KEY_CAMERA_ROTATION)  &&  jCamera[PRIMARY_KEY_CAMERA_ROTATION].is_array ())
@@ -492,9 +556,14 @@ public:
 
                for (int i = 0; i < 4  &&  i < static_cast<int> (jCamera[PRIMARY_KEY_CAMERA_ROTATION].size ()); ++i)
                   *apdRotation[i] = jCamera[PRIMARY_KEY_CAMERA_ROTATION][i].get<double> ();
+
+               bPose = true;
             }
 
-            m_pContext->Viewport ()->Camera (Camera);
+            if (bPose)
+               m_pContext->Viewport ()->Camera (Camera);
+
+            Presentation_Read (jCamera, PRIMARY_KEY_CAMERA_ZOOM, Presentation.bZoom, Presentation.fZoom);
          }
 
          if (jPrimary.contains (PRIMARY_KEY_BACKGROUND)  &&  jPrimary[PRIMARY_KEY_BACKGROUND].is_string ())
@@ -513,8 +582,8 @@ public:
          {
             const nlohmann::json& jAmbient = jPrimary[PRIMARY_KEY_AMBIENT];
 
-            Scene_Light_Ambient.fIntensity = jAmbient.value (PRIMARY_KEY_AMBIENT_BRIGHTNESS, fAmbient_Default);
-            HexColor (jAmbient.value (PRIMARY_KEY_AMBIENT_COLOR, std::string (SCENE_DEFAULT_LIGHT_COLOR)), Scene_Light_Ambient.rgbColor);
+            Presentation_Read (jAmbient, PRIMARY_KEY_AMBIENT_BRIGHTNESS, Presentation.bAmbient, Presentation.fAmbient);
+            HexColor (jAmbient.value (PRIMARY_KEY_AMBIENT_COLOR, std::string (SCENE_DEFAULT_LIGHT_COLOR)), Presentation.Scene_Light_Ambient.rgbColor);
 
             bAmbient = true;
          }
@@ -523,8 +592,8 @@ public:
          {
             const nlohmann::json& jDirectional = jPrimary[PRIMARY_KEY_DIRECTIONAL];
 
-            Scene_Light_Directional.fIntensity = jDirectional.value (PRIMARY_KEY_DIRECTIONAL_BRIGHTNESS, SCENE_DEFAULT_BRIGHTNESS);
-            HexColor (jDirectional.value (PRIMARY_KEY_DIRECTIONAL_COLOR, std::string (SCENE_DEFAULT_LIGHT_COLOR)), Scene_Light_Directional.rgbColor);
+            Presentation.Scene_Light_Directional.fIntensity = jDirectional.value (PRIMARY_KEY_DIRECTIONAL_BRIGHTNESS, SCENE_DEFAULT_BRIGHTNESS);
+            HexColor (jDirectional.value (PRIMARY_KEY_DIRECTIONAL_COLOR, std::string (SCENE_DEFAULT_LIGHT_COLOR)), Presentation.Scene_Light_Directional.rgbColor);
 
             // Aimed like a spot node: an authored quaternion rotates the identity
             // forward (+X) to give the direction the light travels. Absent a
@@ -535,7 +604,7 @@ public:
                if (jRotation.size () >= 4)
                {
                   DQUAT4 dq4Rotation = { jRotation[0].get<double> (), jRotation[1].get<double> (), jRotation[2].get<double> (), jRotation[3].get<double> () };
-                  Scene_Light_Directional.dv3Direction = ForwardFromQuat (dq4Rotation);
+                  Presentation.Scene_Light_Directional.dv3Direction = ForwardFromQuat (dq4Rotation);
                }
             }
 
@@ -546,33 +615,35 @@ public:
          {
             const nlohmann::json& jCelestial = jPrimary[PRIMARY_KEY_CELESTIAL];
 
-            fSpread      = jCelestial.value (PRIMARY_KEY_CELESTIAL_SPREAD,      fSpread_Default);
-            fTimeScale   = jCelestial.value (PRIMARY_KEY_CELESTIAL_TIMESCALE,   fTimeScale_Default);
-            fTrailLength = jCelestial.value (PRIMARY_KEY_CELESTIAL_TRAILLENGTH, fTrailLength_Default);
+            Presentation_Read (jCelestial, PRIMARY_KEY_CELESTIAL_SPREAD,      Presentation.bSpread,      Presentation.fSpread);
+            Presentation_Read (jCelestial, PRIMARY_KEY_CELESTIAL_TIMESCALE,   Presentation.bTimeScale,   Presentation.fTimeScale);
+            Presentation_Read (jCelestial, PRIMARY_KEY_CELESTIAL_TRAILLENGTH, Presentation.bTrailLength, Presentation.fTrailLength);
 
             // The clock's start: ttNow (an integer, ticks since J2000.0 TT) or
             // sNow (an ISO-8601 UTC string); ttNow wins if both are given, and
             // with neither the clock starts at the wall clock.
             if (jCelestial.contains (PRIMARY_KEY_CELESTIAL_TTNOW)  &&  jCelestial[PRIMARY_KEY_CELESTIAL_TTNOW].is_number_integer ())
             {
-               ttNow = jCelestial[PRIMARY_KEY_CELESTIAL_TTNOW].get<int64_t> ();
-               bNow  = true;
+               Presentation.ttNow = jCelestial[PRIMARY_KEY_CELESTIAL_TTNOW].get<int64_t> ();
+               Presentation.bNow  = true;
             }
             else if (jCelestial.contains (PRIMARY_KEY_CELESTIAL_SNOW)  &&  jCelestial[PRIMARY_KEY_CELESTIAL_SNOW].is_string ())
             {
-               bNow = VIEWPORT::Time_Parse (jCelestial[PRIMARY_KEY_CELESTIAL_SNOW].get<std::string> (), ttNow);
+               Presentation.bNow = VIEWPORT::Time_Parse (jCelestial[PRIMARY_KEY_CELESTIAL_SNOW].get<std::string> (), Presentation.ttNow);
 
-               if (!bNow)
+               if (!Presentation.bNow)
                   m_pContext->Engine ()->Log (IENGINE::kLOGLEVEL_Warning, "SCENE", "Primary.Celestial.sNow is not an ISO-8601 UTC time (e.g. 2027-01-01T00:00:00Z); using the wall clock");
             }
          }
       }
 
-      if (!bAmbient  &&  !bDirectional)
-         Scene_Light_Ambient.fIntensity = fAmbient_Default;
-
-      Ambient     (Scene_Light_Ambient);
-      Directional (Scene_Light_Directional);
+      // A fabric that authors only the directional owns its lighting: its
+      // ambient is off.
+      if (bDirectional  &&  !bAmbient)
+      {
+         Presentation.bAmbient = true;
+         Presentation.fAmbient = 0.0f;
+      }
 
       CAMERA_FRAME Frame;
 
@@ -584,18 +655,12 @@ public:
       }
 
       {
-         VIEWPORT* pViewport = m_pContext->Viewport ();
+         std::lock_guard<std::recursive_mutex> guard (m_mxScene);
 
-         pViewport->Ambient     (Scene_Light_Ambient.fIntensity);
-         pViewport->Spread      (fSpread);
-         pViewport->TimeScale   (fTimeScale);
-         pViewport->TrailLength (fTrailLength);
-
-         if (bNow)
-            pViewport->Time (ttNow);
-         else
-            pViewport->Time_Reset ();
+         m_Presentation = Presentation;
       }
+
+      Presentation_Apply ();
 
       if (Frame.bPosition  ||  Frame.bRotation)
       {
@@ -739,13 +804,13 @@ public:
 
          if (pFabric_Error)
          {
-            // make a json tree: one panel node at the origin, sized to a 16:9
-            // aspect (dd3Bound carries only the quad's aspect). With no
-            // twObjectIx, the container assigns the next free index.
+            // make a json tree: one 16:9 panel node, the fabric's root, standing
+            // on the origin. With no twObjectIx, the container assigns the next
+            // free index.
             nlohmann::json jBranch;
             jBranch[ERROR_KEY_TYPE]  = ERROR_PAGE_TYPE;
             jBranch[ERROR_KEY_NAME]  = ERROR_PAGE_NAME;
-            jBranch[ERROR_KEY_BOUND] = { ERROR_PAGE_ASPECT_W, ERROR_PAGE_ASPECT_H, 0.0 };
+            jBranch[ERROR_KEY_BOUND] = { 0.0, ERROR_PAGE_WIDTH, ERROR_PAGE_HEIGHT };
 
             uint64_t twPanelIx = pFabric_Error->Container ()->Branch_Add (pFabric_Error->FabricIx (), jBranch);
 
@@ -757,6 +822,30 @@ public:
                pNode->Source (ERROR_PAGE_DOCUMENT);
 
          //   Background ({ ERROR_PAGE_BG_R, ERROR_PAGE_BG_G, ERROR_PAGE_BG_B, 1.0f });
+
+            // No fabric resolved, so no Primary_Apply: seat the eye level with
+            // the page's centre, looking at its front, at the zoom the page is
+            // sized for, and open the camera placement gate as Primary_Apply
+            // would.
+            if (VIEWPORT* pViewport = m_pContext->Viewport ())
+            {
+               VIEWPORT::CAMERA Camera;
+
+               Camera.dp3Position = { -ERROR_PAGE_DISTANCE, 0.0, 0.5 * ERROR_PAGE_HEIGHT };
+
+               {
+                  std::lock_guard<std::recursive_mutex> guard (m_mxScene);
+
+                  m_Presentation       = PRESENTATION ();
+                  m_Presentation.bZoom = true;
+                  m_Presentation.fZoom = SCENE_DEFAULT_ZOOM;
+               }
+
+               pViewport->Camera (Camera);
+               pViewport->Zoom (SCENE_DEFAULT_ZOOM);
+               pViewport->Scene_Invalidate ();
+               pViewport->Primary_Resolved ();
+            }
          }
       }
    }
@@ -1039,6 +1128,7 @@ public:
    SCENE_LIGHT                           m_Scene_Light_Ambient;
    SCENE_LIGHT                           m_Scene_Light_Directional;
    CAMERA_FRAME                          m_CameraFrame;
+   PRESENTATION                          m_Presentation;          // guarded by m_mxScene
 };
 
 
@@ -1116,6 +1206,7 @@ SCENE_LIGHT SCENE::Ambient         () const                                     
 SCENE_LIGHT SCENE::Directional     () const                                              { return m_pImpl->Directional (); }
 CAMERA_FRAME SCENE::CameraFrame    () const                                              { return m_pImpl->CameraFrame (); }
 bool        SCENE::Gltf_Preview     (const uint8_t* pData, size_t nLen)                   { return m_pImpl->Gltf_Preview (pData, nLen); }
+void        SCENE::Presentation_Reset ()                                                  {        m_pImpl->Presentation_Apply (); }
 void        SCENE::Fabric_Spawn    (NODE* pNode_Attach, const std::string& sUrl)         {        m_pImpl->Fabric_Spawn (pNode_Attach, sUrl); }
 void        SCENE::Fabric_Spawn_Cancel (NODE* pNode_Attach)                              {        m_pImpl->Fabric_Spawn_Cancel (pNode_Attach); }
 FABRIC*     SCENE::Fabric_Close    (FABRIC* pFabric)                                     { return m_pImpl->Fabric_Close (pFabric); }
