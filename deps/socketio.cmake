@@ -71,6 +71,11 @@ ExternalProject_Add (socketio
       COMMAND ${CMAKE_COMMAND}
          -DSIO_SOCKET_CPP=<SOURCE_DIR>/src/sio_socket.cpp
          -P "${CMAKE_CURRENT_LIST_DIR}/PatchSioClientCloseTimeout.cmake"
+      # Close a connection that opens after sync_close() began, and never throw
+      # from a pong. Idempotent; see PatchSioClientOpenWhileClosing.cmake.
+      COMMAND ${CMAKE_COMMAND}
+         -DSIO_CLIENT_IMPL_CPP=<SOURCE_DIR>/src/internal/sio_client_impl.cpp
+         -P "${CMAKE_CURRENT_LIST_DIR}/PatchSioClientOpenWhileClosing.cmake"
    CMAKE_ARGS
       -DCMAKE_INSTALL_PREFIX=<INSTALL_DIR>
       -DCMAKE_BUILD_TYPE=${SNEEZE_CONFIG}
