@@ -47,9 +47,17 @@ msf.Successor ();            // successor fingerprint
 
 `Parse(sInput, sUrl)` detects the format:
 - **JWS compact serialization** (signed) — splits header.payload.signature,
-  decodes certificates, extracts fingerprint
+  decodes certificates, extracts fingerprint. The certificate identity is used
+  only when the signature is valid. An invalid signature opens the fabric as
+  unsigned, with the same synthetic identity plain JSON gets, so a copied
+  certificate opens none of its owner's storage.
 - **Plain JSON** (unsigned) — parses directly, generates a synthetic fingerprint
   from SHA-256 of the URL + content (100% untrustworthy, unique per file)
+
+`Container()` must be a string that is a single folder name: at most 128
+characters, no `/ \ : * ? " < > |`, no leading or trailing space, no trailing
+dot, and not a DOS device name. `IsContainerValid()` is that check. An empty
+name is allowed.
 
 The `sUrl` parameter is always required.
 

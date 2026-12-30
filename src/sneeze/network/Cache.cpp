@@ -13,6 +13,7 @@
 // limitations under the License.
 
 #include "Network.h"
+#include "LocalFile.h"
 
 #include <filesystem>
 
@@ -100,14 +101,27 @@ public:
    // File operations
    // ---------------------------------------------------------------------------
 
-   FILE* File_Open (const std::string& sUrl, const std::string& sHash, uint32_t nAssetIx, const REQUEST& Request, IFILE* pListener)
+   FILE* File_Open (const std::string& sUrl, const std::string& sHash, uint32_t nAssetIx, const REQUEST& Request, IFILE* pListener, bool bLocal = false)
    {
-      FILE* pFile = nullptr;
+      FILE*              pFile        = nullptr;
+      const LOCAL_SCOPE* pLocal_Scope = nullptr;
+
+      // Every load meets here. A local file is read only for a caller that was
+      // granted it and only inside the context's folder; any other local open
+      // still gets its handle, and fails on the fetch thread like any other.
+      if (LOCAL_SCOPE::IsFile (sUrl))
+      {
+         if (bLocal)
+            pLocal_Scope = m_pContainer->Context ()->Local_Scope ();
+
+         if (pLocal_Scope  &&  !pLocal_Scope->Allows (sUrl))
+            pLocal_Scope = nullptr;
+      }
 
       {
          std::lock_guard<std::recursive_mutex> guard (m_mxCache);
 
-         pFile = new FILE (this, m_nNextFileIx++, sUrl, sHash, m_bCacheEnabled, Request);
+         pFile = new FILE (this, m_nNextFileIx++, sUrl, sHash, m_bCacheEnabled, Request, pLocal_Scope);
 
          m_apFile.push_back (pFile);
 
@@ -326,6 +340,11 @@ SNEEZE::FILE* CACHE::File_Open (const std::string& sUrl, const std::string& sHas
 SNEEZE::FILE* CACHE::File_Open (const std::string& sUrl, const std::string& sHash, const REQUEST& Request, IFILE* pListener)
 {
    return m_pImpl->File_Open (sUrl, sHash, 0, Request, pListener);
+}
+
+SNEEZE::FILE* CACHE::File_Open (const std::string& sUrl, const std::string& sHash, const REQUEST& Request, IFILE* pListener, bool bLocal)
+{
+   return m_pImpl->File_Open (sUrl, sHash, 0, Request, pListener, bLocal);
 }
 
 void CACHE::File_Enum  (IENUM_FILE* pEnum) { m_pImpl->File_Enum (pEnum); }

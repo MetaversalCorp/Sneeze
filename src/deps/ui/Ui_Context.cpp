@@ -14,6 +14,7 @@
 
 #include "ui/Ui_Context.h"
 #include "ui/Ui_Render.h"
+#include "ui/Ui_File.h"
 #include "camera/Capture.h"
 
 #include <RmlUi/Core.h>
@@ -77,6 +78,7 @@ UI_CONTEXT::~UI_CONTEXT ()
 {
    if (m_bInitialized)
    {
+      Ui_File_Uninstall ();
       Rml::Shutdown ();
       m_bInitialized = false;
    }
@@ -102,6 +104,7 @@ bool UI_CONTEXT::Initialize ()
    else
    {
       m_pRender->Capture (m_pEngine->Capture ());
+      Ui_File_Install ();
       Rml::String sVersion = Rml::GetVersion ();
       m_pEngine->Log (IENGINE::kLOGLEVEL_Info, "UI_CONTEXT", "RmlUi " + std::string (sVersion.c_str ()) + " initialized");
    }

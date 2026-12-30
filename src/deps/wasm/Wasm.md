@@ -137,7 +137,10 @@ are the permanent registry from `sneeze_abi.h`:
   `Dispatch_Network` and both backed by `WASM_NETWORK` (see below). **REQUEST**
   (methods 1-29) is an XHR-shaped HTTP exchange: `Request_Open`, header/timeout
   configuration, `Send`, then the response getters once `REQUEST_COMPLETED`
-  arrives. **SOCKET** (methods 30-59) is a browser-shaped WebSocket:
+  arrives. The request URL is resolved against the calling fabric
+  (`FABRIC::Resolve`). A local URL the fabric may not read is refused, and
+  `Request_Open` returns 0. A granted local GET answers HTTP 200. Writes to a
+  local file are refused. **SOCKET** (methods 30-59) is a browser-shaped WebSocket:
   `Socket_Open`, `Send_Text`/`Send_Binary`, `Recv`, `Close`, `Free`, plus the four
   `SOCKET_OPENED`/`RECEIVED`/`FAILED`/`CLOSED` reverse notifies.
 

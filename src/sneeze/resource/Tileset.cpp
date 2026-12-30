@@ -145,7 +145,12 @@ static void Content_Add (const json& jContent, const std::string& sBase, std::ve
          sUri = jContent["url"].get<std::string> ();
 
       if (!sUri.empty ())
-         aContent.push_back (UrlResolve::Resolve_Tile (sBase, sUri));
+      {
+         std::string sUrl = UrlResolve::Resolve_Tile (sBase, sUri);
+
+         if (!UrlResolve::IsLocal_From_Remote (sBase, sUrl))
+            aContent.push_back (sUrl);
+      }
    }
 }
 
@@ -887,7 +892,12 @@ static bool Content_20 (const json& jDoc, const json& jNode, const std::string& 
                bOk    = false;
             }
             else
+            {
                sUrl = UrlResolve::Resolve (sBase, jDoc["files"][nFile]["uri"].get<std::string> ());
+
+               if (UrlResolve::IsLocal_From_Remote (sBase, sUrl))
+                  sUrl.clear ();
+            }
          }
       }
    }

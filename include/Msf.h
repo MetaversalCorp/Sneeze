@@ -116,6 +116,10 @@ namespace SNEEZE
 
       void        Container  (const std::string& sContainer);
       std::string Container  () const;
+
+      // True when the container name can be one folder on disk. An absent or
+      // empty name is valid.
+      bool        IsContainerValid () const;
       void        Successor  (const std::string& sSuccessor);
       std::string Successor  () const;
 
@@ -143,6 +147,11 @@ namespace SNEEZE
       std::string Fingerprint         () const;
       std::string Organization        () const;
       std::string OrganizationHash    () const;
+
+      // The identity of a document whose signature proves nothing: hashes of
+      // where it came from and what it holds, the same ones plain JSON gets.
+      std::string Fingerprint_Unsigned      () const;
+      std::string OrganizationHash_Unsigned () const;
       std::string DisplayOrganization () const;
       std::string SignatureError      () const;
       std::string ChainError          () const;
@@ -154,6 +163,8 @@ namespace SNEEZE
       std::string                m_sOrganization;
       std::string                m_sOrganizationHash;
       std::string                m_sRawJws;
+      std::string                m_sFingerprint_Unsigned;
+      std::string                m_sOrganizationHash_Unsigned;
       std::string                m_sSignatureError;
       std::string                m_sChainError;
       bool                       m_bSignatureValid;

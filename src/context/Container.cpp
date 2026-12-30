@@ -367,7 +367,8 @@ public:
       {
          FABRIC* pFabric = m_pContext->Scene ()->Fabric_Find (twFabricIx);
 
-         if (pFabric  &&  pFabric->Node_Root () == nullptr)
+         // Only the fabric's own container builds its tree.
+         if (pFabric  &&  pFabric->Container () == m_pContainer  &&  pFabric->Node_Root () == nullptr)
             twObjectIx = Node_Create (pFabric, nullptr, pMap_Object);
       }
 

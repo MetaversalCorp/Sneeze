@@ -178,6 +178,9 @@
     <ClCompile Include="..\src\sneeze\network\File.cpp">
       <Filter>src\sneeze\network</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\sneeze\network\LocalFile.cpp">
+      <Filter>src\sneeze\network</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\sneeze\network\Network.cpp">
       <Filter>src\sneeze\network</Filter>
     </ClCompile>
@@ -293,6 +296,9 @@
       <Filter>src\deps\ui</Filter>
     </ClCompile>
     <ClCompile Include="..\src\deps\ui\Ui_Render.cpp">
+      <Filter>src\deps\ui</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\deps\ui\Ui_File.cpp">
       <Filter>src\deps\ui</Filter>
     </ClCompile>
     <ClCompile Include="..\src\deps\ui\Ui_Panel.cpp">
@@ -560,6 +566,9 @@
     <ClInclude Include="..\src\deps\ui\Ui_Panel.h">
       <Filter>src\deps\ui</Filter>
     </ClInclude>
+    <ClInclude Include="..\src\deps\ui\Ui_File.h">
+      <Filter>src\deps\ui</Filter>
+    </ClInclude>
     <ClInclude Include="..\src\deps\compute\EmbeddedKernels.h">
       <Filter>src\deps\compute</Filter>
     </ClInclude>
@@ -610,6 +619,9 @@
       <Filter>include</Filter>
     </ClInclude>
     <ClInclude Include="..\src\sneeze\network\Network.h">
+      <Filter>src\sneeze\network</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\sneeze\network\LocalFile.h">
       <Filter>src\sneeze\network</Filter>
     </ClInclude>
     <ClInclude Include="..\src\sneeze\storage\Storage.h">

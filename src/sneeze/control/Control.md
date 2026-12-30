@@ -1009,9 +1009,12 @@ a scene-spanning radius from its intensity.
 
 ### AGENT::FETCH
 
-Checks `IsFetch()`: if true, performs blocking curl download with SRI hash
-verification; if false (notify-only), skips network work. Curl progress
-callback checks `IsCancelled()` to abort in-flight downloads.
+Checks `IsFetch()`: if true, performs the fetch; if false (notify-only), skips
+network work. A `file://` URL is read by `Execute_Local` through the job's
+`LOCAL_SCOPE` (GET and HEAD only; HTTP 200 on success, 404 when the file is
+missing). Any other URL is a blocking curl download with SRI hash verification,
+limited to `http` and `https`. Curl progress callback checks `IsCancelled()` to
+abort in-flight downloads.
 
 ## Files
 

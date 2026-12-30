@@ -163,6 +163,7 @@
     <ClCompile Include="..\src\sneeze\network\Asset.cpp" />
     <ClCompile Include="..\src\sneeze\network\Socket.cpp" />
     <ClCompile Include="..\src\sneeze\network\SocketIO.cpp" />
+    <ClCompile Include="..\src\sneeze\network\LocalFile.cpp" />
     <!-- Mozilla CA bundle, written by the GenCaCert target below -->
     <ClCompile Include="generated\cacert_data.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
@@ -202,6 +203,7 @@
     <ClCompile Include="..\src\deps\ui\Ui_Context.cpp" />
     <ClCompile Include="..\src\deps\ui\Ui_Render.cpp" />
     <ClCompile Include="..\src\deps\ui\Ui_Panel.cpp" />
+    <ClCompile Include="..\src\deps\ui\Ui_File.cpp" />
     <!-- deps: compute -->
     <ClCompile Include="..\src\deps\compute\EmbeddedKernels.cpp" />
     <ClCompile Include="..\src\deps\compute\ComputeDispatch.cpp" />
@@ -453,6 +455,7 @@
   <ItemGroup>
     <ClInclude Include="..\src\sneeze\console\Console.h" />
     <ClInclude Include="..\src\sneeze\network\Network.h" />
+    <ClInclude Include="..\src\sneeze\network\LocalFile.h" />
     <ClInclude Include="..\src\sneeze\Pch.h" />
     <ClInclude Include="..\src\sneeze\storage\Storage.h" />
     <ClInclude Include="..\src\sneeze\resource\Resource.h" />
@@ -478,6 +481,7 @@
     <ClInclude Include="..\src\deps\ui\Ui_Context.h" />
     <ClInclude Include="..\src\deps\ui\Ui_Render.h" />
     <ClInclude Include="..\src\deps\ui\Ui_Panel.h" />
+    <ClInclude Include="..\src\deps\ui\Ui_File.h" />
     <ClInclude Include="..\src\deps\compute\EmbeddedKernels.h" />
     <ClInclude Include="..\src\deps\compute\ComputeDispatch.h" />
     <ClInclude Include="..\include\Msf.h" />

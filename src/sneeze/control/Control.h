@@ -17,6 +17,8 @@
 
 #include "Engine.h"
 
+#include <memory>
+
 namespace SNEEZE
 {
    class AGENT;
@@ -29,6 +31,7 @@ namespace SNEEZE
    class IJOB;
    class JOB_SCRUB;
    class JOB_RESOURCE;
+   class LOCAL_SCOPE;
 
    // ========================================================================
    // IJOB -- base interface for all jobs submitted to agent pools.
@@ -93,6 +96,10 @@ namespace SNEEZE
 
       bool IsFetch () const { return m_bFetch; }
 
+      // Where a file:// URL may be read from. Without one it is refused.
+      const LOCAL_SCOPE* Local_Scope () const { return m_pLocal_Scope.get (); }
+      void               Local_Scope (std::shared_ptr<const LOCAL_SCOPE> pLocal_Scope) { m_pLocal_Scope = std::move (pLocal_Scope); }
+
       virtual void OnFetch_Complete (const FETCH_RESULT& result) {}
 
       void Result (const FETCH_RESULT& result);
@@ -104,6 +111,7 @@ namespace SNEEZE
       std::string m_sPath_Data;
       std::string m_sHash;
       REQUEST     m_Request;
+      std::shared_ptr<const LOCAL_SCOPE> m_pLocal_Scope;
 
       FETCH_RESULT m_ResultComplete;
 
@@ -420,6 +428,7 @@ namespace SNEEZE
    private:
       bool Job ();
       void Execute (JOB_FETCH* pJob);
+      void Execute_Local (JOB_FETCH* pJob, FETCH_RESULT& result);
    };
 
    // ========================================================================

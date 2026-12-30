@@ -24,6 +24,7 @@ namespace SNEEZE
    class SCENE;
    class VIEWPORT;
    class FABRIC;
+   class LOCAL_SCOPE;
 
    class CONTEXT
    {
@@ -67,6 +68,10 @@ namespace SNEEZE
       // Internal functions
       CONTAINER*          Container_Open  (MSF* pMsf);
       void                Container_Close (CONTAINER* pContainer);
+
+      // The folder this context may read local files from. Null unless the
+      // context was opened from a file:// URL.
+      const LOCAL_SCOPE*  Local_Scope     () const;
 
       // Serializes the compositor's use of live nodes with Node_Close. One frame
       // walks every container in the context, so the lock lives here rather than

@@ -154,9 +154,9 @@ public:
    {
    }
 
-   bool Initialize (CONTAINER* pContainer, const std::string& sUrl)
+   bool Initialize (CONTAINER* pContainer, const std::string& sUrl, bool bLocal)
    {
-      m_pFile = pContainer->Cache ()->File_Open (sUrl, this);
+      m_pFile = pContainer->Cache ()->File_Open (sUrl, std::string (), REQUEST (), this, bLocal);
 
       return (m_pFile != nullptr);
    }
@@ -259,6 +259,8 @@ public:
             MO_Init (pMap_Object, true);
 
             pMap_Object->m_POD.Type.bSubtype = 255;
+            // sReference may cut a long URL short. NODE::Initialize spawns the
+            // primary fabric from the root fabric's whole URL.
             strncpy (pMap_Object->m_POD.Resource.sReference, sUrl.c_str (), sizeof (pMap_Object->m_POD.Resource.sReference) - 1);
 
             if ((twObjectIx = pContainer->Node_Open (qwComposed_Parent, pMap_Object)) != OBJECTIX_ERROR)
@@ -317,7 +319,12 @@ public:
       {
          MSF_FETCH* pMsf_Fetch = new MSF_FETCH (m_pScene, pNode_Attach);
 
-         if (!pMsf_Fetch->Initialize (m_pFabric_Root->Container (), sUrl))
+         // The root container fetches every fabric, so the right to read a
+         // local one comes from the fabric that asked for it.
+         FABRIC* pFabric_Parent = pNode_Attach ? pNode_Attach->Fabric () : nullptr;
+         bool    bLocal         = pFabric_Parent  &&  pFabric_Parent->IsLocal ();
+
+         if (!pMsf_Fetch->Initialize (m_pFabric_Root->Container (), sUrl, bLocal))
          {
             delete pMsf_Fetch;
 

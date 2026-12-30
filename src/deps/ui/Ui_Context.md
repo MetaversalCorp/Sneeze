@@ -19,8 +19,12 @@ One per `ENGINE`, created last among the dependency wrappers and reachable via
 - `Initialize(ENGINE*)` installs the global **system interface** (`UI_SYSTEM`:
   elapsed time from a steady clock + logging routed into `ENGINE::Log`), sets the
   single shared **render interface** (`UI_RENDER`), and calls `Rml::Initialise()`.
-  The destructor mirrors it: `Rml::Shutdown()`, then deletes the render interface
-  last (it must outlive shutdown, which releases geometry/textures back through it).
+  After that it wraps RmlUi's file interface (`Ui_File_Install`). While no panel
+  is bound, opens pass through, so the host can still load fonts and chrome.
+  While a panel is bound, disk reads go through that panel's local scope, or
+  are refused. The destructor restores the previous file interface, then
+  `Rml::Shutdown()`, then deletes the render interface last (it must outlive
+  shutdown, which releases geometry/textures back through it).
 - `Render()` — the one shared `UI_RENDER`. Every panel binds its context to this
   single, engine-lifetime interface (see "One render interface" below).
 
@@ -74,6 +78,11 @@ frames stamp camera RGB only onto pixels that raster covered (`LiveTexture_Stamp
 and keep the first raster's alpha so rounded corners stay transparent. See
 `Capture.md`.
 
+Any other panel image is read through `Ui_File_Read`: a local fabric may load
+an image from its folder; a web fabric cannot read the disk. `UI_PANEL::Render`
+binds the fabric URL and local scope for the duration of the raster, under the
+UI lock.
+
 ## UI_RENDER
 
 A CPU implementation of `Rml::RenderInterface`. It rasterizes RmlUi's 2D triangle
@@ -124,3 +133,4 @@ panels does not stall the walk. See `Scene.md`
 | `Ui_Context.h/.cpp` | UI_CONTEXT — RmlUi global lifecycle, system interface, fonts, shared render interface |
 | `Ui_Panel.h/.cpp`   | UI_PANEL — per-panel context/document, rasterize to straight-alpha buffer |
 | `Ui_Render.h/.cpp`  | UI_RENDER — software `Rml::RenderInterface` (premultiplied-alpha RGBA canvas, `camera://N` live textures) |
+| `Ui_File.h/.cpp`    | Wrap of RmlUi's file interface: pass-through when unbound, local-scope reads when a panel is bound |

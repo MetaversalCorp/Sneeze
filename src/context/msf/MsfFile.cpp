@@ -28,6 +28,8 @@ using MODULE  = MSF::MODULE;
 #define MODULE_KEY_URL       "sUrl"
 #define MODULE_KEY_HASH      "sHash"
 
+#define CONTAINER_NAME_MAX   128
+
 // ---------------------------------------------------------------------------
 // Construction / Destruction
 // ---------------------------------------------------------------------------
@@ -59,6 +61,8 @@ bool MSF::Parse (const std::string& sJws, const std::string& sUrl)
    m_sOrganization.clear ();
    m_sOrganizationHash.clear ();
    m_sRawJws.clear ();
+   m_sFingerprint_Unsigned.clear ();
+   m_sOrganizationHash_Unsigned.clear ();
    m_sSignatureError.clear ();
    m_sChainError.clear ();
    m_bSignatureValid = false;
@@ -70,6 +74,9 @@ bool MSF::Parse (const std::string& sJws, const std::string& sUrl)
 
    if (!sJws.empty ())
    {
+      m_sFingerprint_Unsigned      = CHAIN::String_Hash (sUrl + sJws);
+      m_sOrganizationHash_Unsigned = CHAIN::String_Hash (sUrl);
+
       // A plain JSON document starts with '{' or '[' (after an optional BOM
       // and whitespace); a JWS is dot-separated base64url with no leading
       // brace. Detect JSON first so float and URL dots inside a plain JSON
@@ -139,8 +146,8 @@ bool MSF::Parse (const std::string& sJws, const std::string& sUrl)
          {
             m_pJson_Payload = nlohmann::json::parse (sJws);
 
-            m_sFingerprint      = CHAIN::String_Hash (sUrl + sJws);
-            m_sOrganizationHash = CHAIN::String_Hash (sUrl);
+            m_sFingerprint      = m_sFingerprint_Unsigned;
+            m_sOrganizationHash = m_sOrganizationHash_Unsigned;
 
             m_bParsed = true;
             bResult   = true;
@@ -383,9 +390,53 @@ void MSF::Container (const std::string& sContainer)
 std::string MSF::Container () const
 {
    std::string sResult;
-   if (m_pJson_Payload.is_object ()  &&  m_pJson_Payload.contains (MSF_KEY_CONTAINER))
+   if (m_pJson_Payload.is_object ()  &&  m_pJson_Payload.contains (MSF_KEY_CONTAINER)  &&  m_pJson_Payload[MSF_KEY_CONTAINER].is_string ())
       sResult = m_pJson_Payload[MSF_KEY_CONTAINER].get<std::string> ();
    return sResult;
+}
+
+bool MSF::IsContainerValid () const
+{
+   bool bResult = true;
+
+   if (m_pJson_Payload.is_object ()  &&  m_pJson_Payload.contains (MSF_KEY_CONTAINER)  &&  !m_pJson_Payload[MSF_KEY_CONTAINER].is_null ())
+      bResult = m_pJson_Payload[MSF_KEY_CONTAINER].is_string ();
+
+   std::string sName = Container ();
+
+   if (bResult  &&  !sName.empty ())
+   {
+      // One path segment that every platform takes literally: no separators,
+      // no drive or stream colon, no "." or "..", no trailing dot or space.
+      bResult = sName.size () <= CONTAINER_NAME_MAX  &&  sName.find_first_of ("/\\:*?\"<>|") == std::string::npos
+             &&  sName.back () != '.'  &&  sName.back () != ' '  &&  sName.front () != ' ';
+
+      for (char cChar : sName)
+      {
+         unsigned char bChar = static_cast<unsigned char> (cChar);
+
+         if (bChar < 0x20  ||  bChar == 0x7F)
+            bResult = false;
+      }
+
+      std::string sStem = sName.substr (0, sName.find ('.'));
+
+      for (char& cChar : sStem)
+      {
+         if (cChar >= 'A'  &&  cChar <= 'Z')
+            cChar = static_cast<char> (cChar - 'A' + 'a');
+      }
+
+      while (!sStem.empty ()  &&  sStem.back () == ' ')
+         sStem.pop_back ();
+
+      if (sStem == "con"  ||  sStem == "prn"  ||  sStem == "aux"  ||  sStem == "nul"  ||  sStem == "conin$"  ||  sStem == "conout$")
+         bResult = false;
+      else if (sStem.size () == 4  &&  (sStem.compare (0, 3, "com") == 0  ||  sStem.compare (0, 3, "lpt") == 0)  &&  sStem[3] >= '0'  &&  sStem[3] <= '9')
+         bResult = false;
+   }
+
+   return bResult;
 }
 
 void MSF::Successor (const std::string& sSuccessor)
@@ -532,6 +583,9 @@ std::string MSF::Algorithm         () const { return m_sAlgorithm; }
 std::string MSF::Fingerprint       () const { return m_sFingerprint; }
 std::string MSF::Organization      () const { return m_sOrganization; }
 std::string MSF::OrganizationHash  () const { return m_sOrganizationHash; }
+
+std::string MSF::Fingerprint_Unsigned      () const { return m_sFingerprint_Unsigned; }
+std::string MSF::OrganizationHash_Unsigned () const { return m_sOrganizationHash_Unsigned; }
 std::string MSF::SignatureError    () const { return m_sSignatureError; }
 std::string MSF::ChainError        () const { return m_sChainError; }
 

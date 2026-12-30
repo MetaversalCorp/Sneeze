@@ -346,6 +346,18 @@ inline std::string Resolve (const std::string& sBase, const std::string& sRefere
    return Compose (Target);
 }
 
+inline bool IsFile (const std::string& sUrl)
+{
+   return sUrl.size () >= 5  &&  (sUrl[0] | 0x20) == 'f'  &&  (sUrl[1] | 0x20) == 'i'  &&  (sUrl[2] | 0x20) == 'l'  &&  (sUrl[3] | 0x20) == 'e'  &&  sUrl[4] == ':';
+}
+
+// A file named by another file may be local only when the file naming it is
+// local too. True when sUrl breaks that.
+inline bool IsLocal_From_Remote (const std::string& sBase, const std::string& sUrl)
+{
+   return IsFile (sUrl)  &&  !IsFile (sBase);
+}
+
 // Resolve, then keep the base's "session" and "key" on a same-origin result
 // that does not name them. For 3D Tiles content and tileset links only.
 inline std::string Resolve_Tile (const std::string& sBase, const std::string& sReference)

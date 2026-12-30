@@ -733,8 +733,8 @@ set (CONTAINER_HEADERS)
 set (CONSOLE_SOURCES  sneeze/console/Console.cpp sneeze/console/Entry.cpp sneeze/console/Stream.cpp sneeze/console/Block.cpp)
 set (CONSOLE_HEADERS  )
 
-set (NETWORK_SOURCES  sneeze/network/Network.cpp sneeze/network/Cache.cpp sneeze/network/File.cpp sneeze/network/Asset.cpp sneeze/network/Socket.cpp sneeze/network/SocketIO.cpp)
-set (NETWORK_HEADERS  sneeze/network/Network.h)
+set (NETWORK_SOURCES  sneeze/network/Network.cpp sneeze/network/Cache.cpp sneeze/network/File.cpp sneeze/network/Asset.cpp sneeze/network/Socket.cpp sneeze/network/SocketIO.cpp sneeze/network/LocalFile.cpp)
+set (NETWORK_HEADERS  sneeze/network/Network.h sneeze/network/LocalFile.h)
 
 set (STORAGE_SOURCES  sneeze/storage/Storage.cpp sneeze/storage/Silo.cpp sneeze/storage/Unit.cpp)
 set (STORAGE_HEADERS)
@@ -777,8 +777,8 @@ else ()
    set (XR_SOURCES deps/xr/XrRuntime_Stub.cpp)
 endif ()
 
-set (UI_SOURCES      deps/ui/Ui_Context.cpp deps/ui/Ui_Render.cpp deps/ui/Ui_Panel.cpp)
-set (UI_HEADERS      deps/ui/Ui_Context.h deps/ui/Ui_Render.h deps/ui/Ui_Panel.h)
+set (UI_SOURCES      deps/ui/Ui_Context.cpp deps/ui/Ui_Render.cpp deps/ui/Ui_Panel.cpp deps/ui/Ui_File.cpp)
+set (UI_HEADERS      deps/ui/Ui_Context.h deps/ui/Ui_Render.h deps/ui/Ui_Panel.h deps/ui/Ui_File.h)
 
 set (CAPTURE_HEADERS deps/camera/Capture.h deps/camera/Capture_Platform.h deps/camera/Capture_Convert.h)
 set (CAPTURE_SOURCES deps/camera/Capture.cpp deps/camera/Capture_Convert.cpp)
