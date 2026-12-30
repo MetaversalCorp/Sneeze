@@ -1,11 +1,11 @@
 ---
-description: Sneeze project context — MBE engine (static lib) consumed by a host metaverse browser application
+description: Sneeze project context - MBE engine (static lib) consumed by a host metaverse browser application
 alwaysApply: true
 ---
 
-# OMBI — Open Metaverse Browser Initiative
+# OMBI - Open Metaverse Browser Initiative
 
-> **This file is a lightweight project overview.** Detailed module documentation lives in per-module `*.md` files alongside the source code. When you need to understand a module, read its `.md` file — not this file. This file covers project-wide concerns: what the project is, how to write code for it, and where to find things.
+> **This file is a lightweight project overview.** Detailed module documentation lives in per-module `*.md` files alongside the source code. When you need to understand a module, read its `.md` file - not this file. This file covers project-wide concerns: what the project is, how to write code for it, and where to find things.
 
 ### How to maintain `*.md` documentation
 
@@ -29,9 +29,9 @@ All `*.md` files (this one and per-module docs) describe **what the system is ri
 
 The project produces two components:
 
-- **Sneeze** — the Metaverse Browser Engine (MBE). A standalone, reusable engine library (static `.lib`). Analogous to Blink in the web browser world. All code lives in namespace `SNEEZE`. Owns all third-party dependencies and the engine modules that wrap them. Public API headers live in `include/` (consumed by the host application); private implementation headers live in `src/`. Another team could build a different metaverse browser on top of Sneeze without touching the host application.
+- **Sneeze** - the Metaverse Browser Engine (MBE). A standalone, reusable engine library (static `.lib`). Analogous to Blink in the web browser world. All code lives in namespace `SNEEZE`. Owns all third-party dependencies and the engine modules that wrap them. Public API headers live in `include/` (consumed by the host application); private implementation headers live in `src/`. Another team could build a different metaverse browser on top of Sneeze without touching the host application.
 
-- **The host application** — the metaverse browser application built on Sneeze. The single `.exe`. Analogous to Chrome/Chromium. A thin application layer that consumes Sneeze: window management (`canvas/`), user chrome, and `main()`. Owns SDL3 (windowing/input is application-level, not engine-level). It is a separate repo (sibling directory) that compiles Sneeze inline via `add_subdirectory`. It is **not open source**.
+- **The host application** - the metaverse browser application built on Sneeze. The single `.exe`. Analogous to Chrome/Chromium. A thin application layer that consumes Sneeze: window management (`canvas/`), user chrome, and `main()`. Owns SDL3 (windowing/input is application-level, not engine-level). It is a separate repo (sibling directory) that compiles Sneeze inline via `add_subdirectory`. It is **not open source**.
 
 The OMB architecture is fully documented in `OMB_Architecture_4.md` (authoritative, version 4, 2026 Q2, maintained outside this repo).
 
@@ -39,53 +39,53 @@ The OMB architecture is fully documented in `OMB_Architecture_4.md` (authoritati
 
 Six industry-adopted open standards that abstract the underlying hardware:
 
-- **ANARI** — rendering abstraction (scene description, not GPU calls)
-- **SPIR-V Compute via Vox** — browser-internal GPU compute (GLSL → SPIR-V → Vox dispatches on Vulkan/DX12/Metal)
-- **SPIR-V** — GPU interchange format for graphics and compute shaders
-- **OpenXR** — device I/O abstraction for VR/AR
-- **WASM** — sandboxed execution for third-party service logic
-- **SMAP** — fabric connectivity and service driver layer (future)
+- **ANARI** - rendering abstraction (scene description, not GPU calls)
+- **SPIR-V Compute via Vox** - browser-internal GPU compute (GLSL -> SPIR-V -> Vox dispatches on Vulkan/DX12/Metal)
+- **SPIR-V** - GPU interchange format for graphics and compute shaders
+- **OpenXR** - device I/O abstraction for VR/AR
+- **WASM** - sandboxed execution for third-party service logic
+- **SMAP** - fabric connectivity and service driver layer (future)
 
 ### Core Concepts
 
-- **Spatial Fabric** — a collection of services that together define a spatial environment
-- **Service** — a discrete unit of functionality within a spatial fabric
-- **SOM** (Scene Object Model) — the browser's internal scene graph (like the DOM for 3D)
-- **Proximity** — the primary discovery and connection mechanism, replacing URLs
+- **Spatial Fabric** - a collection of services that together define a spatial environment
+- **Service** - a discrete unit of functionality within a spatial fabric
+- **SOM** (Scene Object Model) - the browser's internal scene graph (like the DOM for 3D)
+- **Proximity** - the primary discovery and connection mechanism, replacing URLs
 
 ## Directory Structure
 
 ```
 Sneeze/
-├── include/            Public API headers (Sneeze.h, Context.h, Console.h, Viewport.h, Network.h, Storage.h, Scene.h, Persona.h, Container.h, Msf.h)
-├── src/
-│   ├── CMakeLists.txt  Sneeze library target
-│   ├── cmake/          Find<Name>.cmake modules
-│   ├── sneeze/         Engine core (ENGINE, THREAD, Types) + engine-wide singletons
-│   │   ├── control/    Engine thread, agent pools, metronome, job queues (CONTROL, AGENT, POOL)
-│   │   ├── console/    Developer console (CONSOLE, STREAM, ENTRY, BLOCK)
-│   │   ├── network/    HTTP fetch + disk cache (NETWORK, CACHE, ASSET, FILE)
-│   │   ├── storage/    Persistent JSON storage (STORAGE, SILO, UNIT)
-│   │   └── resource/   Resource manager: files -> textures/models/3D Tiles (RESOURCE_MANAGER, RESOURCE, RESOURCE_HOLD, TILESET)
-│   ├── context/        Per-context subsystems
-│   │   ├── Context.cpp CONTEXT (per-tab session; forwards Console/Network/Storage to ENGINE)
-│   │   ├── Container.cpp CONTAINER (runtime MSF manifestation, CID identity)
-│   │   ├── scene/      Scene Object Model (SCENE, FABRIC, NODE, MAP_OBJECT)
-│   │   ├── viewport/   Rendering + camera (VIEWPORT, RENDERER, ANARI, VIEW, GltfMesh glTF→renderer bridge)
-│   │   └── msf/        MSF/JWS signing + verification (MSF, CHAIN)
-│   ├── deps/           Dependency wrappers (wasm/, spirv/, xr/, camera/, ui/, compute/, gltf/, stb/)
-│   └── persona/        Local identity proxy (PERSONA)
-├── tests/              Test source + test data + WASM test modules
-├── tools/              SignMsf CLI, MsfViewer HTML viewer, HelloWasm
-├── deps/               Deps CMake project (standalone, never references src/)
-│   ├── CMakeLists.txt  All deps by default, -DDEP=<name> for CI
-│   ├── *.cmake         One ExternalProject_Add per dep
-│   ├── repos/          Shared source clones (gitignored)
-│   └── builds/         Per-platform per-config build+install trees (gitignored)
-├── builds/             Sneeze build output (single multi-config tree, gitignored)
-├── scripts/            Platform build drivers (only glue between deps and src)
-├── msvc/               Hand-maintained Visual Studio project (mirrors CMake)
-└── cmake/              Cross-compilation toolchain files
+|-- include/            Public API headers (Sneeze.h, Context.h, Console.h, Viewport.h, Network.h, Storage.h, Scene.h, Persona.h, Container.h, Msf.h)
+|-- src/
+|   |-- CMakeLists.txt  Sneeze library target
+|   |-- cmake/          Find<Name>.cmake modules
+|   |-- sneeze/         Engine core (ENGINE, THREAD, Types) + engine-wide singletons
+|   |   |-- control/    Engine thread, agent pools, metronome, job queues (CONTROL, AGENT, POOL)
+|   |   |-- console/    Developer console (CONSOLE, STREAM, ENTRY, BLOCK)
+|   |   |-- network/    HTTP fetch + disk cache (NETWORK, CACHE, ASSET, FILE)
+|   |   |-- storage/    Persistent JSON storage (STORAGE, SILO, UNIT)
+|   |   `-- resource/   Resource manager: files -> textures/models/3D Tiles (RESOURCE_MANAGER, RESOURCE, RESOURCE_HOLD, TILESET)
+|   |-- context/        Per-context subsystems
+|   |   |-- Context.cpp CONTEXT (per-tab session; forwards Console/Network/Storage to ENGINE)
+|   |   |-- Container.cpp CONTAINER (runtime MSF manifestation, CID identity)
+|   |   |-- scene/      Scene Object Model (SCENE, FABRIC, NODE, MAP_OBJECT)
+|   |   |-- viewport/   Rendering + camera (VIEWPORT, RENDERER, ANARI, VIEW, GltfMesh glTF->renderer bridge)
+|   |   `-- msf/        MSF/JWS signing + verification (MSF, CHAIN)
+|   |-- deps/           Dependency wrappers (wasm/, spirv/, xr/, camera/, ui/, compute/, gltf/, stb/)
+|   `-- persona/        Local identity proxy (PERSONA)
+|-- tests/              Test source + test data + WASM test modules
+|-- tools/              SignMsf CLI, MsfViewer HTML viewer, HelloWasm
+|-- deps/               Deps CMake project (standalone, never references src/)
+|   |-- CMakeLists.txt  All deps by default, -DDEP=<name> for CI
+|   |-- *.cmake         One ExternalProject_Add per dep
+|   |-- repos/          Shared source clones (gitignored)
+|   `-- builds/         Per-platform per-config build+install trees (gitignored)
+|-- builds/             Sneeze build output (single multi-config tree, gitignored)
+|-- scripts/            Platform build drivers (only glue between deps and src)
+|-- msvc/               Hand-maintained Visual Studio project (mirrors CMake)
+`-- cmake/              Cross-compilation toolchain files
 ```
 
 **No top-level `CMakeLists.txt`.** Deps and Sneeze are two fully independent CMake projects. Scripts are the only glue.
@@ -112,25 +112,25 @@ Each module has a `*.md` file with its own documentation. **Read these when you 
 | `src/deps/vps/` | `Vps.md` | Visual positioning (VPS) and the Placeframe device |
 | `src/deps/ui/` | `Ui_Context.md` | RmlUi HTML/CSS UI toolkit (UI_CONTEXT, UI_PANEL, UI_RENDER) |
 | `src/deps/compute/` | `ComputeDispatch.md` | SPIR-V kernel embedding + GPU dispatch via Vox |
-| `src/deps/gltf/` | `Gltf.md` | glTF/GLB loader (fastgltf wrapper) → CPU `GLTF_MODEL` |
+| `src/deps/gltf/` | `Gltf.md` | glTF/GLB loader (fastgltf wrapper) -> CPU `GLTF_MODEL` |
 | `src/persona/` | `Persona.md` | Local identity proxy |
 | `src/cmake/` | `Cmake.md` | CMake find-modules and build configuration |
 
-## Subsystem Ownership Model (Phase 3 — Engine Singletons)
+## Subsystem Ownership Model (Phase 3 - Engine Singletons)
 
 A three-phase rearchitecture moved the three disk-backed subsystems from per-context to engine-singleton:
 
-- **Phase 1** — split each subsystem into a singleton-ready engine object plus a per-container handle: `NETWORK`+`CACHE`, `CONSOLE`+`STREAM`, `STORAGE`+`SILO`. `NETWORK`'s single `m_mxNetwork` was split into three independent locks, now named `m_mxNetwork_Reset` (reset/staleness record + asset-index counter + `network_reset.json`), `m_mxNetwork_Cache` (cache registry), `m_mxNetwork_Asset` (asset map).
-- **Phase 2** — reorganized the on-disk folder layout (see the On-disk cache layout gotcha) and simplified filenames (`container.json`, `organization.json`, etc.). Identity-prefix derivation centralized in `CONTAINER` path accessors (`Path_Permanent_All/_Org`, `Path_Temporary_All/_Org`; `CID::Key_All/_Org`).
-- **Phase 3 (DONE for all three)** — `NETWORK`, `CONSOLE`, `STORAGE` are now engine-owned singletons living under `src/sneeze/{network,console,storage}/`. Constructed with `ENGINE*` (not `CONTEXT*`), instantiated in `ENGINE::Impl::Initialize` after `InitializePaths()`, deleted in `~ENGINE::Impl`. Accessed via `ENGINE::Network()/Console()/Storage()`; `CONTEXT::Network()/Console()/Storage()` forward to the engine. Public accessors declared in `include/Sneeze.h`.
+- **Phase 1** - split each subsystem into a singleton-ready engine object plus a per-container handle: `NETWORK`+`CACHE`, `CONSOLE`+`STREAM`, `STORAGE`+`SILO`. `NETWORK`'s single `m_mxNetwork` was split into three independent locks, now named `m_mxNetwork_Reset` (reset/staleness record + asset-index counter + `network_reset.json`), `m_mxNetwork_Cache` (cache registry), `m_mxNetwork_Asset` (asset map).
+- **Phase 2** - reorganized the on-disk folder layout (see the On-disk cache layout gotcha) and simplified filenames (`container.json`, `organization.json`, etc.). Identity-prefix derivation centralized in `CONTAINER` path accessors (`Path_Permanent_All/_Org`, `Path_Temporary_All/_Org`; `CID::Key_All/_Org`).
+- **Phase 3 (DONE for all three)** - `NETWORK`, `CONSOLE`, `STORAGE` are now engine-owned singletons living under `src/sneeze/{network,console,storage}/`. Constructed with `ENGINE*` (not `CONTEXT*`), instantiated in `ENGINE::Impl::Initialize` after `InitializePaths()`, deleted in `~ENGINE::Impl`. Accessed via `ENGINE::Network()/Console()/Storage()`; `CONTEXT::Network()/Console()/Storage()` forward to the engine. Public accessors declared in `include/Sneeze.h`.
 
 Key Phase 3 consequences and rules:
 - **Host resolution.** A singleton can't cache one context's host. Per-container handles self-resolve it: `pCache`/`pStream`/`pSilo` route callbacks via `Container()->Context()->Host()`. `INETWORK_IMPL::Host()`, `ISTORAGE_IMPL::Host()`, and `CONSOLE::Context()` were removed.
-- **Close signatures take the container.** `NETWORK::Cache_Close(CONTAINER*, CACHE*)` and `STORAGE::Silo_Close(CONTAINER*, SILO*)` — the container is passed in because the subsystem no longer stores one. Call sites: `CONTAINER::Close()` and the tests.
+- **Close signatures take the container.** `NETWORK::Cache_Close(CONTAINER*, CACHE*)` and `STORAGE::Silo_Close(CONTAINER*, SILO*)` - the container is passed in because the subsystem no longer stores one. Call sites: `CONTAINER::Close()` and the tests.
 - **Engine-wide dedup.** `NETWORK::m_umpAsset` (by pathname) and `STORAGE::m_umpUnit` (by pathname) now dedupe across *all* contexts. Benefit: eliminates two tabs writing the same on-disk file concurrently. Trade: same-file state is now live-shared across tabs.
-- **Enum is engine-wide.** `Cache_Enum` (added this phase, symmetric with `Stream_Enum`/`Silo_Enum`), plus the existing entry/silo enums, now span every context. A per-context inspector must filter — enumerate via `Context → Containers → its one CACHE/STREAM/SILO` instead of the global subsystem.
+- **Enum is engine-wide.** `Cache_Enum` (added this phase, symmetric with `Stream_Enum`/`Silo_Enum`), plus the existing entry/silo enums, now span every context. A per-context inspector must filter - enumerate via `Context -> Containers -> its one CACHE/STREAM/SILO` instead of the global subsystem.
 - **Removed.** `NETWORK::Clear()`/the old network-wide `Reset()` (a network-wide clear is meaningless for a singleton). The new context-scoped clear is the keyed `NETWORK::Reset(sKey)` + `CONTEXT::Reset()`/`Key_Reset()` (see Item 2 detail).
-- **`~Impl` drains direct-delete.** Engine-teardown leak nets delete leaked handles/units/assets directly (no host callback — owning contexts are already gone). Note the container collections: `m_umpStream`/`m_umpUnit` are maps (delete `pair.second`), `m_apEntry` holds `shared_ptr` (just `clear()`).
+- **`~Impl` drains direct-delete.** Engine-teardown leak nets delete leaked handles/units/assets directly (no host callback - owning contexts are already gone). Note the container collections: `m_umpStream`/`m_umpUnit` are maps (delete `pair.second`), `m_apEntry` holds `shared_ptr` (just `clear()`).
 - **Dependency ctors.** `WASM_RUNTIME`, `SPV_PIPELINE`, `XR_RUNTIME`, `UI_CONTEXT` now take `ENGINE*` in their constructors (not in `Initialize()`).
 - **Storage notification rename (Item 1 below).** `ICONTEXT::OnStorageSiloChanged` was **removed**; storage now has a two-tier callback set mirroring network's Cache(handle)/File(leaf) tiers: `OnStorageSilo{Created,Deleted}` (handle, fired by `STORAGE` in `Silo_Open/Close`) and `OnStorageUnit{Created,Changed,Deleted}` (leaf, fired by `UNIT` in `Unit.cpp`). All in `include/Sneeze.h`.
 
@@ -138,117 +138,109 @@ Key Phase 3 consequences and rules:
 
 After Phase 3 landed, Dean enumerated five remaining jobs. Status:
 
-1. **Storage notifications fan out across contexts — DONE (committed).** See detail below.
-2. **Reset/Clear the cache — DONE (committed).** See detail below. This job subsumed and resolved the previously-deferred "Rules relocation" and "`m_nNextAssetIx` rehoming" items.
-3. **GLB files — DONE (committed).** See detail below.
-4. **Home page — DONE (committed).**
-5. **Documentation - DONE.** The curated wiki moved out of this repo to `MetaversalCorp/SneezeDoc` (not updated for any work since; Dean: "We can do SneezeDoc later"). The per-module `src/**/*.md` docs are the in-repo reference.
+1. **Storage notifications fan out across contexts - DONE (committed).** See detail below.
+2. **Reset/Clear the cache - DONE (committed).** See detail below. This job subsumed and resolved the previously-deferred "Rules relocation" and "`m_nNextAssetIx` rehoming" items.
+3. **GLB files - DONE (committed).** See detail below.
+4. **Home page - DONE (committed).**
+5. **Documentation - DONE.** The curated wiki moved out of this repo to `MetaversalCorp/SneezeDoc` (checked out at `E:\Dev\OMB\SneezeDoc`). It has not been updated for any later work; correcting it for Sneeze and Rubidium is the job Dean started on 2026-12-29 (see "SneezeDoc" under Remaining work). The per-module `src/**/*.md` docs are the in-repo reference.
 
-### Item 1 detail — Storage change-notification fan-out (DONE)
+### Item 1 detail - Storage change-notification fan-out (DONE)
 
-The problem: with engine-wide `UNIT` dedup, an org-scoped `UNIT` is shared by silos across containers/contexts, but the old `OnStorageSiloChanged` fired only on the *writing* silo — other contexts sharing the same unit were never told.
+The problem: with engine-wide `UNIT` dedup, an org-scoped `UNIT` is shared by silos across containers/contexts, but the old `OnStorageSiloChanged` fired only on the *writing* silo - other contexts sharing the same unit were never told.
 
-Design (chosen by Dean, mirrors network exactly): network's notification carrier is `FILE`, which holds an `ICACHE_IMPL*` and shuttles it between `CACHE` and `ASSET`; `ASSET` (shared) drives the fan-out loop over `m_apFile`, and each `FILE::Notify_Changed` owns its host call. Storage has **no carrier** between `SILO` and `UNIT` — `UNIT` holds `SILO*` directly — so no `ISILO_IMPL` interface was needed. Instead:
-- `UNIT::Impl` gained `m_apSilo` (vector<SILO*>) populated in `Open(pSilo)` / cleared in `Close(pSilo)` — exact mirror of `ASSET::Impl::m_apFile` via `Open(pFile)`/`Close(pFile)`.
-- Directory creation moved from `SILO::Initialize` into `UNIT::Open` (first open) — the unit owns its own directory, mirroring `ASSET` owning its cache dir.
+Design (chosen by Dean, mirrors network exactly): network's notification carrier is `FILE`, which holds an `ICACHE_IMPL*` and shuttles it between `CACHE` and `ASSET`; `ASSET` (shared) drives the fan-out loop over `m_apFile`, and each `FILE::Notify_Changed` owns its host call. Storage has **no carrier** between `SILO` and `UNIT` - `UNIT` holds `SILO*` directly - so no `ISILO_IMPL` interface was needed. Instead:
+- `UNIT::Impl` gained `m_apSilo` (vector<SILO*>) populated in `Open(pSilo)` / cleared in `Close(pSilo)` - exact mirror of `ASSET::Impl::m_apFile` via `Open(pFile)`/`Close(pFile)`.
+- Directory creation moved from `SILO::Initialize` into `UNIT::Open` (first open) - the unit owns its own directory, mirroring `ASSET` owning its cache dir.
 - `UNIT::Impl` also gained `m_pUnit` back-pointer (mirrors `ASSET::Impl::m_pAsset`).
-- `UNIT` makes **all** `OnStorageUnit*` host calls itself, routing through `pSilo->Container()->Context()->Host()`. This required a new **public** accessor `SILO::Container()` (returns `m_pImpl->m_pContainer`) — added to `include/Storage.h` + `Silo.cpp`. (`m_pContainer` lives in the private `SILO::Impl`, so without this accessor `UNIT` couldn't reach it.)
-- Semantics: `OnStorageUnitCreated(pSilo, eScope)` / `OnStorageUnitDeleted(pSilo, eScope)` fire for the **one** attaching/closing silo (like `FILE` created/deleted, per `File_Open`). `OnStorageUnitChanged(pSilo, eScope, sPath)` is the **fan-out**: `UNIT::Notify_Changed(sPath)` loops `m_apSilo` and fires once per holding silo, so all contexts sharing the unit hear it. Fired from `Set`/`Remove`/the `Json` setter (the bulk setter passes empty path). Fired while holding `m_mxUnit` (recursive) — matches `ASSET` firing under `m_mxAsset`; do not re-enter storage from a callback.
+- `UNIT` makes **all** `OnStorageUnit*` host calls itself, routing through `pSilo->Container()->Context()->Host()`. This required a new **public** accessor `SILO::Container()` (returns `m_pImpl->m_pContainer`) - added to `include/Storage.h` + `Silo.cpp`. (`m_pContainer` lives in the private `SILO::Impl`, so without this accessor `UNIT` couldn't reach it.)
+- Semantics: `OnStorageUnitCreated(pSilo, eScope)` / `OnStorageUnitDeleted(pSilo, eScope)` fire for the **one** attaching/closing silo (like `FILE` created/deleted, per `File_Open`). `OnStorageUnitChanged(pSilo, eScope, sPath)` is the **fan-out**: `UNIT::Notify_Changed(sPath)` loops `m_apSilo` and fires once per holding silo, so all contexts sharing the unit hear it. Fired from `Set`/`Remove`/the `Json` setter (the bulk setter passes empty path). Fired while holding `m_mxUnit` (recursive) - matches `ASSET` firing under `m_mxAsset`; do not re-enter storage from a callback.
 - `SILO::Impl::Set/Remove/Json` no longer make any host call (they just route to the unit); the old `pSilo`/`this` plumbing into those Impl methods was dropped.
 - **Bonus durability fix (Dean blessed):** the bulk `Json` setter previously wrote nothing to the `.log`, so a crash before `Save` lost a bulk replace. Now it appends `["Set","",<whole-doc>]`, and `Log_Replay`'s Set branch handles the empty-path (root) case by assigning the whole document (`*pParent = jEntry[2]`).
-- **`ISTORAGE_IMPL` on `UNIT`:** briefly removed (it was write-only — assigned in ctor, never read) then **restored at Dean's request** as `UNIT`'s parent back-pointer. Note the C++ detail Dean called out: `STORAGE::Impl : public ISTORAGE_IMPL`, so the `this` passed to `new UNIT(...)` is an upcast `ISTORAGE_IMPL*` — i.e. `pIStorage_Impl` *is* the `STORAGE::Impl`, the unit's link to its parent. Kept even though currently unused (unlike `ASSET`, which genuinely uses `m_pINetwork_Impl` for `Rules_Stale`/`Queue_Post_Fetch`/`Asset_Close`/`Asset_Index`). `UNIT` ctor is `UNIT(ISTORAGE_IMPL*, eSILO_SCOPE, sPathname)`; `Impl` ctor is `Impl(UNIT*, ISTORAGE_IMPL*, eSILO_SCOPE, sPathname)`.
-- **Test:** `StorageTest.cpp` Test 11 "Change notification fan-out" — two containers under the same org open silos on the shared `PERMANENT_ORG` unit; one write fires `OnStorageUnitChanged` twice (count==2), proving both holding silos are notified. (Both silos resolve to the same single test `ICONTEXT` host, so the count==2 is the proof.) Test 2's assertion text updated to `OnStorageUnitChanged`. 45/45 storage tests pass, Debug build clean.
-- **Network already fans out by construction** — `ASSET` holds every `FILE` across all contexts (singleton + pathname dedup), so `OnNetworkFileChanged` already reaches all contexts. Only storage needed the explicit fix.
+- **`ISTORAGE_IMPL` on `UNIT`:** briefly removed (it was write-only - assigned in ctor, never read) then **restored at Dean's request** as `UNIT`'s parent back-pointer. Note the C++ detail Dean called out: `STORAGE::Impl : public ISTORAGE_IMPL`, so the `this` passed to `new UNIT(...)` is an upcast `ISTORAGE_IMPL*` - i.e. `pIStorage_Impl` *is* the `STORAGE::Impl`, the unit's link to its parent. Kept even though currently unused (unlike `ASSET`, which genuinely uses `m_pINetwork_Impl` for `Rules_Stale`/`Queue_Post_Fetch`/`Asset_Close`/`Asset_Index`). `UNIT` ctor is `UNIT(ISTORAGE_IMPL*, eSILO_SCOPE, sPathname)`; `Impl` ctor is `Impl(UNIT*, ISTORAGE_IMPL*, eSILO_SCOPE, sPathname)`.
+- **Test:** `StorageTest.cpp` Test 11 "Change notification fan-out" - two containers under the same org open silos on the shared `PERMANENT_ORG` unit; one write fires `OnStorageUnitChanged` twice (count==2), proving both holding silos are notified. (Both silos resolve to the same single test `ICONTEXT` host, so the count==2 is the proof.) Test 2's assertion text updated to `OnStorageUnitChanged`. 45/45 storage tests pass, Debug build clean.
+- **Network already fans out by construction** - `ASSET` holds every `FILE` across all contexts (singleton + pathname dedup), so `OnNetworkFileChanged` already reaches all contexts. Only storage needed the explicit fix.
 - **Not yet exercised in practice:** nothing in the app uses STORAGE yet; Dean is confident the heavy symmetry with NETWORK means it'll hold up when storage gets real use, and wants thorough testing deferred to then.
-- Docs updated this session: `src/sneeze/storage/Storage.md` (architecture, two-tier notifications + fan-out, `m_mxUnit`/split storage mutexes, dir-creation now in `UNIT::Open`), and wiki `docs/api/sneeze/ICONTEXT.md` + `docs/api/storage/SILO.md` (storage callback rename/tier, `SILO::Container()`). The wiki `ICONTEXT.md` is still otherwise stale (missing `OnNetworkCache*`) — left for Item 5.
+- Docs updated this session: `src/sneeze/storage/Storage.md` (architecture, two-tier notifications + fan-out, `m_mxUnit`/split storage mutexes, dir-creation now in `UNIT::Open`), and wiki `docs/api/sneeze/ICONTEXT.md` + `docs/api/storage/SILO.md` (storage callback rename/tier, `SILO::Container()`). The wiki `ICONTEXT.md` is still otherwise stale (missing `OnNetworkCache*`) - left for Item 5.
 
-### Item 2 detail — Reset / Clear the cache (DONE)
+### Item 2 detail - Reset / Clear the cache (DONE)
 
-The "clear cache and reload" feature for the multi-origin browser. Code complete; 71/71 `--network` tests pass; Debug build clean. **Committed.** The host app is wiring F5 = Reload and Ctrl+Alt+F5 = Reload-with-Reset against this.
+The "clear cache and reload" feature for the multi-origin browser. Code complete; 71/71 `--network` tests pass; Debug build clean. **Committed.** The host app binds it: F5 or Ctrl+R reloads, Ctrl+F5 or Ctrl+Shift+R reloads with reset (`Context_Open`'s `bReset`).
 
 **Conceptual model (decided over prior + this session), captured in full prose in `src/sneeze/network/Network.md` "Clearing the Cache":**
-- A metaverse browser is multi-origin: a context (tab) loads a primary fabric, which loads subsidiary containers indefinitely. "Clear the cache of this context" is therefore ambiguous (which of past/present/future containers?). Resolution: **the clear affects the whole context** (every cached file it relies on goes stale), but **the record of the clear is keyed to the context's primary fabric's container** — the stable identity of "what the context is on." Web-consistent: like clearing a browser tab's cache being a durable statement about the *site* in the tab.
-- **Two contexts sharing the same primary fabric share the clear** (they resolve the same key). **Contexts with different primaries do NOT** — clearing in tab A does not durably clear a subsidiary that happens to be tab B's primary ("you cleared the site you were on, not its embeds"). Deliberate scoping, not an accident.
+- A metaverse browser is multi-origin: a context (tab) loads a primary fabric, which loads subsidiary containers indefinitely. "Clear the cache of this context" is therefore ambiguous (which of past/present/future containers?). Resolution: **the clear affects the whole context** (every cached file it relies on goes stale), but **the record of the clear is keyed to the context's primary fabric's container** - the stable identity of "what the context is on." Web-consistent: like clearing a browser tab's cache being a durable statement about the *site* in the tab.
+- **Two contexts sharing the same primary fabric share the clear** (they resolve the same key). **Contexts with different primaries do NOT** - clearing in tab A does not durably clear a subsidiary that happens to be tab B's primary ("you cleared the site you were on, not its embeds"). Deliberate scoping, not an accident.
 
-**Staleness currency — the key design pivot this session (timestamp, not asset index):**
+**Staleness currency - the key design pivot this session (timestamp, not asset index):**
 - The first implementation used the monotonic asset index (`nAssetIx`) as the staleness currency (stale iff `assetIx < watermarkIndex`). Dean identified the fatal flaw: an asset index is only meaningful relative to the counter that issued it. If `network_reset.json` (which persists the counter) is lost/corrupted and the counter restarts at 1, new fetches reissue indices that collide with surviving on-disk files, and there is **no cheap way to invalidate** the scattered per-container cache files (would require a full tree walk deleting every `Network/` file).
-- Resolution: **staleness is now a wall-clock ISO-8601 timestamp** (the asset's `createdAt`), not the index. The OS clock is a durable, global, monotonic source, so counter loss is no longer dangerous: invalidation becomes implicit (set the floor to "now") and requires **no file traversal or deletion** — surviving files simply refetch on next access.
-- **`nAssetIx` is NOT retired** — Dean corrected the AI on this: it is the durable *fetch identity* (persisted per asset as `nMetaIx` in the `.meta` sidecar; used in `ASSET::Attach` to match a `FILE` to its `ASSET` version), unrelated to staleness. The two roles are now cleanly split: `nAssetIx` = fetch identity (kept, persisted reserve-ahead), timestamp = staleness.
-- **Currency is a `std::string` (ISO-8601), not an epoch int.** Rationale: `createdAt` is already an ISO string in the asset meta, and `NowIso8601()` emits fixed-width UTC second-resolution (`%Y-%m-%dT%H:%M:%SZ`), so lexicographic string compare == chronological compare — zero conversion anywhere. Tradeoffs accepted: 20 bytes vs 8, and correctness leans on the format invariant (a non-UTC/var-width emitter would silently break ordering). Named tradeoff of timestamp-vs-index overall: timestamp is coarse (second resolution) and trusts the clock (skew/backward), index had perfect ordering but was fragile on file loss; timestamp chosen because it eliminates the purge-on-loss problem and clock skew is minor on one local machine.
+- Resolution: **staleness is now a wall-clock ISO-8601 timestamp** (the asset's `createdAt`), not the index. The OS clock is a durable, global, monotonic source, so counter loss is no longer dangerous: invalidation becomes implicit (set the floor to "now") and requires **no file traversal or deletion** - surviving files simply refetch on next access.
+- **`nAssetIx` is NOT retired** - Dean corrected the AI on this: it is the durable *fetch identity* (persisted per asset as `nMetaIx` in the `.meta` sidecar; used in `ASSET::Attach` to match a `FILE` to its `ASSET` version), unrelated to staleness. The two roles are now cleanly split: `nAssetIx` = fetch identity (kept, persisted reserve-ahead), timestamp = staleness.
+- **Currency is a `std::string` (ISO-8601), not an epoch int.** Rationale: `createdAt` is already an ISO string in the asset meta, and `NowIso8601()` emits fixed-width UTC second-resolution (`%Y-%m-%dT%H:%M:%SZ`), so lexicographic string compare == chronological compare - zero conversion anywhere. Tradeoffs accepted: 20 bytes vs 8, and correctness leans on the format invariant (a non-UTC/var-width emitter would silently break ordering). Named tradeoff of timestamp-vs-index overall: timestamp is coarse (second resolution) and trusts the clock (skew/backward), index had perfect ordering but was fragile on file loss; timestamp chosen because it eliminates the purge-on-loss problem and clock skew is minor on one local machine.
 - **Comparison:** an asset **survives iff `createdAt >= staleTime`**, i.e. stale iff `createdAt < staleTime`. `<` chosen so an asset created in the same second as a `Reset()` survives. In `ASSET::Impl::Attach` (after `Meta_Load`): `bStale = (m_bState == kASSET_STATE_READY  &&  m_sCreatedAt < sStale)`.
-- **No empty-string "no floor" sentinel** (Dean insisted `m_sTime_Stale` must ALWAYS be a real timestamp). The `!sStale.empty()` guard was removed from the `Attach` comparison. The very first run (no file) hits the failure path and stamps the floor to `NowIso8601()` as a baseline — nothing cached can predate the first run, so that floor excludes nothing real.
+- **No empty-string "no floor" sentinel** (Dean insisted `m_sTime_Stale` must ALWAYS be a real timestamp). The `!sStale.empty()` guard was removed from the `Attach` comparison. The very first run (no file) hits the failure path and stamps the floor to `NowIso8601()` as a baseline - nothing cached can predate the first run, so that floor excludes nothing real.
 
-**On-disk record — `network_reset.json`, single file at the engine cache root:**
+**On-disk record - `network_reset.json`, single file at the engine cache root:**
 - Path: `<sPath_Root>/network_reset.json`, where `sPath_Root` is passed to `NETWORK::Initialize(const std::string&)` by `ENGINE` (added `ENGINE::Impl::m_sPath_Root`, set in `InitializePaths()`). It is one engine-wide file, **never scattered per container**.
-- Holds three correlated things: `nAssetIx_Next` (the counter), `sTime_Stale` (the global stale floor), and `resets` (a map: primary-container key → ISO timestamp, one entry per explicitly-cleared primary). Written atomically (temp + `rename`).
+- Holds three correlated things: `nAssetIx_Next` (the counter), `sTime_Stale` (the global stale floor), and `resets` (a map: primary-container key -> ISO timestamp, one entry per explicitly-cleared primary). Written atomically (temp + `rename`).
 - **Reserve-ahead counter persistence:** `Reset_Save` writes `m_nAssetIx_Reserve` (a ceiling `RESERVE_BLOCK = 1000` ahead). `Asset_Index()` returns `m_nAssetIx_Next++`; when it crosses the reserve it bumps the reserve and saves. `~NETWORK::Impl` sets `reserve = next` and saves (clean shutdown wastes no reserve). A crash skips at most one block; disk writes stay rare.
 
-**`Reset_Load` failure handling (heavily iterated this session — all-or-nothing):**
-- `bool bValid` starts `false`; set `true` at the top of the `try`; then `bValid &=` each check: `nAssetIx_Next > 0`, `IsIso8601(m_sTime_Stale)`, and `IsIso8601(sStale)` for every map value. `catch(...) → bValid = false`. `else` (file not open) `→ bValid = false`. Then **`if (!bValid)`** runs the single failure branch: `m_nAssetIx_Reserve = m_nAssetIx_Next = 1; m_umsReset.clear(); m_sTime_Stale = NowIso8601();` + log "starting fresh".
-- `IsIso8601(s)` (file-local static in `Network.cpp`, needs `<ctime>`+`<iomanip>`; `<sstream>` is in the PCH) parses against the exact `NowIso8601` format via `std::get_time` and requires `!ss.fail() && ss.peek()==EOF` (no trailing junk). Both the global floor AND every map entry are validated; any one bad value fails the whole file (consistent with all-or-nothing). `.at("sTime_Stale")` / `.at("resets")` throw on missing → failure; `value("nAssetIx_Next", 0)` then gated `> 0`.
+**`Reset_Load` failure handling (heavily iterated this session - all-or-nothing):**
+- `bool bValid` starts `false`; set `true` at the top of the `try`; then `bValid &=` each check: `nAssetIx_Next > 0`, `IsIso8601(m_sTime_Stale)`, and `IsIso8601(sStale)` for every map value. `catch(...) -> bValid = false`. `else` (file not open) `-> bValid = false`. Then **`if (!bValid)`** runs the single failure branch: `m_nAssetIx_Reserve = m_nAssetIx_Next = 1; m_umsReset.clear(); m_sTime_Stale = NowIso8601();` + log "starting fresh".
+- `IsIso8601(s)` (file-local static in `Network.cpp`, needs `<ctime>`+`<iomanip>`; `<sstream>` is in the PCH) parses against the exact `NowIso8601` format via `std::get_time` and requires `!ss.fail() && ss.peek()==EOF` (no trailing junk). Both the global floor AND every map entry are validated; any one bad value fails the whole file (consistent with all-or-nothing). `.at("sTime_Stale")` / `.at("resets")` throw on missing -> failure; `value("nAssetIx_Next", 0)` then gated `> 0`.
 
 **Durability flaw Dean caught (and its fix):**
-- Originally `m_sTime_Stale` was NOT persisted (set only in memory on failure). Scenario: corrupt file → floor = now (cache cleared in memory) → use the app a bit → clean shutdown writes a fresh valid file *without* the floor → next clean load reverts floor to empty → pre-corruption files resurrected ("cache uncleared"). **Fix:** `m_sTime_Stale` is now ordinary persisted state — `Reset_Save` writes `sTime_Stale`; the `Reset_Load` success path *reads* it; the failure path sets it to `NowIso8601()` and it is persisted on the next save/shutdown. The implicit clear is thus itself durable.
-- **Related fix:** `Reset_Stale(sKey)` returns the **later** (`std::max`, via string `>`) of the global floor and the per-key entry — not a per-key override. Once the floor can be a real persisted timestamp, an older per-key entry must not be allowed to weaken it. (Under a monotonic clock per-key is always `>=` floor, because a failed load clears the map and any later `Reset()` stamps `now` > floor; the max only matters under clock regression — cheap insurance.)
+- Originally `m_sTime_Stale` was NOT persisted (set only in memory on failure). Scenario: corrupt file -> floor = now (cache cleared in memory) -> use the app a bit -> clean shutdown writes a fresh valid file *without* the floor -> next clean load reverts floor to empty -> pre-corruption files resurrected ("cache uncleared"). **Fix:** `m_sTime_Stale` is now ordinary persisted state - `Reset_Save` writes `sTime_Stale`; the `Reset_Load` success path *reads* it; the failure path sets it to `NowIso8601()` and it is persisted on the next save/shutdown. The implicit clear is thus itself durable.
+- **Related fix:** `Reset_Stale(sKey)` returns the **later** (`std::max`, via string `>`) of the global floor and the per-key entry - not a per-key override. Once the floor can be a real persisted timestamp, an older per-key entry must not be allowed to weaken it. (Under a monotonic clock per-key is always `>=` floor, because a failed load clears the map and any later `Reset()` stamps `now` > floor; the max only matters under clock regression - cheap insurance.)
 
 **Reset stamping + Context wiring:**
 - `NETWORK::Reset(sKey)` (public): if `!sKey.empty()`, `m_umsReset[sKey] = NowIso8601(); Reset_Save();`. (The old network-wide `Clear`/`Reset` removed in Phase 3 stays removed; this keyed `Reset` is the new context-clear primitive.)
 - `CONTEXT` stores `std::string m_sKey_Reset` (the primary container's `CID::Key_All()`), set in `Container_Open` on the **first MSF-bearing container** (= the primary). `CONTEXT::Key_Reset()` returns `const std::string&`. `CONTEXT::Reset()` guards on non-empty key then calls `Network()->Reset(m_sKey_Reset)`. The `bReset` constructor flag (Reload-with-Reset) stamps at primary open.
-- **Staleness resolution chain on each attach:** `FILE::Impl::Attach` calls `m_pICache_Impl->Reset_Stale()` → `CACHE` resolves `m_pContainer->Context()->Key_Reset()` and forwards to `NETWORK::Reset_Stale(sKey)` → returns the timestamp string → passed into `ASSET::Attach(pFile, bFetch, sStale)`. Critically the lookup is resolved **before** the asset lock is taken, so `m_mxNetwork_Reset` is never co-held with `ASSET::m_mxAsset` (cleaner than the old `Rules_Stale`, which ran under the asset lock). `INETWORK_IMPL::Reset_Stale` and `ICACHE_IMPL::Reset_Stale` now return `std::string`; `ASSET::Attach`'s last param is `const std::string& sStale`.
-- On a stale hit, `ASSET::Attach` does `Meta_Reset()` + refetch; `Fetch_Complete` re-stamps `m_sCreatedAt = NowIso8601()` on success so the refetched asset is not immediately re-staled (Dean had earlier also fixed `createdAt`/`lastAccessedAt` not being reset on refetch — `ResetState` clears them, `Fetch_Complete` re-stamps).
+- **Staleness resolution chain on each attach:** `FILE::Impl::Attach` calls `m_pICache_Impl->Reset_Stale()` -> `CACHE` resolves `m_pContainer->Context()->Key_Reset()` and forwards to `NETWORK::Reset_Stale(sKey)` -> returns the timestamp string -> passed into `ASSET::Attach(pFile, bFetch, sStale)`. Critically the lookup is resolved **before** the asset lock is taken, so `m_mxNetwork_Reset` is never co-held with `ASSET::m_mxAsset` (cleaner than the old `Rules_Stale`, which ran under the asset lock). `INETWORK_IMPL::Reset_Stale` and `ICACHE_IMPL::Reset_Stale` now return `std::string`; `ASSET::Attach`'s last param is `const std::string& sStale`.
+- On a stale hit, `ASSET::Attach` does `Meta_Reset()` + refetch; `Fetch_Complete` re-stamps `m_sCreatedAt = NowIso8601()` on success so the refetched asset is not immediately re-staled (Dean had earlier also fixed `createdAt`/`lastAccessedAt` not being reset on refetch - `ResetState` clears them, `Fetch_Complete` re-stamps).
 
-**Renames:** mutex `m_mxNetwork_Rules` → `m_mxNetwork_Reset`; methods `Rules_*` → `Reset_*` (`Reset_Load`/`Reset_Save`/`Reset_Stale` + public stamp `Reset`); members `m_nNextAssetIx` → `m_nAssetIx_Next` (+ `m_nAssetIx_Reserve`), reset map `m_umsReset`, floor `m_sTime_Stale`, path `m_sPathname_Reset`. The word "watermark" is banished from network code/comments (kept only as historical narrative in the `.md`).
+**Renames:** mutex `m_mxNetwork_Rules` -> `m_mxNetwork_Reset`; methods `Rules_*` -> `Reset_*` (`Reset_Load`/`Reset_Save`/`Reset_Stale` + public stamp `Reset`); members `m_nNextAssetIx` -> `m_nAssetIx_Next` (+ `m_nAssetIx_Reserve`), reset map `m_umsReset`, floor `m_sTime_Stale`, path `m_sPathname_Reset`. The word "watermark" is banished from network code/comments (kept only as historical narrative in the `.md`).
 
-**The 5-failure NetworkTest cluster — RESOLVED as faulty tests (not an engine bug).** Root cause: `FILE`'s `IsReady`/`IsServedFromCache`/`IsHashed`/`Hash`/`ReadData` read **snapshot** fields populated only by `SnapshotFinal()`, which runs inside the **async** `Fetch_Complete`. A cached/ready re-open deliberately routes through an async notify-only `ASSET_FETCH` job and transiently sets the asset to `FETCHING`. Test 9 Phase 2 and Test 14 asserted on those accessors *synchronously* after `File_Open`, before the callback. Fix: add `listener.WaitFor(15000)` before the assertions (the contract every passing test already follows). One line added to each. → 71/71.
+**The 5-failure NetworkTest cluster - RESOLVED as faulty tests (not an engine bug).** Root cause: `FILE`'s `IsReady`/`IsServedFromCache`/`IsHashed`/`Hash`/`ReadData` read **snapshot** fields populated only by `SnapshotFinal()`, which runs inside the **async** `Fetch_Complete`. A cached/ready re-open deliberately routes through an async notify-only `ASSET_FETCH` job and transiently sets the asset to `FETCHING`. Test 9 Phase 2 and Test 14 asserted on those accessors *synchronously* after `File_Open`, before the callback. Fix: add `listener.WaitFor(15000)` before the assertions (the contract every passing test already follows). One line added to each. -> 71/71.
 
 **Files touched (Item 2):** `src/sneeze/network/Network.{h,cpp}`, `Cache.cpp`, `Asset.cpp`, `File.cpp`; `include/Network.h` (`Reset(sKey)`, `Initialize(sPath_Root)`); `include/Context.h` + `src/context/Context.cpp` (`Key_Reset`, `Reset`, `m_sKey_Reset`, `bReset` wiring); `src/sneeze/Engine.cpp` (`m_sPath_Root`, pass to `NETWORK::Initialize`); `tests/NetworkTest.cpp` (timestamp-flow + the two async waits). `src/sneeze/network/Network.md` fully reconciled (architecture block, file-lifecycle, disk-storage, thread-safety/lock-ordering, files table, "Clearing the Cache" prose). `docs/` wiki NOT touched (Item 5).
 
 **Unrelated note:** `Context.cpp::Container_Open` has an intentional, temporary `CID.eTrust = kTRUST_EXPIRED;` line (Dean confirmed deliberate; `eTrust` is not part of `Key_All()` so it does not affect reset keying or the cache path).
 
-### Item 3 detail — GLB / glTF files (DONE)
+### Item 3 detail - GLB / glTF files (DONE)
 
 3D model loading for terrestrial/physical (and any) scenes. Code complete; Debug build clean; gltf test suite passes; DFW fabric renders its real models. **Committed.**
 
-**Architectural decision — load glTF in Sneeze, not through ANARI.** Confirmed by Jonathan Hale (ANARI/Halogen author): ANARI is a *pure rendering-engine abstraction* ("in-memory scene data → pixels"). Asset loading is the framework's job (Sneeze), not the rendering engine's. Pushing glTF down through ANARI would make Halogen the only device that could ever render the browser's content — antithetical to ANARI's swappability. So Sneeze loads the glTF and feeds ANARI the decoded geometry. Jonathan's library recommendation: **fastgltf** (cgltf = ok; tinygltf = avoid; Magnum's importer = great but heavy deps).
+**Architectural decision - load glTF in Sneeze, not through ANARI.** Confirmed by Jonathan Hale (ANARI/Halogen author): ANARI is a *pure rendering-engine abstraction* ("in-memory scene data -> pixels"). Asset loading is the framework's job (Sneeze), not the rendering engine's. Pushing glTF down through ANARI would make Halogen the only device that could ever render the browser's content - antithetical to ANARI's swappability. So Sneeze loads the glTF and feeds ANARI the decoded geometry. Jonathan's library recommendation: **fastgltf** (cgltf = ok; tinygltf = avoid; Magnum's importer = great but heavy deps).
 
-**The layering (four clean tiers):**
-1. **`src/deps/gltf/` (the dependency wrapper).** `DEP::GLTF::Load(bytes, model, sError)` (static) parses a GLB/glTF blob via fastgltf into a renderer-agnostic CPU `GLTF_MODEL` (meshes/materials/textures/node-hierarchy of the default scene). Flat, renderer-ready vertex streams; **textures kept encoded** (no image codec pulled into the loader). See `Gltf.md`.
-2. **`src/context/viewport/GltfMesh.cpp` (the bridge).** Free function `SNEEZE::Gltf_Render_Model_Build(DEP::GLTF_MODEL, matPlacement, GLTF_RENDER_MODEL& out)` flattens the node hierarchy (composing each node transform under `matPlacement`, baking the result into each `MESH_DATA::m16`), decodes base-color textures to RGBA8 via `IMAGE::Decode`, resolves materials, and computes a world-space AABB → `aCenter`/`dRadius`. `MESH_DATA` and `GLTF_RENDER_MODEL` are declared in `Viewport.h` (we folded the former `GltfMesh.h` into `Viewport.h` per the "one header per system" rule). `GLTF_RENDER_MODEL` owns its source model + decoded textures; `aMesh` entries **borrow** into that storage, so the model must outlive any submitted frame (same lifetime contract as `PANEL_DATA`).
-3. **`MAP_OBJECT` (storage).** The built `GLTF_RENDER_MODEL*` lives on the **base** `MAP_OBJECT` (not on NODE), via `Gltf_Render_Model()` getter / `Gltf_Render_Model(GLTF_RENDER_MODEL*)` setter — mirrors `Get/SetTexture`. Published write-once with an atomic acquire/release flag (immutable model → lockless read); freed in `MAP_OBJECT::Impl::~Impl`. Rationale (Dean): a model is *visual appearance*, which belongs on MAP_OBJECT; exposing it on NODE (which manages only relational/structural data) was a leak. And because it is on the base class, a model can sit at **any** level — celestial, terrestrial, or physical.
-4. **`Compositor.cpp` (render).** `TraverseNode` emits a node's model **independent of class**: a class-agnostic `pObj->Gltf_Render_Model()` block (gated only by skipping `action:` resources) emits one `MESH_BUILD` per `MESH_DATA` at the node's world frame and extends `dMaxReach` by the model's bounding sphere (so the auto-frame and clip planes enclose it). The PHYSICAL branch's grounded-box is now only a **fallback when there is no model** (`!pModel`). `Execute_Render` narrows each mesh transform to float and calls `pRenderer->SubmitMeshes` -- everything renders 1:1 in real metres (there is no per-scene render scale).
+**The layering (as it stands; the module docs have the detail):**
+1. **`src/deps/gltf/` (the dependency wrapper).** `DEP::GLTF::Load (pData, nLen, model, sError, pExternal)` (static) parses a GLB/glTF via fastgltf (meshopt and Draco decode) into a renderer-agnostic CPU `GLTF_MODEL`: meshes, materials, skins, animations, the default scene's node tree, VRM extras, textures kept encoded. The loader does no I/O: `GLTF::External_List` names a glTF's external buffers and images, and the caller passes their bytes in. See `Gltf.md`.
+2. **`src/context/viewport/GltfMesh.cpp` (the bridge).** `Gltf_Render_Model_Build (DEP::GLTF_MODEL, matPlacement, GLTF_RENDER_MODEL&, pExternal)` builds the renderer-ready `GLTF_RENDER_MODEL` (declared in `Viewport.h` with `MESH_DATA`): decoded textures, resolved materials, flattened meshes, bounds. `Gltf_Render_Model_Pose` poses skinned and animated models. The model owns its storage and `aMesh` borrows into it, so it must outlive any frame that submits it. See `Viewport.md`.
+3. **`src/sneeze/resource/` (who holds it).** Neither a `MAP_OBJECT` nor a `NODE` holds a texture or a model. The compositor asks the `RESOURCE_MANAGER` each frame for what it draws; the manager fetches the file through the node's own container cache (a glTF's external files too, resolved against the glTF's URL), decides by content what it is (3D Tiles, glTF/GLB/VRM, else an image), builds it on a RESOURCE agent, and shares one copy among its users. A node's own model (`NODE::Model`) becomes a manager resource through `Model_Own`. See `Resource.md` and `Scene.md` "Visual Appearance".
+4. **The compositor (`src/sneeze/control/Compositor.cpp`).** Nodes big enough to draw are gathered as `MODEL_BUILD`; `Model_Emit` asks for the model, binds it (`NODE::Model_Bind`), animates it, and emits its meshes, at any class level. A body's surface draws an image as its sphere's texture, or a model or 3D Tiles tileset in its frame instead of the sphere. `AnariRenderer.cpp` keeps keyed mesh entries and updates them in place. See `Control.md` "Resources" and `Viewport.md`.
 
-**Fetch is by URL, dispatch is by content (NODE refactor).** There is **one** resource path on `NODE::Impl`, not one per type. `Resource_Request()` opens the file; `OnFileReady` → `Resource_Load(bytes)` sniffs the bytes: binary GLB (ASCII `glTF` magic) or glTF JSON (leading `{`) → `Gltf_Load` (parse + `Gltf_Render_Model_Build` + hand to MAP_OBJECT); anything else → `Texture_Load` (stb_image). Removed the old URL-extension sniff (`IsGltfUrl`), the dual `Texture_Request`/`Gltf_Request` methods, and the `m_bGltf_Request` flag. (`bSubtype == 255` still routes to `SCENE::Fabric_Spawn` before any fetch.)
+**Build wiring.** fastgltf (v0.9.0) is built from source as a static lib: `deps/fastgltf.cmake`, `src/cmake/FindFastgltf.cmake`, `src/CMakeLists.txt`, and the MSVC `Sneeze.vcxproj`(+`.filters`). **Static-lib gotcha:** because Sneeze is a static lib, the host exe had to add `fastgltf.lib` to its own vcxproj `AdditionalDependencies` + include path - static libs don't propagate their dependencies.
 
-**ANARI mesh path (`AnariRenderer.cpp`).** `SubmitMeshes` accumulates `MESH_DATA`; `BuildScene` makes one `"triangle"` geometry + `"physicallyBased"` material + instance per mesh, with a base-color `image2D` sampler when a texture is present (`MESH_ENTRY` holds the per-mesh ANARI handles + `pVertexKey`/`pTextureKey` rebuild keys). `UpdateScene` patches mesh instance transforms each frame; rebuild only when mesh **count**, a vertex pointer, or a texture pointer changes (`SceneNeedsRebuild`).
+**Verified live.** DFW fabric (`https://cdn.rp1.com/test/dfw.msf.json`, physical nodes with `.glb` references) renders its buildings/roads as real geometry. Models render **grey** - confirmed correct: the test assets are untextured (grey in external glTF viewers too).
 
-**Naming.** For the type `GLTF_RENDER_MODEL`, the accessor/function is `Gltf_Render_Model` and the bridge is `Gltf_Render_Model_Build` (word breaks match the type).
-
-**Build wiring.** fastgltf 0.9.0 built from source as a static lib: `deps/fastgltf.cmake` (ExternalProject, source in `deps/repos/`), `src/cmake/FindFastgltf.cmake`, added to `src/CMakeLists.txt`, the MSVC `Sneeze.vcxproj`(+`.filters`), `vcpkg.json`, and CI `build-platform.yml` (tier0). **Static-lib gotcha:** because Sneeze is a static lib, the host exe had to add `fastgltf.lib` to its own vcxproj `AdditionalDependencies` + include path — static libs don't propagate their dependencies.
-
-**Verified live.** DFW fabric (`https://cdn.rp1.com/test/dfw.msf.json`, physical nodes with `.glb` references) renders its buildings/roads as real geometry, replacing the placeholder boxes. Models render **grey** — confirmed correct: the test assets are untextured (grey in external glTF viewers too).
-
-**Open / deferred:**
-- **`.gltf` JSON with external buffers/images is not resolved.** `DEP::GLTF::Load` takes a byte buffer; external `.bin`/image URIs would need a base-path / custom data getter wired into fastgltf. **GLB (self-contained) is the working path**; embedded-data-URI `.gltf` would also work. Content-sniff accepts JSON glTF, but it won't fully load until URI resolution is added.
-- **Celestial double-render (latent, harmless).** The mesh-emit block is independent of the class chain, so a celestial node that *also* carried a GLB would render both its procedural sphere/star and the GLB. Not a real scenario today; if a model should *replace* the procedural celestial visual, add a `!pModel` guard to the celestial branch.
+**Tooling:**
 - **A Cursor 3.5.x-on-Windows tooling bug** wrote new files as UTF-16LE (corrupting C++/CMake). Workaround in force: create/overwrite files via PowerShell `UTF8Encoding($false)` and byte-verify (no embedded `0x00`). Dean keeps a re-pasteable RULE block for this.
 
 ## Design Principles
 
 - **Symmetry above all else.** Initialization and shutdown are perfect mirrors. If you open one way, you close the mirror image. No exceptions. This applies at every level: engine, context, subsystem.
 - **Add before init, remove after shutdown.** The parent always adds the child to the list BEFORE calling Initialize, and removes it AFTER calling Shutdown. The child must be visible to other threads during both its initialization and its teardown.
-- **No leaky abstractions.** Module boundaries are hard. The engine has no SDL3 dependency — the application passes raw input deltas.
+- **No leaky abstractions.** Module boundaries are hard. The engine has no SDL3 dependency - the application passes raw input deltas.
 - **Namespace everything.** All code lives in namespace `SNEEZE`, with sub-namespaces per module. No global symbols.
 - **Prepare for concurrency.** Data structures should be read/write separable even in single-threaded code.
 - **Own the math.** `sneeze/Types.h` defines the canonical vector/quaternion types. Modules use these, not renderer-specific or library-specific types.
 
 ### Threading Contract
 
-Authoritative threading policy — exists so future edits do not duplicate shutdown checks in the wrong layer.
+Authoritative threading policy - exists so future edits do not duplicate shutdown checks in the wrong layer.
 
 - **`THREAD::Wait` is not shutdown-aware.** Neither overload of `Wait` reads `m_bShutdown` or calls `IsShutdown()`. The predicate overload is exactly `m_cvThread.wait(lock, fnWork)`. The timed overload is exactly `m_cvThread.wait_for(lock, duration)`.
 - **Predicate meaning lives in one place per agent.** Signal-driven agents use `Wait([this] { return Tick(); })`; queue-driven agents use `Wait([this] { return Job(); })`. `Tick()` / `Job()` own what runs on each wake and what boolean ends the wait. `Main()` must not wrap those lambdas with extra `IsShutdown()`.
 - **`Join()` must be called in every derived destructor.** C++ destroys derived-class members before the base destructor runs. If `Main()` accesses derived members, the base `~THREAD()` join comes too late. Every THREAD-derived destructor must call `Join()` as its first action.
-- **Assignment + `&&` precedence:** `=` binds looser than `&&`. Init chains must parenthesize: `if ((m_pNetwork = new NETWORK(...)) && m_pNetwork->Initialize()) { … }`.
+- **Assignment + `&&` precedence:** `=` binds looser than `&&`. Init chains must parenthesize: `if ((m_pNetwork = new NETWORK(...)) && m_pNetwork->Initialize()) { ... }`.
 
 ## Coding Conventions (C++)
 
@@ -308,30 +300,31 @@ builds\windows-x64\install\release\bin\SneezeTest.exe --help   # list suites
 ### Build System Summary
 
 Two fully independent CMake projects, no top-level bridge:
-- `deps/CMakeLists.txt` — builds all third-party deps via `ExternalProject_Add`
-- `src/CMakeLists.txt` — builds Sneeze, finds deps in `${LIBS_DIR}/<Name>/install/`
+- `deps/CMakeLists.txt` - builds all third-party deps via `ExternalProject_Add`
+- `src/CMakeLists.txt` - builds Sneeze, finds deps in `${LIBS_DIR}/<Name>/install/`
 
 Scripts in `scripts/` are the only glue. Mode flags (`-Deps`, `-All`, `-Fresh`) are mutually exclusive. `-Rebuild` is a modifier that composes with any of them. `-Only <dep>` implies deps mode.
 
 ### Dependency single source of truth (`deps/dependencies.json`)
 
-**Full reference: `deps/Dependencies.md`.** Every dependency's URL, clone folder, and pinned `ref` (tag / SHA / branch), plus the **direct-edge** dependency graph, live in one file: `deps/dependencies.json`. Nothing is duplicated in recipes, scripts, or CI — they all derive from it:
+**Full reference: `deps/Dependencies.md`.** Every dependency's URL, clone folder, and pinned `ref` (tag / SHA / branch), plus the **direct-edge** dependency graph, live in one file: `deps/dependencies.json`. Nothing is duplicated in recipes, scripts, or CI - they all derive from it:
 - `deps/DepGraph.cmake` parses it into `DEP_URL_/DEP_FOLDER_/DEP_REF_/DEP_DEPENDS_<name>` vars + `sneeze_dep_closure()`; each `deps/<name>.cmake` reads those vars (no literal URLs/tags), and `deps/CMakeLists.txt` generates `add_dependencies()` from the graph.
-- `deps/DepVerify.cmake` (via `deps/verify.cmake -P`) is the one read-only checkout-vs-manifest gate, with **OFFLINE** (local, no network, runs on every build) and **FRESHNESS** (adds a `git ls-remote` branch-tip check, sync step only) modes. **Building never moves a checkout** — a mismatch halts the build naming the dep; only the scripts' `-Sync`/`--sync` fetches/checks-out/fast-forwards. A branch checkout that descends from its remote-tracking tip (commits made in the clone, not yet pushed) is **`AHEAD`**: the gate warns and builds, `-Verify` reports it without failing, and `-Sync` leaves it alone. `-Sync` never resets local commits away: it fast-forwards a branch, leaves an ahead or diverged one as-is with a warning, and resets a shallow clone that cannot fast-forward only when it holds no commits beyond the tip it last fetched (an upstream rewrite).
-- `-Verify`/`--verify` report statuses: `OK` / `AHEAD` / `BEHIND` / `MISMATCH` / **`STALE`**. `STALE` = own checkout fine but the built lib is out of date, for either of two reasons: (1) **a dependency in its closure is out of date** (derived purely from git state + the graph, no sidecar; the invariant is "a correct checkout implies it was built, because `-Sync` is the only clone-mover and it always rebuilds both configs"), or (2) **not built** — missing its `.dep-stamps/<dep>.done` in a config (a `-Sync` that failed partway, or a config never built). Reason (2) is checked only by `-Verify` (which passes both configs' stamp dirs to the gate); the OFFLINE build gate never checks it, so a normal build is never blocked by a not-yet-built dep. Either reason exits non-zero.
+- `deps/DepVerify.cmake` (via `deps/verify.cmake -P`) is the one read-only checkout-vs-manifest gate, with **OFFLINE** (local, no network, runs on every build) and **FRESHNESS** (adds a `git ls-remote` branch-tip check, sync step only) modes. **Building never moves a checkout** - a mismatch halts the build naming the dep; only the scripts' `-Sync`/`--sync` fetches/checks-out/fast-forwards. A branch checkout that descends from its remote-tracking tip (commits made in the clone, not yet pushed) is **`AHEAD`**: the gate warns and builds, `-Verify` reports it without failing, and `-Sync` leaves it alone. `-Sync` never resets local commits away: it fast-forwards a branch, leaves an ahead or diverged one as-is with a warning, and resets a shallow clone that cannot fast-forward only when it holds no commits beyond the tip it last fetched (an upstream rewrite).
+- `-Verify`/`--verify` report statuses: `OK` / `AHEAD` / `BEHIND` / `MISMATCH` / **`STALE`**. `STALE` = own checkout fine but the built lib is out of date, for either of two reasons: (1) **a dependency in its closure is out of date** (derived purely from git state + the graph, no sidecar; the invariant is "a correct checkout implies it was built, because `-Sync` is the only clone-mover and it always rebuilds both configs"), or (2) **not built** - missing its `.dep-stamps/<dep>.done` in a config (a `-Sync` that failed partway, or a config never built). Reason (2) is checked only by `-Verify` (which passes both configs' stamp dirs to the gate); the OFFLINE build gate never checks it, so a normal build is never blocked by a not-yet-built dep. Either reason exits non-zero.
 - `-Sync`/`--sync` is the one clone-mover and does the whole catch-up: it moves out-of-date checkouts, then **rebuilds in BOTH Debug and Release** every in-scope dep that moved, is **missing a build stamp**, or **transitively depends on any dep being rebuilt** (rebuilding a dep invalidates its dependents' cached libs; checkout is shared across configs; the two build trees are not). With `-Only <dep>`, scope is that dep **and its dependents** (never its dependencies): no checkout outside it moves, and the rebuild's deps configure gets `SNEEZE_VERIFY_SCOPE` (the rebuild set), so `sneeze_verify_scope` gates only those deps and what they build against instead of `sneeze_verify_all` (the variable is dropped from the cache after the configure). The rebuild set is scrubbed in both configs **up front**, so a build that fails partway leaves honest "not built" state and re-running `-Sync` **resumes** (rebuilds only what is still unbuilt); this also means the first `-Sync` builds any config never built.
-- Workflow: pull Sneeze → `-Verify`/`--verify` (networked staleness report) → `-Sync`/`--sync` if stale → build normally (offline gate).
-- `tools/DepGraph/depgraph.py` (stdlib, read-only) is the emitter/reporter: `order`, `pin <dep>`, `closure <dep>`, `dependents <dep>` (transitive dependents = what `-Sync` rebuilds), `why <dep>`, `validate`. CI adds `scripts/ci-dep-fingerprint.sh` (transitive fingerprint → `actions/cache` key) and `scripts/ci-tier-matrix.py` (longest-path layers → GHA matrices), gated by a `plan` job.
-- **Cascade covers the WHOLE rebuild set, not just what moved (failed-resume correctness).** `-Sync`'s rebuild set is computed (moved-closure + missing-stamp), then **expanded by the transitive dependents of the entire set** (PS `Invoke-Sync` builds `$need`, then `$expanded` via `Get-DepDependents`; bash `invoke_sync` mirrors with `dep_dependents`). Rationale — a checkout can move in a `-Sync` that crashes before building; on the resume run that dep is already at the pin (NOT "moved this run"), so cascading only from *moved* deps would miss dependents whose `.done` stamp survived. Expanding from the whole rebuild set means rebuilding a dep for ANY reason (moved OR missing-stamp) drags its dependents. Concrete incident that drove the fix: `halogen` was skipped after `anari-sdk` moved in a crashed first `-Sync` and was rebuilt-for-missing-stamp in the resume run; it had to be forced once via `-Only halogen -Sync -Rebuild`. Dependents of an in-scope dep are themselves in scope, so the cascade never escapes `-Only`.
+- Workflow: pull Sneeze -> `-Verify`/`--verify` (networked staleness report) -> `-Sync`/`--sync` if stale -> build normally (offline gate).
+- **Release pinning (Dean).** Every major browser release tags and pins every dependency it uses (a tag, or a commit for repos we don't own), so whoever builds that release gets the dependency repos that work with it, never a later version made for a future release. `sneeze-sdk` is never pinned to a branch.
+- `tools/DepGraph/depgraph.py` (stdlib, read-only) is the emitter/reporter: `order`, `pin <dep>`, `closure <dep>`, `dependents <dep>` (transitive dependents = what `-Sync` rebuilds), `why <dep>`, `validate`. CI adds `scripts/ci-dep-fingerprint.sh` (transitive fingerprint -> `actions/cache` key) and `scripts/ci-tier-matrix.py` (longest-path layers -> GHA matrices), gated by a `plan` job.
+- **Cascade covers the WHOLE rebuild set, not just what moved (failed-resume correctness).** `-Sync`'s rebuild set is computed (moved-closure + missing-stamp), then **expanded by the transitive dependents of the entire set** (PS `Invoke-Sync` builds `$need`, then `$expanded` via `Get-DepDependents`; bash `invoke_sync` mirrors with `dep_dependents`). Rationale - a checkout can move in a `-Sync` that crashes before building; on the resume run that dep is already at the pin (NOT "moved this run"), so cascading only from *moved* deps would miss dependents whose `.done` stamp survived. Expanding from the whole rebuild set means rebuilding a dep for ANY reason (moved OR missing-stamp) drags its dependents. Concrete incident that drove the fix: `halogen` was skipped after `anari-sdk` moved in a crashed first `-Sync` and was rebuilt-for-missing-stamp in the resume run; it had to be forced once via `-Only halogen -Sync -Rebuild`. Dependents of an in-scope dep are themselves in scope, so the cascade never escapes `-Only`.
 - **Every dep tracks on its own whether it is current (Dean: "No changes to a makefile should EVER invalidate all of the repos. If a repo is current, it stays current until it changes or something it depends on has changed").** On non-Sync deps builds (`-Deps`, `-Only` without `-Sync`), stamp invalidation (`Update-DepStamps` in `scripts/dep-sync.ps1` for both Windows drivers, `update_dep_stamps` in `scripts/build-deps.sh`) drops a dep's `.done` only when its own recipe (`deps/<dep>.cmake`, or a sidecar: `filament-view-job.cmake`, `filament-vulkan-import.cmake`, `filament-shader-highp.cmake`, `rmlui-element-lifetime.cmake`) is newer than the stamp, together with the stamps of its transitive dependents. A successful build in that loop also drops the stamps of every dep built on it, so a full `-Deps` rebuilds them in the same run and `-Only` leaves them listed as `Stale` in the summary for the next `-Deps` or `-Sync`. Nothing shared, `deps/CMakeLists.txt` included, ever drops a stamp. `-Sync` never consults it (it has its own cascade, above).
-- **Scrub is by manifest FOLDER, not dep key.** The install tree lives at `libs/<Folder>` (the manifest `folder`, e.g. `sneeze-sdk → SneezeSDK`), never `libs/<key>`. PS `Remove-DepStateAt` and `Remove-DepState` resolve it via `Get-DepPin`; bash `remove_dep_state` and the inline `invoke_sync` scrub use the `dep_folder` helper. (Before this fix the scrub used the key, so it was a no-op for the ~13 deps whose folder≠key — a full rebuild wasn't truly clean.) Cosmetic note: header-only deps (SneezeSDK) install into `libs/<Folder>/install/include` via `copy_directory`, which rewrites the header files but never recreates the top `<Folder>` dir, so that folder's mtime can look stale after a reinstall even though the contents are fresh — not a stale build.
-- **README is current** (reconciled this session against the manifest + scripts + tree): dependency table with all 23 deps and tag/branch/commit-tagged refs, a "Keeping dependencies in sync" section documenting `-Verify`/`-Sync`/statuses, Python-required-by-scripts prereq, single-`SneezeTest`-exe test invocation (suite flags `--wasm`/`--spv`/…), the current `src/` tree (`sneeze/`, `context/`, `deps/`, `persona/`), and the note that the curated `docs/` wiki has moved out to `MetaversalCorp/SneezeDoc`.
+- **Scrub is by manifest FOLDER, not dep key.** The install tree lives at `libs/<Folder>` (the manifest `folder`, e.g. `sneeze-sdk -> SneezeSDK`), never `libs/<key>`. PS `Remove-DepStateAt` and `Remove-DepState` resolve it via `Get-DepPin`; bash `remove_dep_state` and the inline `invoke_sync` scrub use the `dep_folder` helper. (Before this fix the scrub used the key, so it was a no-op for the ~13 deps whose folder!=key - a full rebuild wasn't truly clean.) Cosmetic note: header-only deps (SneezeSDK) install into `libs/<Folder>/install/include` via `copy_directory`, which rewrites the header files but never recreates the top `<Folder>` dir, so that folder's mtime can look stale after a reinstall even though the contents are fresh - not a stale build.
+- **README is current** (reconciled this session against the manifest + scripts + tree): dependency table with all 23 deps and tag/branch/commit-tagged refs, a "Keeping dependencies in sync" section documenting `-Verify`/`-Sync`/statuses, Python-required-by-scripts prereq, single-`SneezeTest`-exe test invocation (suite flags `--wasm`/`--spv`/...), the current `src/` tree (`sneeze/`, `context/`, `deps/`, `persona/`), and the note that the curated `docs/` wiki has moved out to `MetaversalCorp/SneezeDoc`.
 
 ### Dependencies
 
 All built from source, found under `libs/<Dep>/install/` by the find-modules in `src/cmake/`. There is no package-manager path.
 
-Refs below are copied from `deps/dependencies.json` (the authoritative source — see the dependency single-source-of-truth section above). A ref is a tag (immutable), a commit SHA (immutable), or a branch (tracks latest, moved only by `-Sync`).
+Refs below are copied from `deps/dependencies.json` (the authoritative source - see the dependency single-source-of-truth section above). A ref is a tag (immutable), a commit SHA (immutable), or a branch (tracks latest, moved only by `-Sync`).
 
 | Dependency | Ref | Purpose |
 |------------|-----|---------|
@@ -344,7 +337,7 @@ Refs below are copied from `deps/dependencies.json` (the authoritative source �
 | SPIRV-Headers | vulkan-sdk-1.4.341.0 (tag) | SPIR-V spec headers (dep of SPIRV-Tools) |
 | SPIRV-Tools | vulkan-sdk-1.4.341.0 (tag) | SPIR-V validation |
 | SPIRV-Cross | vulkan-sdk-1.4.341.0 (tag) | SPIR-V cross-compiler (used by Vox) |
-| glslang | vulkan-sdk-1.4.341.0 (tag) | GLSL→SPIR-V compiler (build-time only) |
+| glslang | vulkan-sdk-1.4.341.0 (tag) | GLSL->SPIR-V compiler (build-time only) |
 | Wasmtime | v43.0.0 (tag) | WebAssembly sandbox runtime |
 | OpenXR-SDK | release-1.1.58 (tag) | XR device abstraction |
 | curl | curl-8_9_1 (tag) | HTTP/HTTPS client (BoringSSL TLS backend) |
@@ -358,24 +351,24 @@ Refs below are copied from `deps/dependencies.json` (the authoritative source �
 | SneezeSDK | v0.3.0 (tag, Metaversal) | Wasm guest SDK C headers (header-only) |
 | asio | asio-1-30-2 (tag) | Standalone networking (used directly by NETWORK's SOCKET; also dep of socketio/RMAP) |
 | websocketpp | 0.8.2 (tag) | WebSocket client on asio (used directly by NETWORK's SOCKET; also dep of socketio/RMAP) |
-| socket.io-client-cpp | 3b7be7e… (commit) | Socket.IO client (dep of RMAP) |
+| socket.io-client-cpp | 3b7be7e... (commit) | Socket.IO client (dep of RMAP) |
 | RMAP | main (branch, Metaversal) | Realtime model-access/networking (`RMAP::RMAP`) |
 | Map | main (branch, Metaversal) | C++ library on RMAP (`Map::Map`) |
-Build-time tools required: CMake 3.20+, C++17 compiler, Rust/Cargo (Wasmtime), Python 3 (**required by the build scripts themselves** — the manifest/`depgraph.py` tooling runs on every invocation — and by glslang codegen), Go + NASM (BoringSSL on Windows), Git.
+Build-time tools required: CMake 3.20+, C++17 compiler, Rust/Cargo (Wasmtime), Python 3 (**required by the build scripts themselves** - the manifest/`depgraph.py` tooling runs on every invocation - and by glslang codegen), Go + NASM (BoringSSL on Windows), Git.
 
 ## Known Gotchas
 
 - **`SNEEZE::FILE` vs C's `FILE`.** Qualify as `SNEEZE::FILE` in translation units that `using namespace SNEEZE;`.
 - **Filament single-thread constraint.** All Filament API calls must be on one thread (compositor agent 0). Multiple agents calling `anariRenderFrame` concurrently crash.
-- **Filament vsync scaling.** Filament hardcodes `VK_PRESENT_MODE_FIFO_KHR` (vsync ON). With N viewports sequential on one thread, total frame time = N × 16ms.
+- **Filament vsync scaling.** Filament hardcodes `VK_PRESENT_MODE_FIFO_KHR` (vsync ON). With N viewports sequential on one thread, total frame time = N x 16ms.
 - **Debug Halogen requires Release filament.** `matc.exe` from Release filament is imported by Debug Halogen (Debug matc is 10-100x slower). Build Release filament first.
 - **`timeBeginPeriod(1)` on Windows.** Engine metronome calls this for 1ms sleep resolution. Links `winmm.lib`.
 - **BoringSSL requires Go + NASM on PATH.** NASM installs to `C:\Program Files\NASM\` but doesn't add itself to PATH.
 - **VS Dev Shell clobbers PATH.** Re-merge user PATH entries in PowerShell profile after dev-shell init.
 - **Orbit trail rendering.** ANARI `"curve"` geometry renders as thick PBR-lit tubes. Planned: unlit/emissive material, camera-distance radius scaling.
-- **NetworkTest snapshot-accessor timing (was the "cache-reload cluster").** `FILE`'s `IsReady`/`IsServedFromCache`/`IsHashed`/`Hash`/`ReadData` read snapshot fields populated only by the async `Fetch_Complete`→`SnapshotFinal`; a cached/ready re-open routes through an async notify-only `ASSET_FETCH` job. Any test asserting those accessors must `listener.WaitFor(...)` first. The historical "6 failing" cluster was this timing artifact in the tests, now fixed — not an engine defect.
+- **NetworkTest snapshot-accessor timing (was the "cache-reload cluster").** `FILE`'s `IsReady`/`IsServedFromCache`/`IsHashed`/`Hash`/`ReadData` read snapshot fields populated only by the async `Fetch_Complete`->`SnapshotFinal`; a cached/ready re-open routes through an async notify-only `ASSET_FETCH` job. Any test asserting those accessors must `listener.WaitFor(...)` first. The historical "6 failing" cluster was this timing artifact in the tests, now fixed - not an engine defect.
 - **Bounds (Dean, 2026-12-13: definitive).** A terrestrial or physical bound is a box standing on the object's origin: the origin sits at the bottom of the box, in the middle of X and Y, so the box reaches from -X/2 to +X/2, -Y/2 to +Y/2, and 0 to Z. X and Y are full widths, Z the full height. A celestial bound is different: three semi-axes about the origin (a body's is its atmosphere, a surface's the surface ellipsoid), and so is a cylindrical or geodetic mantle's, which carries its body's radii. The compositor's `Bound_Box_Radius` is the radius about the origin that holds the box, and `Bound_Radius` chooses between the two readings; `Scene.md` and the MSF_Map_Db docs say the same. Anything that reads a terrestrial or physical bound otherwise is a bug.
-- **On-disk cache layout.** `Root/<Persistent|Transitory/v<hex>>/<persona>/<fp2>/<fp22>/<container>/<Network|Storage|Console>/…`; org-scoped Storage sits at `<persona>/<fp2>/<fp22>/Storage`. Persona segment is never empty (defaults to `000000000000`). `Transitory/s<hex>` is the per-session permanent root used only by incognito contexts — empty under normal browsing, scrubbed on clean shutdown. The network singleton's reset/staleness record lives in a single engine-wide file `network_reset.json` directly at the engine cache **root** (`<sPath_Root>/network_reset.json`, the path passed to `NETWORK::Initialize`) — holding `nAssetIx_Next`, the global stale-floor timestamp `sTime_Stale`, and the per-primary-container `resets` map. See the Item 2 detail for the full model.
+- **On-disk cache layout.** `Root/<Persistent|Transitory/v<hex>>/<persona>/<fp2>/<fp22>/<container>/<Network|Storage|Console>/...`; org-scoped Storage sits at `<persona>/<fp2>/<fp22>/Storage`. Persona segment is never empty (defaults to `000000000000`). `Transitory/s<hex>` is the per-session permanent root used only by incognito contexts - empty under normal browsing, scrubbed on clean shutdown. The network singleton's reset/staleness record lives in a single engine-wide file `network_reset.json` directly at the engine cache **root** (`<sPath_Root>/network_reset.json`, the path passed to `NETWORK::Initialize`) - holding `nAssetIx_Next`, the global stale-floor timestamp `sTime_Stale`, and the per-primary-container `resets` map. See the Item 2 detail for the full model.
 
 ## Test Suites
 
@@ -387,7 +380,7 @@ The JWS suite resolves its certs directory at build time via the `SNEEZE_TEST_CE
 
 An `.msf` file is a **signed JWS**: a JSON payload (the fabric source, e.g. `<name>.msf.json` / `<name>.json`) wrapped in a JWS envelope with an embedded X.509 cert chain. Signing turns the plain-JSON source into the deliverable `.msf` that gets published (e.g. to `cdn.rp1.com`) and verified at load time.
 
-**The signing program (do not go looking for it — it is here):**
+**The signing program (do not go looking for it - it is here):**
 
 ```
 builds\windows-x64\install\release\bin\SignMsf.exe
@@ -396,10 +389,10 @@ builds\windows-x64\install\release\bin\SignMsf.exe
 (Built from `tools/SignMsf/main.cpp` as part of the normal Sneeze build. Debug lives at `...\install\debug\bin\SignMsf.exe`.)
 
 **Test signing credentials live in `tests/certs/`:**
-- `provider-cert.pem` — the **leaf** cert ("Test Provider"). Passed as `--cert`.
-- `provider-key.pem` — the leaf's **private key**. Passed as `--key`.
-- `ca-cert.pem` — the **root** ("OMB Test Root CA"). Passed as `--chain` (embeds it in the JWS `x5c`, matching the published test fabrics) and as `--trust` when verifying.
-- `expired-cert.pem` / `expired-key.pem` — an expired leaf, for negative tests only.
+- `provider-cert.pem` - the **leaf** cert ("Test Provider"). Passed as `--cert`.
+- `provider-key.pem` - the leaf's **private key**. Passed as `--key`.
+- `ca-cert.pem` - the **root** ("OMB Test Root CA"). Passed as `--chain` (embeds it in the JWS `x5c`, matching the published test fabrics) and as `--trust` when verifying.
+- `expired-cert.pem` / `expired-key.pem` - an expired leaf, for negative tests only.
 
 **To sign a source JSON into an `.msf` (PowerShell, absolute paths are safest):**
 
@@ -426,126 +419,130 @@ A good sign prints `Signed <out> (<n> bytes)`; a good verify prints `Signature: 
 
 The fabric-authoring examples (and the `docs/` wiki that held them) were handed to another team member and live outside this repo. The engine features they drove are here:
 
-1. **`P-?` auto-assigned node index.** `ComposeFromId` (`src/deps/wasm/HostFunctions.cpp`) now treats a `?` after the class dash (e.g. `"P-?"`) as the `OBJECTIX_IDENTITY` sentinel (`0x0000FFFFFFFFFFFF`, `include/Scene.h`). `CONTAINER::Node_Create` (`src/context/Container.cpp:253`) already resolves that sentinel to the next free per-container index (`++m_twObjectIx_Next`), composing it with the class. **Why:** node identity is scoped to its container (`m_umpNode` keyed by composed OBJECTIX), and a container's identity is persona + organization + container-name. Multiple **signed** fabrics can share one container, so hard-coded indices (`P-1`) across those fabrics would collide; `"P-?"` lets the engine hand out a unique index. Explicit numeric indices still work when you deliberately want to name a specific object. There is no clean string spelling of the sentinel other than `?` (the letter form only parses a literal number).
+1. **Browser-assigned node index.** A node written without `twObjectIx` gets the `OBJECTIX_IDENTITY` sentinel (`RmcObject.cpp`), which `CONTAINER::Node_Create` (`src/context/Container.cpp`) resolves to the next free per-container index (`++m_twObjectIx_Next`). A supplied index is honoured when no node of that class holds it (and moves the counter past it); one already held is refused (`OBJECTIX_ERROR`). **Why:** node identity is scoped to its container (`m_umpNode` keyed by class plus index), and a container's identity is persona + organization + container-name. Several **signed** fabrics can share one container, so fixed indices across those fabrics would collide. The older `Head.Self` spelling `"P-?"` is converted by `Msf_Convert`.
 
-2. **Relative resource/module URLs.** New `FABRIC::Resolve(const std::string& sReference) const` (declared `include/Scene.h`, implemented `src/context/scene/Fabric.cpp`) resolves a reference against the fabric's own URL (`m_sUrl`, set in `FABRIC::Initialize`) using standard RFC-3986 relative-reference rules: a reference carrying `scheme://` is absolute and used verbatim; a leading `/` resolves from the host root; anything else is relative to the fabric's folder; `.` and `..` segments collapse normally (`..` may climb — standard, per Dean's final call to follow ordinary filename addressing rather than invent a security model). File-local helpers `ResolveUrl` + `RemoveDotSegments` in `Fabric.cpp` do the string work. Wired at the three URL-consumption sites, each of which already reaches a FABRIC: module fetch (`Fabric.cpp` `Impl::Initialize`, `ResolveUrl(m_sUrl, Module.sUrl)`), NODE resource fetch (`Node.cpp` `Resource_Request`, `m_pFabric->Resolve(...)`), and attachment-fabric spawn (`Node.cpp` subtype 255, `m_pFabric->Resolve(...)`). Absolute references pass through unchanged, so the primary node (whose sReference is the absolute navigation URL) is unaffected; the network cache still dedups on the resolved absolute URL. Confirmed working live.
+2. **Relative resource/module URLs.** `FABRIC::Resolve (const std::string& sReference) const` (declared `include/Scene.h`, implemented `src/context/scene/Fabric.cpp`) resolves a reference against the fabric's own URL using standard RFC-3986 relative-reference rules: a reference carrying `scheme://` is absolute and used verbatim; a leading `/` resolves from the host root; anything else is relative to the fabric's folder; `.` and `..` segments collapse normally (`..` may climb - standard, per Dean's call to follow ordinary filename addressing rather than invent a security model). The string work is `UrlResolve::Resolve` (`src/context/scene/UrlResolve.h`, with `RemoveDotSegments`), which the resource manager and the tileset loader also use for a glTF's external files and for tile content. Used for the module fetch (`Fabric.cpp`), a node's resource URL (resolved once at construction, `Node.cpp` `Resource_Url_Resolve`, read with `NODE::Resource_Url`), and an attachment point's fabric (`Node.cpp`, subtype 255). Absolute references pass through unchanged, so the primary node (whose reference is the absolute navigation URL) is unaffected; the network cache dedups on the resolved absolute URL.
 
-3. **Removed the model-less-physical box fallback.** `Compositor.cpp`: deleted the `else if (PHYSICAL && !action && !pModel)` branch that emitted a grounded `BOX_BUILD` (and its now-dead helper `ColorFromIndex`). A physical node with no loaded model now draws nothing (including transiently while a GLB streams in). Child traversal and real GLB mesh emission were outside the branch, so nothing else changed. **The rest of the box machinery is intentionally left as dead code** (Dean: "we can leave it") — `struct BOX_BUILD`, the `aBox` threading through `TraverseNode`, the `BOX_DATA` build loop, `RENDERER::SubmitBoxes`, the ANARI box geometry, and `GenerateUnitBox` (~190-200 lines across `Compositor.cpp`, `Viewport.h`, `AnariRenderer.{h,cpp}`, `UVSphere.cpp`).
+3. **Removed the model-less-physical box fallback.** `Compositor.cpp`: deleted the `else if (PHYSICAL && !action && !pModel)` branch that emitted a grounded `BOX_BUILD` (and its now-dead helper `ColorFromIndex`). A physical node with no loaded model now draws nothing (including transiently while a GLB streams in). Child traversal and real GLB mesh emission were outside the branch, so nothing else changed. **The rest of the box machinery is intentionally left as dead code** (Dean: "we can leave it") - `struct BOX_BUILD`, the `aBox` threading through `TraverseNode`, the `BOX_DATA` build loop, `RENDERER::SubmitBoxes`, the ANARI box geometry, and `GenerateUnitBox` (~190-200 lines across `Compositor.cpp`, `Viewport.h`, `AnariRenderer.{h,cpp}`, `UVSphere.cpp`).
 
-4. **`fColor`.** Lights default to white when `fColor` is unset. `fColor` is authored as `0xRRGGBB`: a decimal integer, `"0xRRGGBB"` or `"#RRGGBB"`; the parser stores the 24-bit value in the float field's bits (the engine reads the bits, not the number). Legacy bit-float values (e.g. `6.29e-39`) read as black; production fabrics were migrated to hex strings.
+4. **Colour.** A node's colour is `rgbColor`, written `"RRGGBB"` (the reader also takes `"#RRGGBB"`, `"0xRRGGBB"`, or an integer); it is stored in the `fColor` field's bits (the engine reads the bits, not the number). A star takes `fTemperature` (kelvin) in the same bits instead. A light with no colour is white. The older `fColor` key is converted by `Msf_Convert`, which drops values written as a float's bits.
 
-5. **Spot lights.** The node light enum (`MAP_OBJECT_TYPE_TYPE_LIGHT`, `include/Map_Object.h`) mirrors the renderer's `LIGHT_DATA::eTYPE`: `NONE=0, POINT=1, SPOT=2, POINT__DEPRECATED=3, SPOT__DEPRECATED=4` (ambient and directional are scene-global, not nodes). Cone fields are authored as `fAngleOpening`/`fAngleFalloff` (full cone, degrees; the compositor converts to radians); the spot aims along the node's local +X. Halogen `Light.cpp` passes Filament half-angles in radians (`outer = openingAngle / 2`, `inner = outer - falloffAngle`).
+5. **Lights.** A light node is `sType` `"point-light"` or `"spot-light"` (`RmcObject.cpp`), read as Map's `MAP_OBJECT_LIGHT` type `POINT` (1) or `SPOT` (2); the `POINT__DEPRECATED` (3) and `SPOT__DEPRECATED` (4) values still read as point and spot. Ambient and directional lights are scene-global, not nodes. A spot's cone is `fAngleOpening`/`fAngleFalloff` (full cone, degrees; the compositor converts to radians), and it aims along the node's local +X. Halogen `Light.cpp` passes Filament half-angles in radians (`outer = openingAngle / 2`, `inner = outer - falloffAngle`).
+
+The current node format is defined in SneezeDoc `spec/msf-node-tree.md` and summarized in `src/context/scene/Scene.md`; the key names are the `NODE_KEY_*` defines in `RmcObject.cpp`.
 
 **Tooling: the Cursor UTF-16LE write bug** still turns up now and then, on new files and on edits. Byte-verify every written file (no NULs, no BOM); re-encode with `[IO.File]::WriteAllText($p, [IO.File]::ReadAllText($p, [Text.Encoding]::Unicode), (New-Object Text.UTF8Encoding($false)))`.
 
-## World Coordinate System — Z-up Conversion (COMPLETE — engine, data, docs, and the signed-fabric recompose are all done and committed)
+## World Coordinate System - Z-up Conversion (COMPLETE - engine, data, docs, and the signed-fabric recompose are all done and committed)
 
 The Z-up effort is complete and committed; the former living working doc (`E:\Dev\COORD.md`) has been deleted now that all its work items are done. The durable record lives in git history, this section, the code, and the per-module `src/**/*.md` docs. This section is the resume-point summary (decisions D1-D4, per-seam detail).
 
-**The decision.** Sneeze's world frame is now **right-handed, Z-up**: X=right(east), Y=forward(north), Z=up; ground = XY plane, height = +Z, gravity (later) = -Z. Rationale is renderer-agnostic (Sneeze models a physical world — the CAD/GIS/robotics/Blender category, which converged on RH Z-up / ENU). **Sneeze's contract is with ANARI, never with Filament** — ANARI imposes no world up (the `up`/`direction` are per-camera params), so Z-up is purely a Sneeze-side convention. The Y->Z change is benign for the current renderer because it is a rotation within the same handedness, not a mirror (winding/normals/culling intact).
+**The decision.** Sneeze's world frame is now **right-handed, Z-up**: X=right(east), Y=forward(north), Z=up; ground = XY plane, height = +Z, gravity (later) = -Z. Rationale is renderer-agnostic (Sneeze models a physical world - the CAD/GIS/robotics/Blender category, which converged on RH Z-up / ENU). **Sneeze's contract is with ANARI, never with Filament** - ANARI imposes no world up (the `up`/`direction` are per-camera params), so Z-up is purely a Sneeze-side convention. The Y->Z change is benign for the current renderer because it is a rotation within the same handedness, not a mirror (winding/normals/culling intact).
 
 **Decisions (all settled):**
-- **D1 — Identity orientation: forward = +X (east), up = +Z**, shared by camera and lights. Models impose no forward (axis-align at import, D2); camera identity is browser-internal; **lights are the sole public identity contract** (an unrotated spot/directional shines toward +X, top toward +Z). +X chosen over +Y for math coherence (angle 0 = +X; textbook `atan2`). NOTE: +Y is still the *world-axis* label "north/forward" (ENU) — a different notion from a directional object's identity forward (+X).
-- **D2 — Convert foreign assets at import** (never require re-authored assets). glTF (spec Y-up) gets an `Rx(+90)` at load; every future importer converts from its own native convention.
-- **D3 — Native Z-up rewrite of every seam; NO global conversion matrix.** Data must intrinsically represent Z-up; conversions live only at foreign-import edges. (A global matrix was rejected: it wouldn't touch camera up / hardcoded light vectors / billboard up anyway, and it reintroduces the buried-conversion disease that caused the unrecoverable "day-one flip.")
-- **D4 — No dedicated coordinate-system wiki page.** Reflect Z-up inline wherever coordinates already appear (guides, examples, systems, API, module `.md`s).
+- **D1 - Identity orientation: forward = +X (east), up = +Z**, shared by camera and lights. Models impose no forward (axis-align at import, D2); camera identity is browser-internal; **lights are the sole public identity contract** (an unrotated spot/directional shines toward +X, top toward +Z). +X chosen over +Y for math coherence (angle 0 = +X; textbook `atan2`). NOTE: +Y is still the *world-axis* label "north/forward" (ENU) - a different notion from a directional object's identity forward (+X).
+- **D2 - Convert foreign assets at import** (never require re-authored assets). glTF (spec Y-up) gets an `Rx(+90)` at load; every future importer converts from its own native convention.
+- **D3 - Native Z-up rewrite of every seam; NO global conversion matrix.** Data must intrinsically represent Z-up; conversions live only at foreign-import edges. (A global matrix was rejected: it wouldn't touch camera up / hardcoded light vectors / billboard up anyway, and it reintroduces the buried-conversion disease that caused the unrecoverable "day-one flip.")
+- **D4 - No dedicated coordinate-system wiki page.** Reflect Z-up inline wherever coordinates already appear (guides, examples, systems, API, module `.md`s).
 
-**Phase 1 — engine C++/.h rewrite (DONE, Debug build clean, verified live).** Every seam rewritten to intrinsic Z-up: `Compositor.cpp` camera orbit (azimuth sweeps XY, elevation lifts +Z), camera `up = (0,0,1)`, pose-seed (look dir = pose quat * (1,0,0); `Phi=asin(-dz)`, `Theta=atan2(-dy,-dx)`), spot default dir `(1,0,0)`, spot live aim = world-frame column 0 (local +X), billboard world-up `(0,0,1)`; `Map_Object.cpp` orbit in local XY plane `(dLX,dLY,0)` + celestial spin about +Z; `UVSphere.cpp` sphere poles on ±Z; `GltfMesh.cpp` `Rx(+90)` composed ahead of placement at import (D2); `AnariRenderer.cpp` fallback key light dir `{-0.4,-0.3,-1.0}` (down -Z). `GenerateUnitBox` correctly needs no change (cube maps onto itself under Rx90; box producer branch already deleted). Also fixed during Phase 1 testing: horizontal mouse-drag was inverted (`Viewport.cpp` `m_dTheta -= nDX`); and a UV-sphere inside-out/backwards-spin bug — normals must be `(x, -sinφsinθ, cosφ)` i.e. `(x,y,z)->(x,-z,y)`, a proper rotation; a bare Y/Z swap is a reflection that inverts winding.
+**Phase 1 - engine C++/.h rewrite (DONE, Debug build clean, verified live).** Every seam rewritten to intrinsic Z-up: `Compositor.cpp` camera orbit (azimuth sweeps XY, elevation lifts +Z), camera `up = (0,0,1)`, pose-seed (look dir = pose quat * (1,0,0); `Phi=asin(-dz)`, `Theta=atan2(-dy,-dx)`), spot default dir `(1,0,0)`, spot live aim = world-frame column 0 (local +X), billboard world-up `(0,0,1)`; `Map_Object.cpp` orbit in local XY plane `(dLX,dLY,0)` + celestial spin about +Z; `UVSphere.cpp` sphere poles on +-Z; `GltfMesh.cpp` `Rx(+90)` composed ahead of placement at import (D2); `AnariRenderer.cpp` fallback key light dir `{-0.4,-0.3,-1.0}` (down -Z). `GenerateUnitBox` correctly needs no change (cube maps onto itself under Rx90; box producer branch already deleted). Also fixed during Phase 1 testing: horizontal mouse-drag was inverted (`Viewport.cpp` `m_dTheta -= nDX`); and a UV-sphere inside-out/backwards-spin bug - normals must be `(x, -sin(phi) sin(theta), cos(phi))` i.e. `(x,y,z)->(x,-z,y)`, a proper rotation; a bare Y/Z swap is a reflection that inverts winding.
 
-**Phase 2 — data (DONE).** Out-of-repo production fabrics live in `E:\Dev\msf_convert` (Dean edits there, then signs + publishes to CDN); conversion scripts (`convert_zup.py`, `camera_calc.py`, `fcolor_migrate.py`) live there too.
+**Phase 2 - data (DONE).** Out-of-repo production fabrics live in `E:\Dev\msf_convert` (Dean edits there, then signs + publishes to CDN); conversion scripts (`convert_zup.py`, `camera_calc.py`, `fcolor_migrate.py`) live there too.
 - **Transforms + lights converted** (out-of-repo set): `convert_zup.py` applies `Rx(+90)` to Position/Rotation `(x,y,z)->(x,-z,y)` and Scale/Bound.Max `(w,h,d)->(w,d,h)`. Light `bType` bumped to the new enum (POINT 1->3), light transforms converted. One production fabric's camera pose was done by hand (`camera_calc.py`) because the pose-seed forward vector changed -Z -> +X (not a plain swap). Converted: just-earth, earth-system(.BAK), solar-system, dfw, and two branded production fabrics. No-change: empty, panel, dave. Verified live per-fabric.
-- **`fColor` "dim planets" bug (root-caused + fixed this session).** After conversion, solar-system planets/trails were uniformly dim from ALL angles. Debugged **by logging only** (Dean's hard rule — no armchair theorizing): temporary `LIGHTDBG`/`SPHEREDBG` blocks showed the sun light correct (`POINT I=0.09` at origin) but every sphere `rgb(0,0,0)`. Empirical bisection (`git stash` -> still broken; `git checkout afe1ecd` -> perfect) pinned the regression to commit `b3d15ea`, whose `fColor` parser rewrite casts a JSON number to `uint32` — zeroing legacy bit-float colors (`6.29e-39 -> 0`). Dean chose **data migration** (not a parser change): `fcolor_migrate.py` rewrites any `fColor < 1.0` as a `"0xRRGGBB"` hex string (packs float32, reads bits, masks 24). Migrated 5 files (just-earth 2, earth-system 4, earth-system.BAK 4, solar-system 33, a branded production fabric 33); decoded colors sane (Sun `0xFFDD66`, Earth `0x4488FF`, Mars `0xFF6644`). The temporary debug logging was then removed from `Compositor.cpp`.
+- **`fColor` "dim planets" bug (root-caused + fixed this session).** After conversion, solar-system planets/trails were uniformly dim from ALL angles. Debugged **by logging only** (Dean's hard rule - no armchair theorizing): temporary `LIGHTDBG`/`SPHEREDBG` blocks showed the sun light correct (`POINT I=0.09` at origin) but every sphere `rgb(0,0,0)`. Empirical bisection (`git stash` -> still broken; `git checkout afe1ecd` -> perfect) pinned the regression to commit `b3d15ea`, whose `fColor` parser rewrite casts a JSON number to `uint32` - zeroing legacy bit-float colors (`6.29e-39 -> 0`). Dean chose **data migration** (not a parser change): `fcolor_migrate.py` rewrites any `fColor < 1.0` as a `"0xRRGGBB"` hex string (packs float32, reads bits, masks 24). Migrated 5 files (just-earth 2, earth-system 4, earth-system.BAK 4, solar-system 33, a branded production fabric 33); decoded colors sane (Sun `0xFFDD66`, Earth `0x4488FF`, Mars `0xFF6644`). The temporary debug logging was then removed from `Compositor.cpp`.
 - **Git-recovery lesson:** a VS **undo after `git stash pop`** walked `Compositor.cpp` back past the Z-up work (reverted camera to Y-up -> all fabrics vertical). Recovered the one file from the dropped-stash commit (`git checkout <dropped-stash-sha> -- <path>`; the SHA is printed by `stash pop`; a dropped stash is a dangling commit). **Never VS-undo after a stash pop.**
-- **Example fabrics (DONE, in repo):** `01-stool` no change (no transform). `02-stool-and-bucket` — bucket `[0,0.428,0]->[0,0,0.428]`; three spot lights re-positioned (`Rx90`) and re-aimed with fresh quaternions preserving each world aim under the new +X-forward spot convention (old world aim `R*(0,0,-1)` -> `Rx90` -> shortest-arc quat from `(1,0,0)`).
-- **Framing observation (DEFERRED to camera-movement rework):** GLB models are bottom-origined (feet at Z=0), so all geometry sits in +Z, but the auto-frame targets the origin — content fills only the upper half and clips at the close default distance. Proper fix later: frame on the content's world AABB center/extent. Dean deferred it (moving the camera back now hurts other fabrics).
+- **Example fabrics (DONE, in repo):** `01-stool` no change (no transform). `02-stool-and-bucket` - bucket `[0,0.428,0]->[0,0,0.428]`; three spot lights re-positioned (`Rx90`) and re-aimed with fresh quaternions preserving each world aim under the new +X-forward spot convention (old world aim `R*(0,0,-1)` -> `Rx90` -> shortest-arc quat from `(1,0,0)`).
+- **Framing observation (DEFERRED to camera-movement rework):** GLB models are bottom-origined (feet at Z=0), so all geometry sits in +Z, but the auto-frame targets the origin - content fills only the upper half and clips at the close default distance. Proper fix later: frame on the content's world AABB center/extent. Dean deferred it (moving the camera back now hurts other fabrics).
 
-**Phase 2 status (2026-07-04 — all three DONE):**
-1. **WASM generator (solar_system) — DONE.** `gen_solar_system.py` Z-up->Y-up swaps removed, `gen_moons.py` deleted (dead code), `src/*.rs` regenerated, `solar_system.wasm` rebuilt by hand via cargo (`cargo build --target wasm32-unknown-unknown --release --target-dir target`; a build-how-to comment was added to the top of each `lib.rs`), `tests/data/solar-system.{json,msf}` updated + re-signed + tested live. Also (this session earlier): the `map.wasm` scene path was made generic — the module now reads its scene from a configurable path within `data` (fabrics use `data.scene`) instead of assuming the scene sits directly at `data`; touched `HostFunctions.cpp`, `Wasm_Store.cpp`, `tests/wasm/map/src/lib.rs`, and all map-managed fabrics (`hash: sha256-96d4c0b6...`). The `solar_panel` crate + `tests/data/solar-panel.*` were DELETED (Dave's redundant solar_system-plus-panel clone); the standalone `panel` crate stays.
-2. **Re-sign the `.msf` artifacts — DONE for the fabrics that needed it.** Signed + verified via `SignMsf.exe` into `E:\Dev\msf_convert\`: `earth-system.msf` and two branded production fabrics, plus `solar-system.msf` signed earlier the same day. **`earth.msf` was SKIPPED** — it is a very old map-service-descriptor format (plain unsigned 366-byte JSON: `map.sConnect`/`sService`/`sNamespace`/`sRootUrl` pointing at a live `MVIO` map service), carries no coordinates/lights/colors, so nothing to convert. That is "3 of 5 done, 2 of 5 not needed" (earth = old format; solar-system = done earlier). Dean handles the CDN upload of the signed files.
-3. **Docs/wiki Z-up pass — DONE.** Full sweep of `docs/`: a "The coordinate frame" section was added near the top of `docs/guides/authoring-scene-reference.md` (states RH Z-up as current fact, +X/+Y/+Z, identity orientation faces +X / top +Z for camera + spot/directional lights, glTF imported-Y-up-then-rotated); coordinate values fixed across the guides (`first-fabric`, `static-scenes`, `dynamic-scenes`, `msf-and-signing` cameras at `[-8,0,2]` etc., objects on ±Y with an identity camera — see judgment call below) and `api/viewport/RENDERER.md` starless-fallback directional vector corrected to `{-0.4,-0.3,-1.0}`. Only surviving "Y-up" text is the intentional, correct statement that glTF/GLB files are authored Y-up per their format spec. Also fixed a **non-Z-up doc gap**: `docs/api/viewport/RENDERER.md` + `docs/systems/viewport.md` `LIGHT_DATA` now document `kSPOT`/`kNONE` and the spot aim (`dirX/Y/Z`) + `dOpeningAngle`/`dFalloffAngle` fields, matching `LIGHT_DATA` in `src/context/viewport/Viewport.h`. **Judgment call (Dean approved "Option A"):** teaching examples use an identity-rotation camera looking +X with side objects placed on ±Y (keeps `rotation [0,0,0,1]` and demonstrates the identity convention), rather than a rotated camera with X-axis objects.
+**Phase 2 status (2026-07-04 - all three DONE):**
+1. **WASM generator (solar_system) - DONE.** `gen_solar_system.py` Z-up->Y-up swaps removed, `gen_moons.py` deleted (dead code), `src/*.rs` regenerated, `solar_system.wasm` rebuilt by hand via cargo (`cargo build --target wasm32-unknown-unknown --release --target-dir target`; a build-how-to comment was added to the top of each `lib.rs`), `tests/data/solar-system.{json,msf}` updated + re-signed + tested live. Also (this session earlier): the `map.wasm` scene path was made generic - the module now reads its scene from a configurable path within `data` (fabrics use `data.scene`) instead of assuming the scene sits directly at `data`; touched `HostFunctions.cpp`, `Wasm_Store.cpp`, `tests/wasm/map/src/lib.rs`, and all map-managed fabrics (`hash: sha256-96d4c0b6...`). The `solar_panel` crate + `tests/data/solar-panel.*` were DELETED (Dave's redundant solar_system-plus-panel clone); the standalone `panel` crate stays.
+2. **Re-sign the `.msf` artifacts - DONE for the fabrics that needed it.** Signed + verified via `SignMsf.exe` into `E:\Dev\msf_convert\`: `earth-system.msf` and two branded production fabrics, plus `solar-system.msf` signed earlier the same day. **`earth.msf` was SKIPPED** - it is a very old map-service-descriptor format (plain unsigned 366-byte JSON: `map.sConnect`/`sService`/`sNamespace`/`sRootUrl` pointing at a live `MVIO` map service), carries no coordinates/lights/colors, so nothing to convert. That is "3 of 5 done, 2 of 5 not needed" (earth = old format; solar-system = done earlier). Dean handles the CDN upload of the signed files.
+3. **Docs/wiki Z-up pass - DONE.** Full sweep of `docs/`: a "The coordinate frame" section was added near the top of `docs/guides/authoring-scene-reference.md` (states RH Z-up as current fact, +X/+Y/+Z, identity orientation faces +X / top +Z for camera + spot/directional lights, glTF imported-Y-up-then-rotated); coordinate values fixed across the guides (`first-fabric`, `static-scenes`, `dynamic-scenes`, `msf-and-signing` cameras at `[-8,0,2]` etc., objects on +-Y with an identity camera - see judgment call below) and `api/viewport/RENDERER.md` starless-fallback directional vector corrected to `{-0.4,-0.3,-1.0}`. Only surviving "Y-up" text is the intentional, correct statement that glTF/GLB files are authored Y-up per their format spec. Also fixed a **non-Z-up doc gap**: `docs/api/viewport/RENDERER.md` + `docs/systems/viewport.md` `LIGHT_DATA` now document `kSPOT`/`kNONE` and the spot aim (`dirX/Y/Z`) + `dOpeningAngle`/`dFalloffAngle` fields, matching `LIGHT_DATA` in `src/context/viewport/Viewport.h`. **Judgment call (Dean approved "Option A"):** teaching examples use an identity-rotation camera looking +X with side objects placed on +-Y (keeps `rotation [0,0,0,1]` and demonstrates the identity convention), rather than a rotated camera with X-axis objects.
 
-**COMMITTED + PUSHED (2026-07-04, commit `c9029f4` on `main`, pushed to origin/main).** One commit captured all of it: the Z-up engine conversion (Phase 1), the Z-up example + test fabrics, the generic map.wasm `data.scene` path, the `solar_panel` removal, the regenerated solar_system wasm, and the full docs Z-up sweep (63 files, +949/-5023). `Compositor.cpp` was committed **clean** — the temporary `LIGHTDBG`/`SPHEREDBG` logging was removed and the sun intensity restored to `0.09` (it had been left staged at the `9.0` debug value; caught + unstaged before commit). The old `Console work in progress` and `Network stuff` stashes (both pre-dated the network rearchitecture, ~6-7 weeks old, wouldn't apply) were **cleared** with `git stash clear`; a dropped Z-up-debug stash (`707d8b36 "On main: z-up work + light debug logging"`) survives only as an unreferenced dangling commit and self-GCs.
+**COMMITTED + PUSHED (2026-07-04, commit `c9029f4` on `main`, pushed to origin/main).** One commit captured all of it: the Z-up engine conversion (Phase 1), the Z-up example + test fabrics, the generic map.wasm `data.scene` path, the `solar_panel` removal, the regenerated solar_system wasm, and the full docs Z-up sweep (63 files, +949/-5023). `Compositor.cpp` was committed **clean** - the temporary `LIGHTDBG`/`SPHEREDBG` logging was removed and the sun intensity restored to `0.09` (it had been left staged at the `9.0` debug value; caught + unstaged before commit). The old `Console work in progress` and `Network stuff` stashes (both pre-dated the network rearchitecture, ~6-7 weeks old, wouldn't apply) were **cleared** with `git stash clear`; a dropped Z-up-debug stash (`707d8b36 "On main: z-up work + light debug logging"`) survives only as an unreferenced dangling commit and self-GCs.
 
 **Status (all resolved as of 2026-07-13):**
-- **Signed-fabric recompose — DONE.** The 3 signed msf fabrics (`earth-system` and the two branded ones) were recomposed the way Dean wanted.
-- **Examples — HANDED OFF** to another team member and removed from this repo (see the Examples Suite banner above). Example 04 and any further examples are that team member's scope now.
-- **Lighting — DONE.** Both items previously parked on **Jonathan Hale** (spot-light cone through Halogen; lightless-scene ambient/IBL fill) are resolved; lighting fixes are committed (git: `Lighting fixes ...`).
+- **Signed-fabric recompose - DONE.** The 3 signed msf fabrics (`earth-system` and the two branded ones) were recomposed the way Dean wanted.
+- **Examples - HANDED OFF** to another team member and removed from this repo (see the Examples Suite banner above). Example 04 and any further examples are that team member's scope now.
+- **Lighting - DONE.** Both items previously parked on **Jonathan Hale** (spot-light cone through Halogen; lightless-scene ambient/IBL fill) are resolved; lighting fixes are committed (git: `Lighting fixes ...`).
 - The `docs/` wiki has moved out of this repo to `MetaversalCorp/SneezeDoc`; the in-repo `verified:`/DocDrift maintenance loop no longer applies here.
 
-## Date, Time & Timers — WASM guest clock + scheduler (CHRONO / MOMENT / PERFORMANCE / TIMER)
+## Date, Time & Timers - WASM guest clock + scheduler (CHRONO / MOMENT / PERFORMANCE / TIMER)
 
 A new WASM guest-facing API for wall time, monotonic time, calendar values, and scheduled callbacks, plus the host-side clock/civil logic and a dedicated timer agent pool. Code complete across the engine and all three SDKs; `--chrono` host suite + `testapi.wasm` guest tests pass. Being committed/pushed across five repos as this is written.
 
 ### The guest object model (deliberately splits JavaScript `Date`'s "two hats")
 `Date` conflates a *value* (a fixed instant) with a *clock* (read "now"). Sneeze splits them into four facades reached from the guest `FABRIC`:
-- **CHRONO** (`pFabric.Chrono()`) — the wall-clock facade: current wall-time scalars + fresh `MOMENT` objects.
-- **MOMENT** — a guest-resident **value object** (a `#[repr(C, packed)]` struct / packed C/C++ struct) that caches the *full civil breakdown* (both UTC and Local) obtained from a single host call. No host-side lifecycle — it lives entirely in guest memory. Mutable setters (JS `Date` semantics): a setter mutates in place and triggers a host recompute/normalize.
-- **PERFORMANCE** (`pFabric.Performance()`) — the monotonic-clock facade: high-resolution 100 ns durations + a wall-clock origin.
-- **TIMER** (`pFabric.Timer()`) — the scheduler facade: `Set`/`Interval`/`Clear` with `eTIMER_UNIT` (TICK, MS, HZ) and a `qwParam` cookie.
+- **CHRONO** (`pFabric.Chrono()`) - the wall-clock facade: current wall-time scalars + fresh `MOMENT` objects.
+- **MOMENT** - a guest-resident **value object** (a `#[repr(C, packed)]` struct / packed C/C++ struct) that caches the *full civil breakdown* (both UTC and Local) obtained from a single host call. No host-side lifecycle - it lives entirely in guest memory. Mutable setters (JS `Date` semantics): a setter mutates in place and triggers a host recompute/normalize.
+- **PERFORMANCE** (`pFabric.Performance()`) - the monotonic-clock facade: high-resolution 100 ns durations + a wall-clock origin.
+- **TIMER** (`pFabric.Timer()`) - the scheduler facade: `Set`/`Interval`/`Clear` with `eTIMER_UNIT` (TICK, MS, HZ) and a `qwParam` cookie.
 
-### ABI (`sneeze_abi.h`, shared by all three SDKs)
-- `wType` routing added: **CHRONO=9, PERFORMANCE=10, TIMER=11**.
-- `SNEEZE_ABI_MOMENT` stores both scalar epochs — **`tm`** (int64, 1/64 s since 1601-01-01 UTC, engine-native) and **`dt`** (int64, ms since 1970-01-01 UTC, web-native) — plus two nested `SNEEZE_ABI_CIVIL` structs (UTC and Local).
-- Civil fields follow **Windows `SYSTEMTIME` conventions**: 1-based months, 0-based weekday, full (4-digit) year.
-- **`dwFraction`** (uint32, 100 ns units, 0..9,999,999) is the canonical stored sub-second value; `bTick` (1/64 s) and `wMilli` (ms) are derived views.
-- One host→guest export only: **`Notify`**. A timer delivery is a `TIMER_FIRED` packet (`wType=TIMER`, `wMethod=TIMER_FIRED`, body = `twFabricIx`, `twTimerIx`, `qwParam`).
+### ABI (`sneeze_abi.h`, SneezeSDK `v0.3.0`)
+- `wType` routing: **CHRONO=9, PERFORMANCE=10, TIMER=11**.
+- `SNEEZE_ABI_MOMENT` (80 bytes) holds one instant on four scales - `ut` (ms since 1970 UTC), `wt` (1/64 s since 1601 UTC), `tt` (1/64 s of TT since J2000.0), `mt` (1/100 metaversal second since J2000.0) - plus three 16-byte `SNEEZE_ABI_CALENDARTIME` breakdowns: `cvtUtc` and `cvtLocal` (`SNEEZE_ABI_CIVILTIME`) and `mvtMtc` (`SNEEZE_ABI_METAVERSALTIME`). The scale a MOMENT was made from is exact; the other three are the nearest of their units. A zeroed MOMENT (`cvtUtc.bMonth == 0`) is invalid.
+- Civil fields: proleptic Gregorian, astronomical years (0 is 1 BC), month 1-12, day 1-31, weekday 0-6 from Sunday, `nZone` minutes east of UTC, `dwFraction` in 100 ns. Metaversal fields are the digits of an mt: month and day 0-9, hour/minute/second 0-99, `dwFraction` the hundredth; `bWeekday` and `nZone` 0.
+- UTC, LOCAL and MTC are zones (how an instant is displayed); MT is the storage form. MTC `Format` ignores the spec and writes the standard MTC text; MTC `Parse` reads that text.
+- CHRONO: 1 `WT`, 2 `UT`, 8 `TT`, 9 `MT`, 10 `NOW`, 11 `MOMENT` (from any scale), 12 `SET` (calendar fields in a zone, JS-`Date` rollover), 13 `PARSE`, 14 `FORMAT`. PERFORMANCE: 1 `NOW` (100 ns since the fabric's origin), 3 `ORIGIN`.
+- **Retired:** CHRONO 3-7 and PERFORMANCE 2 filled SDK 0.2's 44-byte MOMENT. They have no name in `sneeze_abi.h` and no SDK call, so a rebuilt module cannot reach them, but the host still answers them (`kRETIRED_METHOD_*`, `RETIRED_*` in `Chrono.h`, `Retired_*` in `Chrono.cpp`) so modules compiled against 0.2 keep working. Numbers are never reused. Dean's rule: compiled modules must keep running; recompiled ones must move to the new API.
+- One host->guest export only: **`Notify`**. A timer delivery is a `TIMER_FIRED` packet (`wType=TIMER`, `wMethod=TIMER_FIRED`, body = `twFabricIx`, `twTimerIx`, `qwParam`).
 
 ### Naming rules (Dean's, enforced across all SDK languages)
 - PascalCase `Object_Action`, never camelCase JS names. `Year()` not `FullYear()`.
-- **No function overloading anywhere in the guest API** → bare getters `Year()` + `_Set`-suffixed setters `Year_Set(v)`. UTC family suffixed `_Utc` (`Year_Utc()`, `Hour_Utc_Set()`).
-- Getters/setters use **`int32_t`** at the interface (to carry JS-`Date` rollover: `Month_Set(13)`, `Date_Set(0)`, negatives); underlying storage stays native narrow types. (Dean noted 13 fits a `uint8_t` — the width is purely for rollover/negative inputs, accepted.)
+- **No function overloading anywhere in the guest API** -> bare getters `Year()` + `_Set`-suffixed setters `Year_Set(v)`. UTC family suffixed `_Utc` (`Year_Utc()`, `Hour_Utc_Set()`).
+- Getters/setters use **`int32_t`** at the interface (to carry JS-`Date` rollover: `Month_Set(13)`, `Date_Set(0)`, negatives); underlying storage stays native narrow types. (Dean noted 13 fits a `uint8_t` - the width is purely for rollover/negative inputs, accepted.)
 
-### Host implementation — `src/deps/wasm/Chrono.{h,cpp}` (free functions in `namespace SNEEZE::DEP`)
+### Host implementation - `src/deps/wasm/Chrono.{h,cpp}` (free functions in `namespace SNEEZE::DEP`)
 - C++17 `std::chrono` for wall + monotonic clocks. Wall clock: `GetSystemTimePreciseAsFileTime` (Windows) / `clock_gettime(CLOCK_REALTIME)` (POSIX). Monotonic: `std::chrono::steady_clock` via `Steady_Now()`, in 100 ns (`dntx`).
-- Civil breakdown/format/parse from scratch on top of C stdlib: per-OS `gmtime_s`/`localtime_s`, `mktime`/`_mkgmtime`, `strftime`/`sscanf`. **Cross-platform; no IANA tz** (OS local only — accepted). All civil logic is host-side; MOMENT just caches the filled struct.
-- **Why the file is named `Chrono` even though it also holds PERFORMANCE code:** mirrors C++ `<chrono>` (which groups wall + monotonic + calendar); the two share epoch/civil helpers. Dean confirmed keeping `Chrono` (rejected `Time.h`/`Clock.h` — `Time.h` risks header collisions). **Naming convention clarified:** `Wasm_*.cpp` files implement `WASM_*` classes declared in the central `Wasm.h`; `Chrono.cpp` and `HostFunctions.cpp` are standalone modules (free functions), so they take no `Wasm_` prefix.
+- Civil breakdown/format/parse from scratch on top of C stdlib: per-OS `gmtime_s`/`localtime_s`, `mktime`/`_mkgmtime`, `strftime`/`sscanf`. **Cross-platform; no IANA tz** (OS local only - accepted). All civil logic is host-side; MOMENT just caches the filled struct.
+- **Why the file is named `Chrono` even though it also holds PERFORMANCE code:** mirrors C++ `<chrono>` (which groups wall + monotonic + calendar); the two share epoch/civil helpers. Dean confirmed keeping `Chrono` (rejected `Time.h`/`Clock.h` - `Time.h` risks header collisions). **Naming convention clarified:** `Wasm_*.cpp` files implement `WASM_*` classes declared in the central `Wasm.h`; `Chrono.cpp` and `HostFunctions.cpp` are standalone modules (free functions), so they take no `Wasm_` prefix.
 
 ### PERFORMANCE origin is PER-FABRIC (mirrors browser `performance.timeOrigin`, which is per-document)
-- Design evolved: global+lazy → (Dean) eager → **per-fabric** after recognizing browsers scope `timeOrigin` per document/iframe. Two fabrics sharing one store each still get their own origin.
+- Design evolved: global+lazy -> (Dean) eager -> **per-fabric** after recognizing browsers scope `timeOrigin` per document/iframe. Two fabrics sharing one store each still get their own origin.
 - Stored on `FABRIC::Impl`: `m_dntxPerfOrigin` (steady) + `m_ntPerfOrigin` (wall), captured at fabric construction via `DEP::Performance_Origin_Capture(dntxOrigin, ntOrigin)` (Fabric.cpp includes `wasm/Chrono.h`).
 - `include/Scene.h` FABRIC gained `Performance_Origin_Steady()` / `Performance_Origin_Wall()`. **"Wall clock anchor" = `Performance_Origin_Wall()`** = the real-world date/time the monotonic zero corresponds to.
 - `Dispatch_Performance` (HostFunctions.cpp) resolves the fabric via `Scene(pWasm_Store)->Fabric_Find(twFabricIx)` and passes its origins into `Performance_Now(dntxOrigin)` / `Performance_Origin(ntOrigin, moment)`. The old global `Performance_Initialize()` in `Wasm_Runtime.cpp` was removed. `tests/ChronoTest.cpp TestPerformance` uses the new per-fabric API (captures its own origin).
 
-### Timer service — `WASM_TIMERS` (engine-wide, owned by `WASM_RUNTIME`)
-- Declared in `Wasm.h`; implemented `src/deps/wasm/Wasm_Timers.cpp`. Entry keyed by **(store, twTimerIx)** — the **store**, not one instance, is the timer's home. Members: `std::vector<ENTRY> m_aEntry`, `m_mxTimer`, `m_cvTimer`, `m_twTimer_Next`.
-- API: `Arm(store, twFabricIx, eUnit, nValue, qwParam, bRepeat)` → nonzero `twTimerIx` (0 on invalid unit/value); `Clear(store, twTimerIx)`; `Claim(FIRE&)` hands one due/not-in-flight/not-cancelled entry to an agent (earliest-due first), marks it in-flight; `Complete(FIRE&)` reschedules a repeat one period on (**clamped forward** so a slow fire never bursts a backlog: `tpDue += dPeriod; if (tpDue <= now) tpDue = now + dPeriod;`) or erases a one-shot/cleared/closing entry; `Store_Close(store)` cancels the store's entries and blocks until no in-flight fire remains, so the store can be deleted safely.
-- `Period(eUnit, nValue)` converts to a `steady_clock::duration`: TICK = n × 1/64 s, MS = n ms, HZ = 1/n s; non-positive → zero (Arm rejects).
+### Timer service - `WASM_TIMERS` (engine-wide, owned by `WASM_RUNTIME`)
+- Declared in `Wasm.h`; implemented `src/deps/wasm/Wasm_Timers.cpp`. Entry keyed by **(store, twTimerIx)** - the **store**, not one instance, is the timer's home. Members: `std::vector<ENTRY> m_aEntry`, `m_mxTimer`, `m_cvTimer`, `m_twTimer_Next`.
+- API: `Arm(store, twFabricIx, eUnit, nValue, qwParam, bRepeat)` -> nonzero `twTimerIx` (0 on invalid unit/value); `Clear(store, twTimerIx)`; `Claim(FIRE&)` hands one due/not-in-flight/not-cancelled entry to an agent (earliest-due first), marks it in-flight; `Complete(FIRE&)` reschedules a repeat one period on (**clamped forward** so a slow fire never bursts a backlog: `tpDue += dPeriod; if (tpDue <= now) tpDue = now + dPeriod;`) or erases a one-shot/cleared/closing entry; `Store_Close(store)` cancels the store's entries and blocks until no in-flight fire remains, so the store can be deleted safely.
+- `Period(eUnit, nValue)` converts to a `steady_clock::duration`: TICK = n x 1/64 s, MS = n ms, HZ = 1/n s; non-positive -> zero (Arm rejects).
 - **Firing** = the dedicated multi-agent **TIMER pool**: `AGENT::TIMER` in `src/sneeze/control/AgentTimer.cpp`, woken by the Control metronome (~1000 Hz). `Tick()`: `while (pTimers->Claim(fire)) { fire.pStore->Notify_Timer(...); pTimers->Complete(fire); }`. `WASM_STORE::Notify_Timer` builds the `TIMER_FIRED` packet once and fans it out to every active instance via `WASM_INSTANCE::Notify_Guest` (the Alloc/Memory_Write/Notify/Free handshake mirroring the Open snapshot push).
 
 ### Concurrency model (must-understand for future work)
-- A wasmtime **`Store` is not thread-safe**, so the per-store `WASM_STORE::m_mutex` serializes **every** host→guest entry into a store: `Instance_Open`, `Instance_Close`, `Instance_Find`, and `Notify_Timer` all take it. Granularity is **per-store, not per-timer** — two timers of one store never run concurrently; different stores run in true parallel across the 4 agents.
-- **`WASM_INSTANCE::Notify_Guest` trusts the caller to hold the store lock** (its comment says so). **Forward-looking footgun:** any *future* host→guest push (network file-changed, storage-unit-changed, a future `OnMessage`) MUST take the store `m_mutex` before calling `Notify_Guest`, or it races timers. Today the only caller is `Notify_Timer` (locked).
-- `m_mutex` is **non-recursive** → a host function must never synchronously re-enter a locked store method on the same thread (would self-deadlock). This is why guest-triggered fabric spawns are deferred through an async fetch, not called inline. Keep the "post it, don't call it inline" discipline for any new guest-triggered store op.
-- `AGENT::TIMER::Tick`'s `Engine()->Wasm_Runtime()` / `->Timers()` null checks are **defensive only, never hit in practice**: the runtime is created (Engine.cpp:78) *before* CONTROL (Engine.cpp:98, which owns the TIMER agents), and CONTROL is deleted (~Impl:168) *before* the runtime (~Impl:184) — so an agent only exists while the runtime exists. If engine `Initialize()` succeeds, both `m_pWasm_Runtime` and `m_pTimers` are non-null for the whole initialized lifetime (a runtime `Initialize()` that returns true has already allocated `m_pTimers`). In the no-app-data-path / WASM-disabled config, CONTROL is never created, so no TIMER agent runs at all.
+- A wasmtime **`Store` is not thread-safe**, so the per-store `WASM_STORE::m_mutex` serializes **every** host->guest entry into a store: `Instance_Open`, `Instance_Close`, `Instance_Find`, and `Notify_Timer` all take it. Granularity is **per-store, not per-timer** - two timers of one store never run concurrently; different stores run in true parallel across the 4 agents.
+- **`WASM_INSTANCE::Notify_Guest` trusts the caller to hold the store lock** (its comment says so). **Forward-looking footgun:** any *future* host->guest push (network file-changed, storage-unit-changed, a future `OnMessage`) MUST take the store `m_mutex` before calling `Notify_Guest`, or it races timers. Today the only caller is `Notify_Timer` (locked).
+- `m_mutex` is **non-recursive** -> a host function must never synchronously re-enter a locked store method on the same thread (would self-deadlock). This is why guest-triggered fabric spawns are deferred through an async fetch, not called inline. Keep the "post it, don't call it inline" discipline for any new guest-triggered store op.
+- `AGENT::TIMER::Tick`'s `Engine()->Wasm_Runtime()` / `->Timers()` null checks are **defensive only, never hit in practice**: the runtime is created (Engine.cpp:78) *before* CONTROL (Engine.cpp:98, which owns the TIMER agents), and CONTROL is deleted (~Impl:168) *before* the runtime (~Impl:184) - so an agent only exists while the runtime exists. If engine `Initialize()` succeeds, both `m_pWasm_Runtime` and `m_pTimers` are non-null for the whole initialized lifetime (a runtime `Initialize()` that returns true has already allocated `m_pTimers`). In the no-app-data-path / WASM-disabled config, CONTROL is never created, so no TIMER agent runs at all.
 
 ### Per-store single-flight (TIMER and NETWORK pools)
 `Claim` skips any store that already has a fire in flight, so two due timers of one store never take two agents: the second agent finds another store's work or goes back to the metronome instead of parking on that store's lock. It also keeps one store's fires in order. `WASM_NETWORK` does the same (`m_apStore_InFlight`: `Claim` takes the oldest event whose store is idle, `Complete` frees the store, `Store_Close` waits only on its own store). What remains is cross-pool: a TIMER agent and a NETWORK agent can still meet on one store's lock. `--chrono` Test 10 covers the timer side. See `src/deps/wasm/Wasm.md`.
 
 ### The three SDKs (each a separate GitHub repo, git submodule of the `SneezeSDK` superproject)
 Remotes: `MetaversalCorp/SneezeSDK_Rust`, `MetaversalCorp/SneezeSDK_C`, `MetaversalCorp/SneezeSDK_CPP` (**note the remote is uppercase `_CPP`** even though the working dir is `Cpp/`). Checked out under `deps/repos/SneezeSDK/{Rust,C,Cpp}`.
-- **Rust (`SneezeSDK_Rust`, crate `sneeze` v0.1.1) — done first.** New `src/moment.rs` (MOMENT); `src/objects.rs` (CHRONO/PERFORMANCE/TIMER facades on FABRIC); `src/lib.rs` (`INSTANCE::Timer` trait method + `Notify` decoding `TIMER_FIRED` → `INSTANCE::Timer`); `src/abi.rs`. New `Cargo.lock`.
+- **Rust (`SneezeSDK_Rust`, crate `sneeze` 0.3.0, on crates.io) - done first.** New `src/moment.rs` (MOMENT); `src/objects.rs` (CHRONO/PERFORMANCE/TIMER facades on FABRIC); `src/lib.rs` (`INSTANCE::Timer` trait method + `Notify` decoding `TIMER_FIRED` -> `INSTANCE::Timer`); `src/abi.rs`. New `Cargo.lock`.
 - **C (`SneezeSDK_C`).** New `src/sneeze_moment.c`; `include/sneeze.h` (+ `Instance_Timer` hook + MOMENT/CHRONO/PERFORMANCE/TIMER decls); `src/sneeze_objects.c` (facades, `Timer_Arm` helper); `src/sneeze_instance.c` (weak `Instance_Timer` default + `Notify` `TIMER_FIRED` decode; added `<string.h>` + `sneeze_abi.h`); `Makefile` + `README.md` add `sneeze_moment.c`. Fabric-agnostic MOMENT ops pass `FABRIC_NONE` (0).
-- **C++ (`SneezeSDK_CPP`).** New `src/sneeze_moment.cpp` (`SNEEZE::MOMENT` class); `include/sneeze.h` (MOMENT/CHRONO/PERFORMANCE/TIMER classes, FABRIC `Chrono()`/`Performance()`/`Timer()` accessors, virtual `INSTANCE::Timer`); `src/sneeze_objects.cpp` (facades); `src/sneeze_instance.cpp` (`INSTANCE::Timer` default + `Notify` decode); `Makefile` + `README.md` add `sneeze_moment.cpp`. **Dave's rule: no `<cstring>` in the C++ SDK** — `sneeze_moment.cpp` uses value-init `m_Moment {}` (not `std::memset`); `sneeze_instance.cpp` uses hand-rolled `Read_Le16`/`Read_Le64` bit-shift helpers (not `std::memcpy`) to decode the little-endian packet.
-- **Key clarification (Dean asked twice):** `Instance_Timer` / `INSTANCE::Timer` is **NOT a separate ABI export**. It's a virtual/weak hook dispatched *from inside* the single `Notify` export after decoding a `TIMER_FIRED` packet — exactly mirroring the four lifecycle virtuals (Init/Open/Close/Shutdown). There is only ONE host→guest export: `Notify`.
+- **C++ (`SneezeSDK_CPP`).** New `src/sneeze_moment.cpp` (`SNEEZE::MOMENT` class); `include/sneeze.h` (MOMENT/CHRONO/PERFORMANCE/TIMER classes, FABRIC `Chrono()`/`Performance()`/`Timer()` accessors, virtual `INSTANCE::Timer`); `src/sneeze_objects.cpp` (facades); `src/sneeze_instance.cpp` (`INSTANCE::Timer` default + `Notify` decode); `Makefile` + `README.md` add `sneeze_moment.cpp`. **Dave's rule: no `<cstring>` in the C++ SDK** - `sneeze_moment.cpp` uses value-init `m_Moment {}` (not `std::memset`); `sneeze_instance.cpp` uses hand-rolled `Read_Le16`/`Read_Le64` bit-shift helpers (not `std::memcpy`) to decode the little-endian packet.
+- **Key clarification (Dean asked twice):** `Instance_Timer` / `INSTANCE::Timer` is **NOT a separate ABI export**. It's a virtual/weak hook dispatched *from inside* the single `Notify` export after decoding a `TIMER_FIRED` packet - exactly mirroring the four lifecycle virtuals (Init/Open/Close/Shutdown). There is only ONE host->guest export: `Notify`.
 - **SneezeSDK superproject:** shared `include/sneeze_abi.h`; new `docs/api/{CHRONO,MOMENT,PERFORMANCE,TIMER}.md`; updated `docs/api/{FABRIC,INSTANCE,overview}.md` + `docs/README.md`. `PERFORMANCE.md` documents the per-fabric origin (browser `timeOrigin` parallel).
 
 ### Testing
-- **`testapi.wasm`** (`tools/wasm/testapi/src/lib.rs`) — added `Test_Chrono` (Time/Date, Now local+UTC breakdown, Zone_Offset, String_Iso/String/Format, a From_Date(0)→Year_Utc_Set(2000) round-trip), `Test_Performance` (two Now reads + delta, Origin), `Test_Timer` (one-shot `Set(1000 ms)` + repeating `Interval(2 Hz)`), and `Test_Moment` (all constructors Null/From_Time/From_Parts/Parse; sub-second getters Milli/Tick + _Utc; Weekday_Utc; formatters Json/String_Utc; all local setters Year_Set..Tick_Set; JS-style month rollover; Date_Set(0); a UTC-family setter). Implements `INSTANCE::Timer` for the async callback.
-- **`tests/ChronoTest.cpp`** — the `--chrono` suite (WASM-gated) unit-tests `Chrono.*` (clock/civil behind CHRONO/PERFORMANCE) and the `WASM_TIMERS` scheduler (arm/claim/complete/clear one-shot+repeat across TICK/MS/HZ, plus the store-close drain) directly, with **no** WASM store (uses opaque store keys). Registered in `tests/CMakeLists.txt` + `tests/TestRunner.cpp`; `--chrono` added to the suite list in this file's Test Suites section.
+- **`testapi.wasm`** (`tools/wasm/testapi/src/lib.rs`) - added `Test_Chrono` (Time/Date, Now local+UTC breakdown, Zone_Offset, String_Iso/String/Format, a From_Date(0)->Year_Utc_Set(2000) round-trip), `Test_Performance` (two Now reads + delta, Origin), `Test_Timer` (one-shot `Set(1000 ms)` + repeating `Interval(2 Hz)`), and `Test_Moment` (all constructors Null/From_Time/From_Parts/Parse; sub-second getters Milli/Tick + _Utc; Weekday_Utc; formatters Json/String_Utc; all local setters Year_Set..Tick_Set; JS-style month rollover; Date_Set(0); a UTC-family setter). Implements `INSTANCE::Timer` for the async callback.
+- **`tests/ChronoTest.cpp`** - the `--chrono` suite (WASM-gated) unit-tests `Chrono.*` (clock/civil behind CHRONO/PERFORMANCE) and the `WASM_TIMERS` scheduler (arm/claim/complete/clear one-shot+repeat across TICK/MS/HZ, plus the store-close drain) directly, with **no** WASM store (uses opaque store keys). Registered in `tests/CMakeLists.txt` + `tests/TestRunner.cpp`; `--chrono` added to the suite list in this file's Test Suites section.
 
 ### This-session refactor/naming bits
-- `Wasm_Timers.cpp`: the four element-access loops (`Clear`, `Store_Close`, `Claim`'s nBest block, `Complete`) now bind `ENTRY& Entry = m_aEntry[i];` once instead of repeating `m_aEntry[i].` — matching `Claim`'s existing style. (Dean's first pass wrote `ENTRY* pEntry = m_aEntry + i;`, which does not compile — `m_aEntry` is a `std::vector<ENTRY>` with no `operator+`; corrected to a reference. A reference `&` in a declaration is an *alias*, not a pointer — hence named like the object, `Entry`.)
-- **Deferred convention (recorded in `e:\dev\FIX-OBJECT-VARIABLE-NAMES.mdc` §11):** adopt an **`r` prefix for references** (stacks in front of the type prefix: `rEntry`, `rsUrl`), mirroring `p` for pointers — both mean "aliases storage owned elsewhere," differing only in syntax (`.` vs `->`). Dean agrees it's the coherent scheme but it's **all-or-nothing** (every `const T&` param too, or the absence of `r` stops meaning anything), so it's parked to run in one sweep bundled with the `qwComposed` object-index sweep.
+- `Wasm_Timers.cpp`: the four element-access loops (`Clear`, `Store_Close`, `Claim`'s nBest block, `Complete`) now bind `ENTRY& Entry = m_aEntry[i];` once instead of repeating `m_aEntry[i].` - matching `Claim`'s existing style. (Dean's first pass wrote `ENTRY* pEntry = m_aEntry + i;`, which does not compile - `m_aEntry` is a `std::vector<ENTRY>` with no `operator+`; corrected to a reference. A reference `&` in a declaration is an *alias*, not a pointer - hence named like the object, `Entry`.)
+- **Deferred convention (recorded in `e:\dev\FIX-OBJECT-VARIABLE-NAMES.mdc` section 11):** adopt an **`r` prefix for references** (stacks in front of the type prefix: `rEntry`, `rsUrl`), mirroring `p` for pointers - both mean "aliases storage owned elsewhere," differing only in syntax (`.` vs `->`). Dean agrees it's the coherent scheme but it's **all-or-nothing** (every `const T&` param too, or the absence of `r` stops meaning anything), so it's parked to run in one sweep bundled with the `qwComposed` object-index sweep.
 
-### SDK local-dev / build-path issue (PARKED — no procedure chosen yet)
-The Rust wasm tool crates (`tools/wasm/*`) depend on the `sneeze` SDK crate. It had been wired through a machine-local **Windows directory junction** `sdk/rust` → `deps/repos/SneezeSDK/Rust` (created earlier to satisfy `testapi`'s committed `sneeze = { path = "../../../sdk/rust" }`). **This session the junction and the `sdk/` folder were DELETED** (safely, via `cmd /c rmdir` — a recursive delete of a junction can wipe the *target*, so never `Remove-Item -Recurse` a junction). **Consequence:** `testapi`'s committed `Cargo.toml` path now dangles → `testapi` won't build until repointed. **Parked question — how to develop the SDK crates locally while the published crate lags** (Dean: "I honestly have no idea what most of that means. What if we just delete the /sdk folder for now"). Options laid out for later: (1) a Cargo **path dependency** into `deps/repos/SneezeSDK/Rust`; (2) a **`[patch.crates-io]`** (or git-URL patch) in a small `tools/wasm/*` workspace so crates keep a publishable `version` while builds resolve local; (3) combine `{ version, path }`; (4) **promote `SneezeSDK` to a real git submodule of `Sneeze`** at a committed path so the tested SDK commit is *pinned* (today `deps/repos/` is gitignored + script-cloned, so nothing records which SDK commit pairs with which engine commit). C/C++ SDKs have no such issue — consumed as source via emcc.
+### SDK local-dev / build-path issue (PARKED - no procedure chosen yet)
+The Rust wasm tool crates (`tools/wasm/*`) depend on the `sneeze` SDK crate. It had been wired through a machine-local **Windows directory junction** `sdk/rust` -> `deps/repos/SneezeSDK/Rust` (created earlier to satisfy `testapi`'s committed `sneeze = { path = "../../../sdk/rust" }`). **This session the junction and the `sdk/` folder were DELETED** (safely, via `cmd /c rmdir` - a recursive delete of a junction can wipe the *target*, so never `Remove-Item -Recurse` a junction). **Consequence:** `testapi`'s committed `Cargo.toml` path now dangles -> `testapi` won't build until repointed. **Parked question - how to develop the SDK crates locally while the published crate lags** (Dean: "I honestly have no idea what most of that means. What if we just delete the /sdk folder for now"). Options laid out for later: (1) a Cargo **path dependency** into `deps/repos/SneezeSDK/Rust`; (2) a **`[patch.crates-io]`** (or git-URL patch) in a small `tools/wasm/*` workspace so crates keep a publishable `version` while builds resolve local; (3) combine `{ version, path }`; (4) **promote `SneezeSDK` to a real git submodule of `Sneeze`** at a committed path so the tested SDK commit is *pinned* (today `deps/repos/` is gitignored + script-cloned, so nothing records which SDK commit pairs with which engine commit). C/C++ SDKs have no such issue - consumed as source via emcc.
 
 ### `.gitignore` change (Sneeze)
-Wasm build output is now excluded by a general **`**/wasm/**/target/`** rule (replaced the stale `tests/wasm/*/target/` — all wasm crates live under `tools/wasm/*` now). Verified via `git check-ignore`. A now-dead `sdk/rust/target/` line remains (harmless; optional cleanup). `*.wasm` binaries already ignored.
+Wasm build output is now excluded by a general **`**/wasm/**/target/`** rule (replaced the stale `tests/wasm/*/target/` - all wasm crates live under `tools/wasm/*` now). Verified via `git check-ignore`. A now-dead `sdk/rust/target/` line remains (harmless; optional cleanup). `*.wasm` binaries already ignored.
 
-## WASM ABI Overhaul — HOST Root Handle, FABRIC Node-Tree, SERVICES, Payload Validation (2026-08-05)
+## WASM ABI Overhaul - HOST Root Handle, FABRIC Node-Tree, SERVICES, Payload Validation (2026-08-05)
 
-An additive-but-breaking ABI/SDK restructure spanning `sneeze_abi.h` (SDK superproject), the three guest SDKs (C/Cpp/Rust submodules), and the Sneeze host (`HostFunctions.cpp` + MSF/scene support). Motivation: let a WASM module connect a fabric to a map service and pull nodes, and — while the spec is still young enough to break — fix the earliest-days mistake of hanging the node-tree methods off SCENE instead of FABRIC. Dean: "it's early enough in the spec that I don't want to carry a mistake ... forward for the next 50 years. I'll break it, it's just a matter of when and how." Few enough modules are in the wild that he accepts the break; there is deliberately **no ABI version** (additive-only), so the break is done by adding a new subsystem and deprecating (not removing yet) the old methods.
+An additive-but-breaking ABI/SDK restructure spanning `sneeze_abi.h` (SDK superproject), the three guest SDKs (C/Cpp/Rust submodules), and the Sneeze host (`HostFunctions.cpp` + MSF/scene support). Motivation: let a WASM module connect a fabric to a map service and pull nodes, and - while the spec is still young enough to break - fix the earliest-days mistake of hanging the node-tree methods off SCENE instead of FABRIC. Dean: "it's early enough in the spec that I don't want to carry a mistake ... forward for the next 50 years. I'll break it, it's just a matter of when and how." Few enough modules are in the wild that he accepts the break; there is deliberately **no ABI version** (additive-only), so the break is done by adding a new subsystem and deprecating (not removing yet) the old methods.
 
 ### The staged rollout (Dean's 4 stages)
 - **Stage 1 (DONE this session):** *Copy* the four existing `SCENE_NODE_*` methods into a new FABRIC subsystem and add the two new map-service methods there. Mark the SCENE node methods DEPRECATED (host keeps them working via a shim). The SDKs drop the SCENE node wrappers entirely, forcing new/recompiled modules onto FABRIC.
@@ -553,55 +550,55 @@ An additive-but-breaking ABI/SDK restructure spanning `sneeze_abi.h` (SDK superp
 - **Stage 3:** Migrate existing fabrics off the SCENE methods onto FABRIC.
 - **Stage 4:** Remove `SCENE_NODE_*`; then implement SCENE's ambient/directional/background methods numbered from 1 (today staged, commented out in the enum).
 
-### ABI (`sneeze_abi.h`) — current state
-- New subsystem **`kSNEEZE_ABI_TYPE_FABRIC = 7`** (was a reserved slot). Method **order is deliberate** — first two = browser-assigned mapping, last four = guest-assigned node-tree; calling either map-service method means the guest **no longer mutates that fabric's nodes directly** (mutually exclusive, noted in a host comment): 1 `FABRIC_NODE_MAP_SERVICE` (caller fills a `SNEEZE_ABI_MAP_SERVICE`), 2 `FABRIC_NODE_MAP_SERVICE_EX` (host reads `Services[name]`), 3 `NODE_MAP_DATA`, 4 `NODE_ROOT`, 5 `NODE_OPEN`, 6 `NODE_CLOSE`.
-- New subsystem **`kSNEEZE_ABI_TYPE_SERVICES = 12`** (symmetric with DATA; explicitly **NOT** under FABRIC — Dean: "I can tell you where it doesn't belong -- under fabric"). Methods: 1 `SERVICES_HAS`, 2 `SERVICES_GET`. Keyed by service name (one level by name, like DATA-by-path). GET returns the named service's whole JSON object **as text** for the guest to parse itself with its own compiled-in nano parser. Services can carry any fields the MSF author chose — not a fixed struct.
-- **SCENE (type 6):** the four node methods (`NODE_ROOT=1, NODE_MAP_DATA=2, NODE_OPEN=3, NODE_CLOSE=4`) marked DEPRECATED; the 6 ambient/directional/background methods staged in a comment block for Stage 4. **SCENE itself is alive** — only its 4 node methods are deprecated (Dean corrected the AI twice on this).
-- Earlier-in-session renames (before the FABRIC move): SCENE `NODE_MAP`→`NODE_MAP_DATA`, `MAP_SERVICE`→`NODE_MAP_SERVICE`, `MAP_SERVICE_EX`→`NODE_MAP_SERVICE_EX` (host + guest names aligned).
+### ABI (`sneeze_abi.h`) - current state
+- New subsystem **`kSNEEZE_ABI_TYPE_FABRIC = 7`** (was a reserved slot). Method **order is deliberate** - first two = browser-assigned mapping, last four = guest-assigned node-tree; calling either map-service method means the guest **no longer mutates that fabric's nodes directly** (mutually exclusive, noted in a host comment): 1 `FABRIC_NODE_MAP_SERVICE` (caller fills a `SNEEZE_ABI_MAP_SERVICE`), 2 `FABRIC_NODE_MAP_SERVICE_EX` (host reads `Services[name]`), 3 `NODE_MAP_DATA`, 4 `NODE_ROOT`, 5 `NODE_OPEN`, 6 `NODE_CLOSE`.
+- New subsystem **`kSNEEZE_ABI_TYPE_SERVICES = 12`** (symmetric with DATA; explicitly **NOT** under FABRIC - Dean: "I can tell you where it doesn't belong -- under fabric"). Methods: 1 `SERVICES_HAS`, 2 `SERVICES_GET`. Keyed by service name (one level by name, like DATA-by-path). GET returns the named service's whole JSON object **as text** for the guest to parse itself with its own compiled-in nano parser. Services can carry any fields the MSF author chose - not a fixed struct.
+- **SCENE (type 6):** the four node methods (`NODE_ROOT=1, NODE_MAP_DATA=2, NODE_OPEN=3, NODE_CLOSE=4`) marked DEPRECATED; the 6 ambient/directional/background methods staged in a comment block for Stage 4. **SCENE itself is alive** - only its 4 node methods are deprecated (Dean corrected the AI twice on this).
+- Earlier-in-session renames (before the FABRIC move): SCENE `NODE_MAP`->`NODE_MAP_DATA`, `MAP_SERVICE`->`NODE_MAP_SERVICE`, `MAP_SERVICE_EX`->`NODE_MAP_SERVICE_EX` (host + guest names aligned).
 - `NODE_ROTATION` (NODE method 2) is implemented and documented in the wire-format block: quaternion `(f64 dX, dY, dZ, dW)`.
-- New wire struct **`SNEEZE_ABI_MAP_SERVICE`** (592 bytes, `#pragma pack(1)`): sNamespace[32], sService[32], sConnect[256], sRootUrl[256], bAuth, reserved[5], wClass, twObjectIx. Stays raw-binary (not field-serialized); flows guest→host by (offset,len).
+- New wire struct **`SNEEZE_ABI_MAP_SERVICE`** (592 bytes, `#pragma pack(1)`): sNamespace[32], sService[32], sConnect[256], sRootUrl[256], bAuth, reserved[5], wClass, twObjectIx. Stays raw-binary (not field-serialized); flows guest->host by (offset,len).
 - Handle doc rewritten: `HNODE` = u64 value handle (object index, not a wasm32 pointer); `HMAPOBJECT` = u32 opaque guest-builder pointer; the fabric is reached through the guest-SDK **HOST** handle carrying the u64 the wire calls `twFabricIx`.
 
-### The HOST root handle (SDK rename FABRIC→HOST, all three languages)
-- The guest-SDK root handle was renamed FABRIC → **HOST** (the browser host as the guest module sees it — wasm parlance for "the app that creates a store"; Sneeze's own engine `HOST` concept does not conflict since it lives host-side, not in the guest SDK). Dean's rules: it is a **persistent per-fabric object, passed as a pointer** (`pHost` in all three SDKs), allocated at Open, freed after Close, stable across every callback in between. The node-tree API moved onto a **FABRIC subsystem view** reached off HOST. The index field is named **`twFabricIx`** (Dean: "twIx is not a valid name").
-  - **C:** `typedef struct { uint64_t twFabricIx; } HOST;` — a struct-around-a-number, passed as `HOST*`. (Dean rejected a bare uint64 `hHost`, rejected passing the struct by value, and rejected exposing `hHost.twFabricIx`; "all SDKs use pHost".) Every flat C func takes `HOST* pHost` first; node-tree = `Fabric_Node_Root/Open/Close/Map_Data/Map_Service/Map_Service_Ex`. Old `Scene_Node_*` wrappers removed.
-  - **C++:** `class HOST` with subsystem-view accessors `Console()/Storage()/Data()/Services()/Scene()/Fabric()/Chrono()/Performance()/Timer()`; usage `pHost->Fabric ().Node_Root (pObj)`. Each view is a thin value handle carrying `m_twFabricIx` (returned by value, not a pointer — surprised Dean, who trusted it).
+### The HOST root handle (SDK rename FABRIC->HOST, all three languages)
+- The guest-SDK root handle was renamed FABRIC -> **HOST** (the browser host as the guest module sees it - wasm parlance for "the app that creates a store"; Sneeze's own engine `HOST` concept does not conflict since it lives host-side, not in the guest SDK). Dean's rules: it is a **persistent per-fabric object, passed as a pointer** (`pHost` in all three SDKs), allocated at Open, freed after Close, stable across every callback in between. The node-tree API moved onto a **FABRIC subsystem view** reached off HOST. The index field is named **`twFabricIx`** (Dean: "twIx is not a valid name").
+  - **C:** `typedef struct { uint64_t twFabricIx; } HOST;` - a struct-around-a-number, passed as `HOST*`. (Dean rejected a bare uint64 `hHost`, rejected passing the struct by value, and rejected exposing `hHost.twFabricIx`; "all SDKs use pHost".) Every flat C func takes `HOST* pHost` first; node-tree = `Fabric_Node_Root/Open/Close/Map_Data/Map_Service/Map_Service_Ex`. Old `Scene_Node_*` wrappers removed.
+  - **C++:** `class HOST` with subsystem-view accessors `Console()/Storage()/Data()/Services()/Scene()/Fabric()/Chrono()/Performance()/Timer()`; usage `pHost->Fabric ().Node_Root (pObj)`. Each view is a thin value handle carrying `m_twFabricIx` (returned by value, not a pointer - surprised Dean, who trusted it).
   - **Rust:** `HOST` with `pHost.Fabric ().Node_Root (&root)`; new `src/mapservice.rs`.
 - **Per-fabric HOST registry** in each SDK (one WASM instance can serve several fabrics at once): `Host_Acquire(twFabricIx)` creates/returns at Open, `Host_Find` during callbacks, `Host_Release` destroys after Close. The `Open`/`Close`/`Notify(TIMER_FIRED)` exports drive it.
 - **SCENE view is an empty scaffold** in the C++/Rust SDKs (exists so `HOST::Scene ()` is ready for the Stage-4 ambient/directional/background methods; `m_twFabricIx` is `[[maybe_unused]]`). The C SDK has no SCENE calls at all now.
 
 ### Host dispatch hardening (`src/deps/wasm/HostFunctions.cpp`)
-Dean's #1 concern: **host functions must validate payload size at every step — exactly the expected size, never read past sent data, and even variable-length payloads validated for conformance.**
+Dean's #1 concern: **host functions must validate payload size at every step - exactly the expected size, never read past sent data, and even variable-length payloads validated for conformance.**
 - **New `PAYLOAD` class** = a bounds-checked read cursor over `(pData, nSize)`. `U64()/I32()/F64()` consume bytes, advance an internal cursor, and clear an `m_bOk` flag on any overrun. **`Exact()`** returns true only if every read succeeded **AND** the whole payload was consumed (rejects both undersized and oversized packets). All dispatchers now take a `PAYLOAD` (not a raw `const uint8_t*`) and gate fixed-size execution behind `if (payload.Exact())`; variable-length methods (string/bytes/out-buffer) validate the fixed prefix, then bound the offset/len reads. `Call` builds the `PAYLOAD` from `pPayload`+`dwSize` and routes it.
 - **Integer-overflow fix:** `nPtr + nLen` bounds checks in `Read/WriteWasmString/Bytes` now cast to `size_t` before adding (signed i32 overflow was a bounds-check bypass). Four sites.
-- **Unaligned-read fix:** guest `SNEEZE_ABI_MAPOBJECT` bytes are `memcpy`'d into a local aligned `RMCOBJECT` rather than `reinterpret_cast`ing the possibly-unaligned guest pointer — in `NODE_ROOT` and `NODE_OPEN`.
+- **Unaligned-read fix:** guest map-object bytes are `memcpy`'d into a local `MAP_OBJECT_PODX` rather than `reinterpret_cast`ing the possibly-unaligned guest pointer - in `FABRIC_NODE_ROOT` and `FABRIC_NODE_OPEN`.
 - **`dwSize == 0` no longer aliases the payload to the header** (was a real bug).
-- **UTF-8 → UTF-16 name conversion fixed.** The old loop treated each UTF-8 byte as one UTF-16 code unit (Latin-1). Now a shared `SNEEZE::Name_Set (MAP_OBJECT::MAP_OBJECT_NAME&, const std::string&)` does proper UTF-8 → BMP UTF-16 (file-local `Utf8_Decode`), clamps to the 48-unit field, and NUL-terminates. It lives in `src/context/scene/Map_Object.cpp` (declared in `Map_Object.h`, `namespace SNEEZE`) and is reused by `RmcObject.cpp`, which had the same Latin-1 bug in its JSON-name path.
-- **Deprecated-SCENE console warnings:** each deprecated `SCENE_NODE_*` call logs a `STREAM::Warn` to the **inspector System Console** (not the host-app log), naming old→new, e.g. "Scene.Node_Open is deprecated and will be removed; use Fabric.Node_Open instead." Confirmed live — one warning per fabric because current fabrics still call `Scene.Node_Map_Data`.
+- **UTF-8 -> UTF-16 name conversion fixed.** The old loop treated each UTF-8 byte as one UTF-16 code unit (Latin-1). Now a shared `SNEEZE::Name_Set (MAP_OBJECT::MAP_OBJECT_NAME&, const std::string&)` does proper UTF-8 -> BMP UTF-16 (file-local `Utf8_Decode`), clamps to the 48-unit field, and NUL-terminates. It lives in `src/context/scene/Map_Object.cpp` (declared in `Map_Object.h`, `namespace SNEEZE`) and is reused by `RmcObject.cpp`, which had the same Latin-1 bug in its JSON-name path.
+- **Deprecated-SCENE console warnings:** each deprecated `SCENE_NODE_*` call logs a `STREAM::Warn` to the **inspector System Console** (not the host-app log), naming old->new, e.g. "Scene.Node_Open is deprecated and will be removed; use Fabric.Node_Open instead." Confirmed live - one warning per fabric because current fabrics still call `Scene.Node_Map_Data`.
 - **`Dispatch_Fabric`** added (forward-declared ahead of `Dispatch_Scene`, which shims the deprecated methods to it). Uses the `Scene()` helper consistently (Dean: "symmetry above all else"). `FABRIC_NODE_MAP_SERVICE` validates the guest-filled `twFabricIx` via `Fabric_Find`.
 
 ### MSF service model refactor (`include/Msf.h`, `src/context/msf/MsfFile.cpp`)
-- **`MSF::SERVICE` fixed-shape struct REMOVED** — a service can carry any author-chosen fields, so services are now generic `nlohmann::json`. New API: `Service_Add / Service_Remove / Service_Has / Service(name) / Service_Names()`. This is what `SERVICES_GET` serves guests and what the host app's inspector renders.
+- **`MSF::SERVICE` fixed-shape struct REMOVED** - a service can carry any author-chosen fields, so services are now generic `nlohmann::json`. New API: `Service_Add / Service_Remove / Service_Has / Service(name) / Service_Names()`. This is what `SERVICES_GET` serves guests and what the host app's inspector renders.
 - **`MSF::Payload()` returns `const nlohmann::json&`** (was a by-value deep copy on a hot path). Call sites updated: `Scene.cpp` fabric-load now binds `const nlohmann::json&`. `CHAIN` accessor names cleaned up in the same pass.
 
 ### Consumers updated
 - **`tools/wasm/map/src/lib.rs`** (the stock `map.wasm`) migrated to `HOST`/`Fabric()`. `tools/SignMsf/main.cpp`, `tools/ConvertDfw/convert_dfw.py`, and `tests/JwsTest.cpp` touched for the MSF service API.
-- **A branded logo module** (outside any repo): C source migrated (`HFABRIC s_twFabric` → `HOST* s_pHost`, `Scene_Node_*` → `Fabric_Node_*`, all calls take `pHost`), recompiled, new module hash written into its fabric and the manifest re-signed. Runs live ("It works!").
-- **Host app** — two build breaks caused by the Sneeze changes, fixed by Dean:
-  - `VIEWPORT::Input_Key` grew from 3 → 8 bool params (WASD + Ctrl camera, from Dave's merge). `Canvas.h/.cpp` track/pass `bKeySpace,bKeyPlus,bKeyMinus,bKeyA,bKeyS,bKeyD,bKeyW,bKeyCtrl`.
-  - `MSF::SERVICE` gone → `src/inspector/network/Network_Detail_Preview.cpp` and `src/cli/MsfCli.cpp` rewritten onto `Service_Names()`/`Service(name)`.
-- **Known live issue (NOT this work):** the fabric-authored camera pose is being overwritten; Dean attributes it to Dave's new WASD camera code — Dave to fix.
+- **A branded logo module** (outside any repo): C source migrated (`HFABRIC s_twFabric` -> `HOST* s_pHost`, `Scene_Node_*` -> `Fabric_Node_*`, all calls take `pHost`), recompiled, new module hash written into its fabric and the manifest re-signed. Runs live ("It works!").
+- **Host app** - two build breaks caused by the Sneeze changes, fixed by Dean:
+  - `VIEWPORT::Input_Key` grew from 3 -> 8 bool params (WASD + Ctrl camera, from Dave's merge). `Canvas.h/.cpp` track/pass `bKeySpace,bKeyPlus,bKeyMinus,bKeyA,bKeyS,bKeyD,bKeyW,bKeyCtrl`.
+  - `MSF::SERVICE` gone -> `src/inspector/network/Network_Detail_Preview.cpp` and `src/cli/MsfCli.cpp` rewritten onto `Service_Names()`/`Service(name)`.
+- **Known live issue (NOT this work):** the fabric-authored camera pose is being overwritten; Dean attributes it to Dave's new WASD camera code - Dave to fix.
 
-### Include hygiene (Dave's rule: no unnecessary includes — slows compiles)
+### Include hygiene (Dave's rule: no unnecessary includes - slows compiles)
 - Removed a redundant `#include <string>` from `Map_Object.h` (already transitively included ahead of it) and a redundant `#include <cstring>` from `Map_Object.cpp`.
 
 ### Repos / commit scope (SIX git repos, this session)
-1–3. SDK submodules under `deps/repos/SneezeSDK/`: **C, Cpp, Rust** (each its own GitHub repo: `SneezeSDK_C`, `SneezeSDK_CPP`, `SneezeSDK_Rust`). Rust adds new `src/mapservice.rs`.
-4. **SneezeSDK superproject** — `include/sneeze_abi.h` + docs: new `docs/api/HOST.md` + `docs/api/SERVICES.md`; **deleted** `docs/api/SCENE.md` + `docs/api/SERVICE.md`; ~20 updated `docs/api/*.md` + `docs/incorporating-the-abi.md` + `docs/api/overview.md` + `docs/README.md`; and the three submodule pointers.
-5. **Sneeze** — 16 files: `src/deps/wasm/HostFunctions.cpp`, `src/deps/wasm/Wasm.md`, `include/Msf.h`, `src/context/msf/MsfFile.cpp` + `.md`, `src/context/msf/Chain.cpp`, `include/Map_Object.h`, `src/context/scene/Map_Object.cpp`, `src/context/scene/RmcObject.cpp`, `src/context/scene/Scene.cpp` + `Scene.md`, `src/context/scene/Fabric.cpp`, `tests/JwsTest.cpp`, `tools/SignMsf/main.cpp`, `tools/ConvertDfw/convert_dfw.py`, `tools/wasm/map/src/lib.rs`.
-6. **The host app** — `src/inspector/network/Network_Detail_Preview.cpp`, `src/cli/MsfCli.cpp`.
+1-3. SDK submodules under `deps/repos/SneezeSDK/`: **C, Cpp, Rust** (each its own GitHub repo: `SneezeSDK_C`, `SneezeSDK_CPP`, `SneezeSDK_Rust`). Rust adds new `src/mapservice.rs`.
+4. **SneezeSDK superproject** - `include/sneeze_abi.h` + docs: new `docs/api/HOST.md` + `docs/api/SERVICES.md`; **deleted** `docs/api/SCENE.md` + `docs/api/SERVICE.md`; ~20 updated `docs/api/*.md` + `docs/incorporating-the-abi.md` + `docs/api/overview.md` + `docs/README.md`; and the three submodule pointers.
+5. **Sneeze** - 16 files: `src/deps/wasm/HostFunctions.cpp`, `src/deps/wasm/Wasm.md`, `include/Msf.h`, `src/context/msf/MsfFile.cpp` + `.md`, `src/context/msf/Chain.cpp`, `include/Map_Object.h`, `src/context/scene/Map_Object.cpp`, `src/context/scene/RmcObject.cpp`, `src/context/scene/Scene.cpp` + `Scene.md`, `src/context/scene/Fabric.cpp`, `tests/JwsTest.cpp`, `tools/SignMsf/main.cpp`, `tools/ConvertDfw/convert_dfw.py`, `tools/wasm/map/src/lib.rs`.
+6. **The host app** - `src/inspector/network/Network_Detail_Preview.cpp`, `src/cli/MsfCli.cpp`.
 - **The logo module is not version-controlled** (nothing to commit; the rebuilt `.wasm` + re-signed `.msf` just live on disk).
-- **Commit order** (so submodule pointers resolve): C → Cpp → Rust → SneezeSDK superproject → Sneeze → the host app. Per Dean's explicit "commit everything" instruction this release, the AI committed (mirrors the prior SDK-release one-off; the standing "Dean commits himself" rule in `persona.mdc` is unchanged). **Push was left to Dean** (submodule commits must be pushed before the superproject pointers resolve for anyone else).
+- **Commit order** (so submodule pointers resolve): C -> Cpp -> Rust -> SneezeSDK superproject -> Sneeze -> the host app. Per Dean's explicit "commit everything" instruction this release, the AI committed (mirrors the prior SDK-release one-off; the standing "Dean commits himself" rule in `persona.mdc` is unchanged). **Push was left to Dean** (submodule commits must be pushed before the superproject pointers resolve for anyone else).
 
 ## WASM NETWORK Subsystem - REQUEST (XHR) + SOCKET (WebSocket) (2026-09)
 
@@ -854,12 +851,10 @@ left behind by the earlier HOST/SERVICES/FABRIC work:
   default, `CS/Directory.Build.targets` minor default), and the `"0.1.0"` examples in
   the four SDK READMEs. `VERSION` remains the single source of truth - the Makefiles,
   `Directory.Build.targets`, and the asc `--use` flags all read it.
-- **`tools/wasm/testapi/Cargo.toml` points at the published crate again**
-  (`sneeze = "0.2.0"`), not the local checkout. Dean is the only person who builds
+- **`tools/wasm/testapi/Cargo.toml` points at the published crate**
+  (`sneeze = "0.3.0"`), not the local checkout. Dean is the only person who builds
   `testapi`, and he wants it consuming the registry; **Dave publishes the crate**.
-  `Cargo.lock` was restored to its committed state (it still records 0.1.2) and will
-  re-resolve on the first build after the crate is published - so `testapi` does not
-  build until then, by design.
+  `Cargo.lock` records 0.3.0. `map` and `panel` still ask for 0.1.2.
 - **`NOTICE` reconciled** against every dependency that ships in the binary. Added
   asio (Boost Software License 1.0, Christopher M. Kohlhoff), WebSocket++ (BSD
   3-Clause, Peter Thorson), socket.io-client-cpp (MIT, Melo Yao), `cacert.pem` (the
@@ -897,8 +892,58 @@ left behind by the earlier HOST/SERVICES/FABRIC work:
   this release touched it - an open question whether the engine gets a version number
   of its own at this point.
 - **`SneezeDoc` (the wiki that moved to `MetaversalCorp/SneezeDoc`) has not been
-  updated** for any of this work. Dean deferred it explicitly: "We can do SneezeDoc
-  later."
+  updated** for any of this work. Correcting it is now scheduled (see "SneezeDoc"
+  under Remaining work).
+
+## One map service per fabric (2026-12-29, committed `0104cd5`)
+
+A container holds one `MAPSVC` per map-managed fabric, not one per container.
+Several signed fabrics can share one container (same container name, same signer),
+and when one of them attached another that ran its own map service, the container
+kept the first fabric's service and ignored the second connect: the attached fabric
+loaded, but nothing under it did. Dean: "We definitely want to allow one map
+service per fabric, not one map service per container."
+
+- `CONTAINER::Impl::m_umpMapSvc` (`std::unordered_map<uint64_t,
+  std::shared_ptr<MAPSVC>>`, keyed by fabric index) under the leaf lock
+  `m_mxMapSvc`. The lock is never held across a call into a service, or while one
+  is built or destroyed: a collapse closes nodes, which takes the live lock, and
+  closing a node can close an attached fabric and with it that fabric's service.
+  Callers take a copy of the `shared_ptr`, so a service whose fabric closes
+  meanwhile is destroyed after the call returns.
+- `CONTAINER::MapSvc_Open (twFabricIx, sNamespace, sService, sConnect,
+  wClass_Map, twObjectIx_Map)` is called from `Map_Service_Connect`
+  (`HostFunctions.cpp`), where both `FABRIC_NODE_MAP_SERVICE` methods land. A
+  fabric's connects arrive one at a time through its own WASM store, and a second
+  connect from the same fabric is ignored. `CONTAINER::MapSvc_Close (twFabricIx)`
+  is called by `~FABRIC::Impl` after its root node closes and before
+  `Network_Close`.
+- `CONTAINER::Node_Expand`, `Node_Collapse` and `Node_IsMapManaged` take
+  `(twFabricIx, qwComposed)`. The compositor gathers `MAP_REQUEST { pContainer,
+  twFabricIx, qwComposed }` during the walk and drains them after releasing the
+  live lock.
+- Nodes are still keyed in the container by class plus object index (the composed
+  OBJECTIX). Keying nodes by map service was rejected (Dean: "no, we don't want to
+  do that"). Two map services in one container serving the same class and object
+  index is an error in the data (Dean: "If ours do, it's an error").
+- Risk, not yet seen: `~MAPSVC` used to run only when a context closed; it now
+  runs whenever a map-managed fabric closes, including an attached fabric
+  unloading as the camera leaves it. It walks its registry without
+  `m_mxRegistry` and detaches from RMAP, and whether RMAP's detach waits for a
+  callback already in flight is unverified. If a crash turns up while flying away
+  from an attached map fabric, log there first.
+- Follow-up Dean noted for later (not scheduled): should the fabric own its map
+  service instead of the container? Nothing requires the container to hold it;
+  that dates from one service per container. For the fabric: the connect
+  information is the fabric's own MSF, `Map_Service_Connect` already receives the
+  `FABRIC*` (unused), the service would live exactly as long as its fabric, and
+  the compositor already reaches the fabric from the node. The node table stays in
+  the container either way. The catch: the compositor gathers expand and collapse
+  requests under the live lock and drains them after releasing it. A `CONTAINER*`
+  is safe across that gap (containers live as long as their context); a `FABRIC*`
+  is not (an attached fabric can close in between), so the drain would have to
+  find the fabric again by index and keep it alive while its service works - the
+  problem the `shared_ptr` solves today.
 
 ## Celestial work (2026-12)
 
@@ -927,6 +972,17 @@ this file:
 - Build commands must run on their own: the auto-review classifier blocks compound
   build-plus-check commands. `LNK1104` on the exe = the app is still running.
 - Byte-verify edited files: ASCII, UTF-8 without BOM, CRLF.
+- Pushes to `main` are blocked by the auto-review classifier even when Dean asked
+  for them; retry asking his approval. If the remote has moved ahead, fetch, look
+  at what came in, then `git pull --rebase` and push.
+- The classifier also blocks shell commands that write into sibling repos (the
+  app, Map, RMAP, `E:\Dev\msf_convert`); edit those with the editor tools.
+- Investigate from the code, not from past chat transcripts (Dean: "just look at
+  the code").
+- Use plain words for what the code does (Dean questioned "teach" the engine).
+- Always use the Oxford comma.
+- Sneeze never names the private derived products (code, comments, docs,
+  `.cursor` files, commit messages); say "the host app" or "a derived product".
 - **No placeholders (Dean, repeated several times - do not propose them).** A body
   or model is drawn only once its resource has arrived; nothing stands in for it
   while it loads. A star is the one exception: its colour comes from its
@@ -947,6 +1003,13 @@ this file:
 5. Test failures not yet investigated: `SneezeTest --storage` Test 10 (four
    meta-sidecar checks); `--gltf` Tests 3 and 4 (`tests/data/model.glb` was
    deleted).
+6. **SneezeDoc (started 2026-12-29).** Correct all of the documentation for
+   Sneeze and Rubidium in `MetaversalCorp/SneezeDoc` (`E:\Dev\OMB\SneezeDoc`),
+   which has not been updated since it moved out of this repo. The engine's
+   module docs (`src/**/*.md`) and this file describe the current state;
+   Rubidium's `.cursor/rules/project.mdc` describes the app.
+7. Decide whether the fabric should own its map service (see "One map service
+   per fabric").
 
 Reminders, not scheduled:
 - Eclipse and ring shadows: analytic shadows in Halogen's lit materials (per
@@ -954,10 +1017,6 @@ Reminders, not scheduled:
   a ray to the ring plane sampling ring alpha). Directional lights are ruled out.
 - Stars and galaxies in the sky: a star-filled sky for the current galaxy, real map
   stars still findable, galaxies drawn from afar.
-- Panels break the bounds rule. Agreed shape: front faces +X, `Bound.y` wide,
-  `Bound.z` tall, `Bound.x` thickness, standing on its origin in every billboard
-  mode. Touches picking, `Scene.md`, `Control.md`, `Panel.md`, the old-format
-  converter, `panel.wasm` and every authored panel.
 - Nodes may evolve toward HTML-like elements, where a property such as an orbit
   can attach to any node, applied by stylesheet selectors.
 

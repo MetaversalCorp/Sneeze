@@ -211,8 +211,8 @@ is the composed value, so callers round-trip it unchanged through `Node_Find` /
 These are the entry points the WASM host functions call to build a fabric's
 branch in WASM-managed mode; the host obtains the CONTAINER from the WASM
 environment (`Container(pEnv)`) and calls `pContainer->Node_*`. The table does
-not itself enforce container ownership — the host-function layer is responsible
-for the access check (see Access Control below). SCENE's `Fabric_Root_Create`
+not itself enforce container ownership, and nothing else checks it yet (see
+Access Control below). SCENE's `Fabric_Root_Create`
 also drives the root fabric's nodes through `m_pFabric_Root->Container()`.
 
 ## FABRIC
@@ -646,12 +646,19 @@ map service, which pushes the change back through the browser. The root object
 keeps its place in its parent from the database, but a fabric's root is drawn
 at the fabric's origin with no rotation (see "Fabric roots" in `Control.md`).
 
+Each map-managed fabric has its own `MAPSVC`, opened when its module connects
+(`CONTAINER::MapSvc_Open`; a second connect from the same fabric is ignored)
+and closed with the fabric (`MapSvc_Close`, after its root node closes).
+Several fabrics in one container each keep their own service. The container
+still keys every node by class plus object index, so two map services in one
+container must never serve the same node.
+
 **Proximity-driven lazy loading.** `MAPSVC` (`MapSvc.cpp`) does not load the
 whole map tree up front. The root's first tier always loads (so the view is
 never empty), but deeper tiers stream in only as the camera nears them. The
 compositor detects proximity read-only during traversal and calls
-`CONTAINER::Node_Expand(handle)` after the walk (see `Control.md`); the
-container forwards to `MAPSVC::Expand`.
+`CONTAINER::Node_Expand(fabric, handle)` after the walk (see `Control.md`);
+the container forwards to that fabric's `MAPSVC::Expand`.
 
 The mechanism hinges on the RMAP `MODEL_OBJECT` state machine
 (`EMPTY → PARTIAL → FULL → RECOVERED`). A node reached via `Child_Enum` is only
@@ -783,15 +790,17 @@ These bound when `Url()` / `Reload()` are safe to call:
 
 ## Access Control
 
-`AccessControl.h` provides `CanRead()` / `CanWrite()` functions for WASM host
-functions. Browser internals pass `nullptr` as owner and bypass all checks.
-Write operations require `pFabric->Container() == pContainer` — the caller
-must own the fabric to modify it. Read operations are unrestricted.
+`AccessControl.h` declares `CanRead` / `CanWrite` for a node and
+`CanReadFabric` / `CanWriteFabric` for a fabric, but nothing calls them yet. As
+written, a null owner (a browser internal) always passes; writing needs the
+fabric's container to be the requester; reading is open, except that only the
+fabric's own container may read a node marked private (`NODE::Private`).
+Nothing marks a node private.
 
 The CONTAINER node handle table (`Node_Root` / `Node_Open` / `Node_Close`) does
-not enforce ownership on its own. The WASM host-function layer must call
-`CanWrite()` before mutating a fabric's branch — the container methods trust
-their caller.
+not check ownership; it trusts its caller. The host functions send a module's
+node operations to its own store's container, but find a fabric by the index
+the module passes anywhere in the scene (`SCENE::Fabric_Find`).
 
 ## Files
 
@@ -805,4 +814,4 @@ their caller.
 | `Map_Object.h` | MAP_OBJECT hierarchy, ORBIT_POSITION struct, MAP_OBJECT_CLASS enum, celestial type enum, OBJECTIX (+ OBJECTIX_COMPOSE), RMCOBJECT wire structs |
 | `Map_Object.cpp` | MAP_OBJECT methods (incl. texture accessors), SolveKepler, QuatMultiply, RotateByQuat |
 | `MapSvc.h/cpp` | MAPSVC + Impl — map-managed fabric driver: connects to the map service, opens the root model, and streams node tiers via `Node_Open`. Proximity-driven lazy loading (`Expand`, registry `m_mpRMObject` keyed by composed handle + `RMX -> handle` reverse index, `onReadyState` deferred expansion). Load-only. Registry guarded by `m_mxRegistry`. |
-| `AccessControl.h/cpp` | CanRead/CanWrite enforcement |
+| `AccessControl.h/cpp` | CanRead/CanWrite/CanReadFabric/CanWriteFabric (not yet called) |

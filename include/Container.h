@@ -89,22 +89,25 @@ namespace SNEEZE
       NODE*    Node_Find      (uint64_t twObjectIx) const;
 
       // Proximity-driven lazy loading: request that the node's children stream
-      // in. Forwards to the map service in map-managed containers; no-ops when
-      // the container has no map service (e.g. WASM-managed fabrics).
-      void     Node_Expand    (uint64_t qwComposed);
+      // in. Forwards to the map service of the fabric that holds the node;
+      // no-ops when that fabric has none (e.g. a WASM-managed fabric).
+      void     Node_Expand    (uint64_t twFabricIx, uint64_t qwComposed);
 
       // Complement of Node_Expand: unload the node's streamed-in children and
-      // unsubscribe its map model. Forwards to the map service; no-ops without one.
-      void     Node_Collapse  (uint64_t qwComposed);
+      // unsubscribe its map model. Forwards to the fabric's map service; no-ops without one.
+      void     Node_Collapse  (uint64_t twFabricIx, uint64_t qwComposed);
 
-      // True when the node was opened by the map service (present in its registry).
-      // WASM-injected and static-MSF nodes return false and are thus exempt from
-      // proximity streaming. False when the container has no map service.
-      bool     Node_IsMapManaged (uint64_t qwComposed);
+      // True when the node was opened by the fabric's map service (present in its
+      // registry). WASM-injected and static-MSF nodes return false and are thus
+      // exempt from proximity streaming. False when the fabric has no map service.
+      bool     Node_IsMapManaged (uint64_t twFabricIx, uint64_t qwComposed);
 
       uint64_t Branch_Add     (uint64_t twFabricIx, const nlohmann::json& jBranch);
 
-      void     CreateMapSvc   (uint64_t twFabricIx, const std::string& sNamespace, const std::string& sService, const std::string& sConnect, uint16_t wClass_Map, uint64_t twObjectIx_Map);
+      // Each map-managed fabric has its own map service, and several fabrics can
+      // share a container. A fabric that connects again keeps its first service.
+      void     MapSvc_Open    (uint64_t twFabricIx, const std::string& sNamespace, const std::string& sService, const std::string& sConnect, uint16_t wClass_Map, uint64_t twObjectIx_Map);
+      void     MapSvc_Close   (uint64_t twFabricIx);
 
          CONTEXT*           Context    () const;
       const CID*         Identity   () const;

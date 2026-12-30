@@ -544,8 +544,10 @@ The camera is a free-fly model. Its state is an eye position plus a facing:
 | Scroll wheel | Glide the eye forward/back along the ray through the pointer (the view centre while dragging), so the point under the pointer stays under it |
 | W / S | Move forward / back along the facing ray |
 | A / D | Strafe left / right |
-| Space or E / Q | Rise / descend along up |
-| Shift + keys | Turbo: the keys travel as fast as a steady spin of the wheel |
+| E / Q | Rise / descend along up |
+| Left / Right arrows | Turn the head left / right in place |
+| Up / Down arrows | Tilt the head up / down in place |
+| Shift + keys | Turbo: the keys travel as fast as a steady spin of the wheel, and the arrows turn faster |
 | XR left stick / right stick Y | Strafe along the left controller's aim / rise and descend (`Move()`) |
 | XR grip + stick | Boost: the stick travels up to `NAV_BOOST_MULTIPLIER` (`10`) times faster, scaled by how hard the harder-pressed grip is squeezed |
 
@@ -560,8 +562,10 @@ nearest body's surface or unloaded system's bounding sphere, so travel is fast i
 to a crawl at any surface, whatever the eye is anchored to. A
 hard floor stops the eye on the surface ellipsoid of Root's body, keeping the
 step's full length as travel along the surface. Forward and right come from
-yaw and pitch in the up frame; Space, E and Q move along its +Z.
-`MOUSE_SENSITIVITY` is `0.002`.
+yaw and pitch in the up frame; E and Q move along its +Z.
+`MOUSE_SENSITIVITY` is `0.002`. The arrows turn yaw and pitch at
+`KEY_TURN_RATE` (30 degrees a second), `KEY_TURN_RATE_SHIFT` (180) with
+Shift; pitch stops short of straight up and down as it does for a drag.
 
 `Frame (dm33Frame, bKeepLook)` sets the up frame. With `bKeepLook` the look keeps
 pointing where it was in the world (every frame, as the up turns across a

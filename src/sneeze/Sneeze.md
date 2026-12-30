@@ -26,7 +26,7 @@ pContext->Viewport ()->Activate (pViewportHost);
 
 // Application event loop feeds input to the viewport
 pContext->Viewport ()->Input_Mouse (x, y, dx, dy, scroll, bLeft, bRight);
-pContext->Viewport ()->Input_Key (bSpace, bPlus, bMinus, bA, bS, bD, bW, bQ, bE, bShift);
+pContext->Viewport ()->Input_Key (bPlus, bMinus, bA, bS, bD, bW, bQ, bE, bLeft, bRight, bUp, bDown, bShift);
 
 // Teardown
 pContext->Viewport ()->Deactivate ();
@@ -110,10 +110,20 @@ class IVIEWPORT
 {
 public:
    virtual void* FrameWindow () = 0;
-   virtual void  FrameSize (int& nWidth, int& nHeight) = 0;
+   virtual bool  FrameSize (int& nWidth, int& nHeight) = 0;
    virtual void  OnFrameReady (const uint32_t* pFB, int nFbW, int nFbH) = 0;
 };
 ```
+
+- `FrameWindow()` - the native window the renderer presents into directly
+  (`RENDERER::SetNativeWindow`, read when the compositor thread creates the
+  viewport's renderer).
+- `FrameSize(nWidth, nHeight)` - asked once per compositor frame with the
+  viewport's current size; returns true, with the new size, when the host's
+  frame size changed, and the compositor then resizes the viewport and
+  renderer.
+- `OnFrameReady(pFB, nFbW, nFbH)` - the finished frame's pixels, called only
+  when the renderer is not presenting to a native surface.
 
 ## THREAD
 

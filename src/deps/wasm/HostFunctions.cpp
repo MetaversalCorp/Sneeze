@@ -655,9 +655,9 @@ static int64_t Dispatch_Scene (void* pWasm_Store, wasmtime_caller_t* pCaller, ui
 // truncating and always leaving a terminator. Map_Service_From_Json fills a
 // SNEEZE_ABI_MAP_SERVICE from a service-config JSON object (the EX path, where
 // the host reads the service itself). Map_Service_Connect is the single landing
-// point for a resolved map-service connection - for now it only records that
-// the request arrived, logging every field plus the container's organization
-// fingerprint; the actual RMAP connect/stream is a later job.
+// point for a resolved map-service connection: it logs every field plus the
+// container's organization fingerprint, then opens the fabric's map service on
+// its container (CONTAINER::MapSvc_Open).
 // ---------------------------------------------------------------------------
 
 static void Field_Set (char* aField, size_t nCap, const std::string& sValue)
@@ -707,7 +707,7 @@ static void Map_Service_Connect (CONTAINER* pContainer, uint64_t twFabricIx, con
 
    pContainer->Context ()->Engine ()->Log (IENGINE::kLOGLEVEL_Info, "FABRIC", sMessage);
 
-   pContainer->CreateMapSvc (twFabricIx, sNamespace, sService, sConnect, svc.wClass, svc.twObjectIx);
+   pContainer->MapSvc_Open (twFabricIx, sNamespace, sService, sConnect, svc.wClass, svc.twObjectIx);
 }
 
 // ---------------------------------------------------------------------------
@@ -841,12 +841,14 @@ static int64_t Dispatch_Fabric (void* pWasm_Store, wasmtime_caller_t* pCaller, u
 
                if (pBytes)
                {
-                  const MAP_OBJECT_PODX* pPod = reinterpret_cast<const MAP_OBJECT_PODX*> (pBytes);
+                  MAP_OBJECT_PODX Pod;
+                  memcpy (&Pod, pBytes, sizeof (Pod));
+
                   RMAP::CORE::MEM::OBJECTIX ObjectIx;
 
-                  ObjectIx.qwComposed = pPod->Object_Head.qwComposed_Self;
+                  ObjectIx.qwComposed = Pod.Object_Head.qwComposed_Self;
 
-                  RMAP::MAP::MAP_OBJECT* pMap_Object = RMAP::MAP::MAP_OBJECT::Create (ObjectIx.Class (), ObjectIx.ObjectIx (), pPod->Map_Object_Pod);
+                  RMAP::MAP::MAP_OBJECT* pMap_Object = RMAP::MAP::MAP_OBJECT::Create (ObjectIx.Class (), ObjectIx.ObjectIx (), Pod.Map_Object_Pod);
                   twResult = pContainer->Node_Root (twFabricIx, pMap_Object);
                   // delete pMap_Object; FREED by Container
                }
@@ -867,13 +869,15 @@ static int64_t Dispatch_Fabric (void* pWasm_Store, wasmtime_caller_t* pCaller, u
 
                if (pBytes)
                {
-                  const MAP_OBJECT_PODX* pPod = reinterpret_cast<const MAP_OBJECT_PODX*> (pBytes);
+                  MAP_OBJECT_PODX Pod;
+                  memcpy (&Pod, pBytes, sizeof (Pod));
+
                   RMAP::CORE::MEM::OBJECTIX ObjectIx;
 
-                  ObjectIx.qwComposed = pPod->Object_Head.qwComposed_Self;
+                  ObjectIx.qwComposed = Pod.Object_Head.qwComposed_Self;
 
-                  RMAP::MAP::MAP_OBJECT* pMap_Object = RMAP::MAP::MAP_OBJECT::Create (ObjectIx.Class (), ObjectIx.ObjectIx (), pPod->Map_Object_Pod);
-                  twResult = pContainer->Node_Open (pPod->Object_Head.qwComposed_Parent, pMap_Object);
+                  RMAP::MAP::MAP_OBJECT* pMap_Object = RMAP::MAP::MAP_OBJECT::Create (ObjectIx.Class (), ObjectIx.ObjectIx (), Pod.Map_Object_Pod);
+                  twResult = pContainer->Node_Open (Pod.Object_Head.qwComposed_Parent, pMap_Object);
                   // delete pMap_Object; Freed by Container
                }
             }

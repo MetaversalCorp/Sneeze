@@ -28,6 +28,8 @@ static constexpr float MOUSE_SENSITIVITY = 0.002f;
 static constexpr float  SCROLL_FRACTION = 0.10f;   // fraction of the travel altitude per wheel notch
 static constexpr double SCROLL_MIN_M    = 10.0;    // least altitude a notch is a fraction of, so the wheel can lift off a surface
 static constexpr float PI_F = static_cast<float> (ECLIPS3::PI);
+static constexpr float KEY_TURN_RATE       = PI_F / 6.0f;   // arrow-key turn and tilt, radians per second
+static constexpr float KEY_TURN_RATE_SHIFT = PI_F;          // the same with Shift held
 // Navigation speed vs altitude (height above the body's surface). A fixed crawl at
 // the surface plus a term proportional to altitude: speed covers a constant
 // fraction of the remaining distance each second, so the approach takes about the
@@ -246,12 +248,11 @@ public:
       dSy = dNdcY * m_Basis.dTanHalf;
    }
 
-   void Input_Key (bool bKeySpace, bool bKeyPlus, bool bKeyMinus,
-                   bool bKeyA, bool bKeyS, bool bKeyD, bool bKeyW, bool bKeyQ, bool bKeyE, bool bKeyShift)
+   void Input_Key (bool bKeyPlus, bool bKeyMinus, bool bKeyA, bool bKeyS, bool bKeyD, bool bKeyW, bool bKeyQ, bool bKeyE,
+                   bool bKeyLeft, bool bKeyRight, bool bKeyUp, bool bKeyDown, bool bKeyShift)
    {
       std::lock_guard<std::mutex> guard (m_mxInput);
 
-      m_Input.bKeySpace = bKeySpace;
       m_Input.bKeyPlus  = bKeyPlus;
       m_Input.bKeyMinus = bKeyMinus;
       m_Input.bKeyA     = bKeyA;
@@ -260,6 +261,10 @@ public:
       m_Input.bKeyW     = bKeyW;
       m_Input.bKeyQ     = bKeyQ;
       m_Input.bKeyE     = bKeyE;
+      m_Input.bKeyLeft  = bKeyLeft;
+      m_Input.bKeyRight = bKeyRight;
+      m_Input.bKeyUp    = bKeyUp;
+      m_Input.bKeyDown  = bKeyDown;
       m_Input.bKeyShift = bKeyShift;
    }
 
@@ -1001,10 +1006,10 @@ void VIEWPORT::Input_Mouse (int nX, int nY, int nDX, int nDY, float dScrollY, bo
    m_pImpl->Input_Mouse (nX, nY, nDX, nDY, dScrollY, bMouseLeft, bMouseRight);
 }
 
-void VIEWPORT::Input_Key (bool bKeySpace, bool bKeyPlus, bool bKeyMinus,
-                          bool bKeyA, bool bKeyS, bool bKeyD, bool bKeyW, bool bKeyQ, bool bKeyE, bool bKeyShift)
+void VIEWPORT::Input_Key (bool bKeyPlus, bool bKeyMinus, bool bKeyA, bool bKeyS, bool bKeyD, bool bKeyW, bool bKeyQ, bool bKeyE,
+                          bool bKeyLeft, bool bKeyRight, bool bKeyUp, bool bKeyDown, bool bKeyShift)
 {
-   m_pImpl->Input_Key (bKeySpace, bKeyPlus, bKeyMinus, bKeyA, bKeyS, bKeyD, bKeyW, bKeyQ, bKeyE, bKeyShift);
+   m_pImpl->Input_Key (bKeyPlus, bKeyMinus, bKeyA, bKeyS, bKeyD, bKeyW, bKeyQ, bKeyE, bKeyLeft, bKeyRight, bKeyUp, bKeyDown, bKeyShift);
 }
 
 #ifdef TEMPORARY_DIGIT_KEYS
@@ -1275,8 +1280,8 @@ void VIEWPORT::VIEW::Frame (const DMATRIX33& dm33Frame, bool bKeepLook)
 }
 
 void VIEWPORT::VIEW::Update (int nDX, int nDY, float dScrollY, double dPointerX, double dPointerY, bool bMouseLeft, bool bMouseRight,
-                             bool bKeyA, bool bKeyS, bool bKeyD, bool bKeyW,
-                             bool bKeySpace, bool bKeyQ, bool bKeyE, bool bKeyShift, float dMoveScale, float dDeltaSeconds)
+                             bool bKeyA, bool bKeyS, bool bKeyD, bool bKeyW, bool bKeyQ, bool bKeyE,
+                             bool bKeyLeft, bool bKeyRight, bool bKeyUp, bool bKeyDown, bool bKeyShift, float dMoveScale, float dDeltaSeconds)
 {
    // Free-fly camera. The eye (m_dv3Position) is the state; the facing is yaw
    // (m_dTheta, about the up frame's +Z) and pitch (m_dPhi), so the horizon
@@ -1293,11 +1298,26 @@ void VIEWPORT::VIEW::Update (int nDX, int nDY, float dScrollY, double dPointerX,
       m_dPhi = std::max (-PI_F * 0.49f, std::min (PI_F * 0.49f, m_dPhi));
    }
 
+   // The arrow keys turn the head the same way: Left / Right yaw, Up / Down
+   // pitch, at a fixed rate while held.
+   if (bKeyLeft  ||  bKeyRight  ||  bKeyUp  ||  bKeyDown)
+   {
+      float dTurn = (bKeyShift ? KEY_TURN_RATE_SHIFT : KEY_TURN_RATE) * dDeltaSeconds;
+
+      if (bKeyLeft)  m_dTheta += dTurn;
+      if (bKeyRight) m_dTheta -= dTurn;
+      if (bKeyUp)    m_dPhi   -= dTurn;
+      if (bKeyDown)  m_dPhi   += dTurn;
+
+      m_dTheta = std::remainder (m_dTheta, 2.0f * PI_F);
+      m_dPhi   = std::max (-PI_F * 0.49f, std::min (PI_F * 0.49f, m_dPhi));
+   }
+
    // Facing basis from yaw/pitch in the up frame, carried into world axes.
    // Forward is the full look ray (carries pitch) and drives both the wheel and
    // W/S, so forward always goes where you look -- face the ground and W dives
-   // toward it, same as Q. Right stays level (strafe); Space and E rise and Q
-   // descends along the frame's up.
+   // toward it, same as Q. Right stays level (strafe); E rises and Q descends
+   // along the frame's up.
    double dCosT = std::cos (static_cast<double> (m_dTheta));
    double dSinT = std::sin (static_cast<double> (m_dTheta));
 
@@ -1347,19 +1367,19 @@ void VIEWPORT::VIEW::Update (int nDX, int nDY, float dScrollY, double dPointerX,
       m_dv3Position += dv3Ray.Unit () * dGlide;
    }
 
-   // WASD slides relative to facing; Space / E rise and Q descends along the
-   // frame's up. A diagonal combination is normalised so it is not faster.
-   if (bKeyA  ||  bKeyS  ||  bKeyD  ||  bKeyW  ||  bKeySpace  ||  bKeyQ  ||  bKeyE)
+   // WASD slides relative to facing; E rises and Q descends along the frame's
+   // up. A diagonal combination is normalised so it is not faster.
+   if (bKeyA  ||  bKeyS  ||  bKeyD  ||  bKeyW  ||  bKeyQ  ||  bKeyE)
    {
       double   dStep   = dSpeedMps * static_cast<double> (dDeltaSeconds);
       DVECTOR3 dv3Move = { 0.0, 0.0, 0.0 };
 
-      if (bKeyW)                dv3Move += dv3Fwd;
-      if (bKeyS)                dv3Move -= dv3Fwd;
-      if (bKeyD)                dv3Move += dv3Right;
-      if (bKeyA)                dv3Move -= dv3Right;
-      if (bKeySpace  ||  bKeyE) dv3Move += dv3Up;
-      if (bKeyQ)                dv3Move -= dv3Up;
+      if (bKeyW) dv3Move += dv3Fwd;
+      if (bKeyS) dv3Move -= dv3Fwd;
+      if (bKeyD) dv3Move += dv3Right;
+      if (bKeyA) dv3Move -= dv3Right;
+      if (bKeyE) dv3Move += dv3Up;
+      if (bKeyQ) dv3Move -= dv3Up;
 
       if (dv3Move.Length () > 1e-6)
       {

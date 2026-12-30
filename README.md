@@ -231,7 +231,7 @@ The three modes:
 
 After the script finishes, the static library lives in `builds/<platform>/install/<config>/lib/` and test executables in `builds/<platform>/install/<config>/bin/`. Substitute the slug and config that matches your run.
 
-All subsystem tests are compiled into a **single `SneezeTest` executable**. Run it with no arguments for every suite, or pass a suite flag to run one. `--help` lists the suites. The current suite flags are `--wasm`, `--spv`, `--xr`, `--net`, `--ui`, `--compute`, `--vox`, `--jws`, `--network`, `--storage`, and `--console`.
+All subsystem tests are compiled into a **single `SneezeTest` executable**. Run it with no arguments for every suite, or pass a suite flag to run one. `--help` lists the suites. The current suite flags are `--wasm`, `--chrono`, `--spv`, `--xr`, `--net`, `--ui`, `--capture`, `--compute`, `--vox`, `--jws`, `--network`, `--storage`, `--console`, `--gltf`, `--tileset`, `--url`, and `--camera`; `--wasm` and `--chrono` exist only in a build with WASM, and `--xr` only in one with XR.
 
 **Windows (Release):**
 ```powershell
