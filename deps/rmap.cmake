@@ -8,10 +8,11 @@
 # Dependency policy: FULL SHARING. Rather than let RMAP git-fetch and rebuild its
 # own json/asio/websocketpp/boringssl/curl/socketio, we point every
 # RMAP_USE_SYSTEM_* at the copies Sneeze already builds:
-#   - json / asio / websocketpp  -> find_package(... CONFIG) via CMAKE_PREFIX_PATH
-#        (asio + websocketpp ship no upstream config; deps/asio.cmake and
-#         deps/websocketpp.cmake synthesize minimal ones into their installs).
-#   - boringssl / curl / socketio / eclips3 -> RMAP's *_USE_SYSTEM_* has no find_package
+#   - json / asio / websocketpp / eclips3 -> find_package(... CONFIG) via
+#        CMAKE_PREFIX_PATH (asio + websocketpp ship no upstream config;
+#        deps/asio.cmake and deps/websocketpp.cmake synthesize minimal ones into
+#        their installs).
+#   - boringssl / curl / socketio -> RMAP's *_USE_SYSTEM_* has no find_package
 #        path for these compiled deps, so RMAP's CMakeLists (patched here in the
 #        deps/repos/RMAP clone) reads RMAP_SYSTEM_*_ROOT install trees instead.
 #        NOTE: those RMAP CMake edits must be pushed to MetaversalCorp/RMAP or a
@@ -35,10 +36,12 @@ endif ()
 set (_json_root "${LIBS_DIR}/nlohmann-json/install")
 set (_asio_root "${LIBS_DIR}/asio/install")
 set (_wspp_root "${LIBS_DIR}/websocketpp/install")
+set (_eclips3_root "${LIBS_DIR}/Eclips3/install")
 
-# find_package(json/asio/websocketpp CONFIG) search roots. Joined with '|' so the
-# multi-entry path survives ExternalProject arg splitting (LIST_SEPARATOR below).
-set (_rmap_prefix_path "${_json_root}|${_asio_root}|${_wspp_root}")
+# find_package(json/asio/websocketpp/eclips3 CONFIG) search roots. Joined with
+# '|' so the multi-entry path survives ExternalProject arg splitting
+# (LIST_SEPARATOR below).
+set (_rmap_prefix_path "${_json_root}|${_asio_root}|${_wspp_root}|${_eclips3_root}")
 
 # Cross toolchains (iOS/Android) restrict find_package to the sysroot.
 set (_rmap_find_args)
@@ -67,7 +70,6 @@ ExternalProject_Add (rmap
       -DRMAP_SYSTEM_BORINGSSL_ROOT=${LIBS_DIR}/boringssl/install
       -DRMAP_SYSTEM_CURL_ROOT=${LIBS_DIR}/curl/install
       -DRMAP_SYSTEM_SIOCLIENT_ROOT=${LIBS_DIR}/socketio/install
-      -DRMAP_SYSTEM_ECLIPS3_ROOT=${LIBS_DIR}/Eclips3/install
       ${_rmap_find_args}
       ${CROSS_COMPILE_ARGS}
    CMAKE_CACHE_ARGS

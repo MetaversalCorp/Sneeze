@@ -553,9 +553,9 @@ A **ref** is a git tag (immutable), a raw commit SHA (immutable), or a branch na
 | ANARI-SDK | `next_release` (branch) | [KhronosGroup/ANARI-SDK](https://github.com/KhronosGroup/ANARI-SDK) | Rendering abstraction API (core loader + backend headers; no bundled devices) |
 | Halogen | `openxr` (branch) | [MetaversalCorp/Halogen](https://github.com/MetaversalCorp/Halogen) | ANARI device built on Filament. OpenXR present path (VulkanXrPlatform, imported swapchain images). |
 | Filament | `v1.71.0.mv.7` (tag) | [MetaversalCorp/filament](https://github.com/MetaversalCorp/filament) | PBR rendering engine (Metaversal fork of Google Filament) |
-| Vox | `main` (branch) | [MetaversalCorp/Vox](https://github.com/MetaversalCorp/Vox) | GPU compute dispatch (Vulkan, DX12, Metal) |
+| Vox | `v0.1.0` (tag) | [MetaversalCorp/Vox](https://github.com/MetaversalCorp/Vox) | GPU compute dispatch (Vulkan, DX12, Metal) |
 | Capture | `main` (branch) | [MetaversalCorp/Capture](https://github.com/MetaversalCorp/Capture) | Portable live-camera library (Windows Media Foundation, Apple AVFoundation, Linux V4L2, Android Camera2 / Quest). Sneeze consumes it through the `src/deps/camera` engine shim. |
-| Eclips3 | `main` (branch) | [MetaversalCorp/Eclips3](https://github.com/MetaversalCorp/Eclips3) | Geometry (points, vectors, quaternions, matrices, coordinates, shapes) and time scales (UTC, TT since J2000.0) |
+| Eclips3 | `v0.2.0` (tag) | [MetaversalCorp/Eclips3](https://github.com/MetaversalCorp/Eclips3) | Geometry (points, vectors, quaternions, matrices, coordinates, shapes) and time scales (UTC, TT since J2000.0) |
 | SPIRV-Headers | `vulkan-sdk-1.4.341.0` (tag) | [KhronosGroup/SPIRV-Headers](https://github.com/KhronosGroup/SPIRV-Headers) | SPIR-V spec headers (dep of SPIRV-Tools) |
 | SPIRV-Tools | `vulkan-sdk-1.4.341.0` (tag) | [KhronosGroup/SPIRV-Tools](https://github.com/KhronosGroup/SPIRV-Tools) | SPIR-V assembler, validator, optimizer |
 | SPIRV-Cross | `vulkan-sdk-1.4.341.0` (tag) | [KhronosGroup/SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross) | SPIR-V cross-compiler (used by Vox for DX12/Metal) |

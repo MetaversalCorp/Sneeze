@@ -187,11 +187,20 @@ find_package (Vox CONFIG REQUIRED
    PATHS "${LIBS_DIR}/Vox/install"
    NO_DEFAULT_PATH)
 
+# Eclips3 (geometry and time) ships Eclips3Config.cmake and has no deps of its
+# own (Eclips3::Eclips3 target, see deps/eclips3.cmake). RMAP's and Map's
+# configs re-find it via find_dependency, so find it first and put its install
+# tree on CMAKE_PREFIX_PATH before them.
+list (APPEND CMAKE_PREFIX_PATH "${LIBS_DIR}/Eclips3/install")
+find_package (Eclips3 CONFIG REQUIRED
+   PATHS "${LIBS_DIR}/Eclips3/install"
+   NO_DEFAULT_PATH)
+
 # RMAP ships its own package config (RMAPConfig.cmake -> RMAP::RMAP). It was
 # built against Sneeze's own copies of its deps (full sharing, see
-# deps/rmap.cmake), so its config re-finds nlohmann_json / asio / websocketpp
-# via find_dependency -- put those install trees on CMAKE_PREFIX_PATH so those
-# imported targets resolve. RMAP's boringssl/curl/socketio come baked into the
+# deps/rmap.cmake), so its config re-finds nlohmann_json / asio / websocketpp /
+# eclips3 via find_dependency -- put those install trees on CMAKE_PREFIX_PATH so
+# those imported targets resolve. RMAP's boringssl/curl/socketio come baked into the
 # link interface as absolute paths (relocated into LIBS_DIR and generalized
 # per-config by the dualize pass below, same as anari/vox).
 list (APPEND CMAKE_PREFIX_PATH
@@ -213,15 +222,6 @@ find_package (asio CONFIG REQUIRED
    NO_DEFAULT_PATH)
 find_package (websocketpp CONFIG REQUIRED
    PATHS "${LIBS_DIR}/websocketpp/install"
-   NO_DEFAULT_PATH)
-
-# Eclips3 (geometry and time) ships Eclips3Config.cmake and has no deps of its
-# own (Eclips3::Eclips3 target, see deps/eclips3.cmake). Map's config re-finds
-# it via find_dependency, so find it first and put its install tree on
-# CMAKE_PREFIX_PATH before Map.
-list (APPEND CMAKE_PREFIX_PATH "${LIBS_DIR}/Eclips3/install")
-find_package (Eclips3 CONFIG REQUIRED
-   PATHS "${LIBS_DIR}/Eclips3/install"
    NO_DEFAULT_PATH)
 
 # Map mirrors RMAP's integration (Map::Map target, MapConfig.cmake,
