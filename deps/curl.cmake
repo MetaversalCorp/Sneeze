@@ -43,6 +43,21 @@ else ()
    )
 endif ()
 
+# FindOpenSSL consults any host pkg-config for openssl.pc even when
+# OPENSSL_ROOT_DIR points at BoringSSL. A MacPorts/Homebrew/apt openssl.pc
+# lists -lz, which FindOpenSSL turns into find_package(ZLIB); curl 8.9 then
+# keys on the leaked ZLIB_FOUND rather than CURL_ZLIB, so zlib silently
+# becomes a libcurl link dep. curl only needs PkgConfig for idn2/ssh/gsasl,
+# all disabled below.
+#
+# Not on a Windows host: it has no such openssl.pc, and the Android SDK's CMake
+# 3.22 FindOpenSSL calls pkg_check_modules without checking that PkgConfig was
+# found, so disabling the package there fails the Android/Quest configure.
+set (CURL_PKGCONFIG_ARGS)
+if (NOT CMAKE_HOST_WIN32)
+   set (CURL_PKGCONFIG_ARGS -DCMAKE_DISABLE_FIND_PACKAGE_PkgConfig=TRUE)
+endif ()
+
 set (_repo "${SNEEZE_DEP_REPO}/${DEP_FOLDER_curl}")
 if (EXISTS "${_repo}/.git")
    set (_git_args)
@@ -71,13 +86,7 @@ ExternalProject_Add (curl
       -DCURL_USE_LIBPSL=OFF
       -DCURL_USE_LIBSSH2=OFF
       -DCURL_ZLIB=OFF
-      # FindOpenSSL consults any host pkg-config for openssl.pc even when
-      # OPENSSL_ROOT_DIR points at BoringSSL. A MacPorts/Homebrew/apt openssl.pc
-      # lists -lz, which FindOpenSSL turns into find_package(ZLIB); curl 8.9 then
-      # keys on the leaked ZLIB_FOUND rather than CURL_ZLIB, so zlib silently
-      # becomes a libcurl link dep. curl only needs PkgConfig for idn2/ssh/gsasl,
-      # all disabled above.
-      -DCMAKE_DISABLE_FIND_PACKAGE_PkgConfig=TRUE
+      ${CURL_PKGCONFIG_ARGS}
       -DCURL_BROTLI=OFF
       -DCURL_ZSTD=OFF
       ${CURL_SSL_ARGS}
