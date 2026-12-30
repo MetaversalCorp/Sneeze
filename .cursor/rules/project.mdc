@@ -518,7 +518,7 @@ A new WASM guest-facing API for wall time, monotonic time, calendar values, and 
 
 ### The three SDKs (each a separate GitHub repo, git submodule of the `SneezeSDK` superproject)
 Remotes: `MetaversalCorp/SneezeSDK_Rust`, `MetaversalCorp/SneezeSDK_C`, `MetaversalCorp/SneezeSDK_CPP` (**note the remote is uppercase `_CPP`** even though the working dir is `Cpp/`). Checked out under `deps/repos/SneezeSDK/{Rust,C,Cpp}`.
-- **Rust (`SneezeSDK_Rust`, crate `sneeze`, now 0.3.0; crates.io still has 0.2.0 until Dave publishes it) - done first.** New `src/moment.rs` (MOMENT); `src/objects.rs` (CHRONO/PERFORMANCE/TIMER facades on FABRIC); `src/lib.rs` (`INSTANCE::Timer` trait method + `Notify` decoding `TIMER_FIRED` -> `INSTANCE::Timer`); `src/abi.rs`. New `Cargo.lock`.
+- **Rust (`SneezeSDK_Rust`, crate `sneeze` 0.3.0, on crates.io) - done first.** New `src/moment.rs` (MOMENT); `src/objects.rs` (CHRONO/PERFORMANCE/TIMER facades on FABRIC); `src/lib.rs` (`INSTANCE::Timer` trait method + `Notify` decoding `TIMER_FIRED` -> `INSTANCE::Timer`); `src/abi.rs`. New `Cargo.lock`.
 - **C (`SneezeSDK_C`).** New `src/sneeze_moment.c`; `include/sneeze.h` (+ `Instance_Timer` hook + MOMENT/CHRONO/PERFORMANCE/TIMER decls); `src/sneeze_objects.c` (facades, `Timer_Arm` helper); `src/sneeze_instance.c` (weak `Instance_Timer` default + `Notify` `TIMER_FIRED` decode; added `<string.h>` + `sneeze_abi.h`); `Makefile` + `README.md` add `sneeze_moment.c`. Fabric-agnostic MOMENT ops pass `FABRIC_NONE` (0).
 - **C++ (`SneezeSDK_CPP`).** New `src/sneeze_moment.cpp` (`SNEEZE::MOMENT` class); `include/sneeze.h` (MOMENT/CHRONO/PERFORMANCE/TIMER classes, FABRIC `Chrono()`/`Performance()`/`Timer()` accessors, virtual `INSTANCE::Timer`); `src/sneeze_objects.cpp` (facades); `src/sneeze_instance.cpp` (`INSTANCE::Timer` default + `Notify` decode); `Makefile` + `README.md` add `sneeze_moment.cpp`. **Dave's rule: no `<cstring>` in the C++ SDK** - `sneeze_moment.cpp` uses value-init `m_Moment {}` (not `std::memset`); `sneeze_instance.cpp` uses hand-rolled `Read_Le16`/`Read_Le64` bit-shift helpers (not `std::memcpy`) to decode the little-endian packet.
 - **Key clarification (Dean asked twice):** `Instance_Timer` / `INSTANCE::Timer` is **NOT a separate ABI export**. It's a virtual/weak hook dispatched *from inside* the single `Notify` export after decoding a `TIMER_FIRED` packet - exactly mirroring the four lifecycle virtuals (Init/Open/Close/Shutdown). There is only ONE host->guest export: `Notify`.
@@ -852,9 +852,7 @@ left behind by the earlier HOST/SERVICES/FABRIC work:
 - **`tools/wasm/testapi/Cargo.toml` points at the published crate**
   (`sneeze = "0.3.0"`), not the local checkout. Dean is the only person who builds
   `testapi`, and he wants it consuming the registry; **Dave publishes the crate**.
-  `Cargo.lock` still records 0.1.2 and will re-resolve on the first build after
-  0.3.0 is published (crates.io has 0.2.0) - so `testapi` does not build until then,
-  by design. `map` and `panel` still ask for 0.1.2.
+  `Cargo.lock` records 0.3.0. `map` and `panel` still ask for 0.1.2.
 - **`NOTICE` reconciled** against every dependency that ships in the binary. Added
   asio (Boost Software License 1.0, Christopher M. Kohlhoff), WebSocket++ (BSD
   3-Clause, Peter Thorson), socket.io-client-cpp (MIT, Melo Yao), `cacert.pem` (the
