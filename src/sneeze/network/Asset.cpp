@@ -766,6 +766,7 @@ public:
    void Fetch_Notify ()
    {
       std::vector<FILE*> apNotify;
+      std::vector<FILE*> apPin;
       std::vector<FILE*> apDelete;
 
       {
@@ -779,6 +780,11 @@ public:
             {
                if (std::find (m_apFile.begin (), m_apFile.end (), pFile) != m_apFile.end ()  &&  (m_bState == kASSET_STATE_READY  ||  m_bState == kASSET_STATE_FAILED))
                {
+                  // Pinned for the same reason as in Fetch_Complete: the
+                  // deferred Close below runs after this lock drops.
+                  pFile->Retain ();
+                  apPin.push_back (pFile);
+
                   pFile->Guard (true);
 
                   pFile->SnapshotFinal ();
@@ -809,6 +815,9 @@ public:
 
       Detach (nullptr);
       m_pINetwork_Impl->Asset_Close (nullptr, m_pAsset);
+
+      for (FILE* pFile : apPin)
+         pFile->Release ();
    }
 
    // ---------------------------------------------------------------------------

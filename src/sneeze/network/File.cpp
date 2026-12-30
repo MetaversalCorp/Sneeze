@@ -42,6 +42,7 @@ public:
    Impl (FILE* pFile, ICACHE_IMPL* pICache_Impl, uint32_t nFileIx, const std::string& sUrl, const std::string& sHash, bool bCacheEnabled, const REQUEST& Request) :
       m_pFile            (pFile),
       m_pICache_Impl     (pICache_Impl),
+      m_pINetwork_Impl   (pICache_Impl->Network_Impl ()),
       m_nFileIx          (nFileIx),
       m_sUrl             (sUrl),
       m_sOpenHash        (sHash),
@@ -71,9 +72,11 @@ public:
       while (m_nCount_Attach > 0)
          Detach ();
 
+      // Straight to the network, not through the cache: a fetch completion can
+      // hold the last reference, and the cache may be gone by the time it drops.
       if (m_pAsset)
       {
-         m_pICache_Impl->Asset_Close (m_pFile, m_pAsset);
+         m_pINetwork_Impl->Asset_Close (m_pFile, m_pAsset);
 
          m_pAsset = nullptr;
       }
@@ -338,6 +341,7 @@ public:
 public:
    FILE*                          m_pFile;
    ICACHE_IMPL*                   m_pICache_Impl;
+   INETWORK_IMPL*                 m_pINetwork_Impl;
    ASSET*                         m_pAsset;
    IFILE*                         m_pListener;
    uint32_t                       m_nCount_Attach;

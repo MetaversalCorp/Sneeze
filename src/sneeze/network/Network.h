@@ -71,6 +71,9 @@ namespace SNEEZE
 
       virtual std::string        Reset_Stale () const                     = 0;
 
+      // The shared network, which outlives every cache.
+      virtual INETWORK_IMPL*     Network_Impl () const                    = 0;
+
       virtual ICONTEXT*          Host        () const                     = 0;
       virtual std::string        Path        () const                     = 0;
 
