@@ -841,12 +841,14 @@ static int64_t Dispatch_Fabric (void* pWasm_Store, wasmtime_caller_t* pCaller, u
 
                if (pBytes)
                {
-                  const MAP_OBJECT_PODX* pPod = reinterpret_cast<const MAP_OBJECT_PODX*> (pBytes);
+                  MAP_OBJECT_PODX Pod;
+                  memcpy (&Pod, pBytes, sizeof (Pod));
+
                   RMAP::CORE::MEM::OBJECTIX ObjectIx;
 
-                  ObjectIx.qwComposed = pPod->Object_Head.qwComposed_Self;
+                  ObjectIx.qwComposed = Pod.Object_Head.qwComposed_Self;
 
-                  RMAP::MAP::MAP_OBJECT* pMap_Object = RMAP::MAP::MAP_OBJECT::Create (ObjectIx.Class (), ObjectIx.ObjectIx (), pPod->Map_Object_Pod);
+                  RMAP::MAP::MAP_OBJECT* pMap_Object = RMAP::MAP::MAP_OBJECT::Create (ObjectIx.Class (), ObjectIx.ObjectIx (), Pod.Map_Object_Pod);
                   twResult = pContainer->Node_Root (twFabricIx, pMap_Object);
                   // delete pMap_Object; FREED by Container
                }
@@ -867,13 +869,15 @@ static int64_t Dispatch_Fabric (void* pWasm_Store, wasmtime_caller_t* pCaller, u
 
                if (pBytes)
                {
-                  const MAP_OBJECT_PODX* pPod = reinterpret_cast<const MAP_OBJECT_PODX*> (pBytes);
+                  MAP_OBJECT_PODX Pod;
+                  memcpy (&Pod, pBytes, sizeof (Pod));
+
                   RMAP::CORE::MEM::OBJECTIX ObjectIx;
 
-                  ObjectIx.qwComposed = pPod->Object_Head.qwComposed_Self;
+                  ObjectIx.qwComposed = Pod.Object_Head.qwComposed_Self;
 
-                  RMAP::MAP::MAP_OBJECT* pMap_Object = RMAP::MAP::MAP_OBJECT::Create (ObjectIx.Class (), ObjectIx.ObjectIx (), pPod->Map_Object_Pod);
-                  twResult = pContainer->Node_Open (pPod->Object_Head.qwComposed_Parent, pMap_Object);
+                  RMAP::MAP::MAP_OBJECT* pMap_Object = RMAP::MAP::MAP_OBJECT::Create (ObjectIx.Class (), ObjectIx.ObjectIx (), Pod.Map_Object_Pod);
+                  twResult = pContainer->Node_Open (Pod.Object_Head.qwComposed_Parent, pMap_Object);
                   // delete pMap_Object; Freed by Container
                }
             }
