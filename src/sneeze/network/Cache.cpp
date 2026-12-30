@@ -205,6 +205,11 @@ public:
       return sResult;
    }
 
+   INETWORK_IMPL* Network_Impl () const override
+   {
+      return m_pINetwork_Impl;
+   }
+
    ICONTEXT* Host () const override
    {
       return m_pContainer->Context ()->Host ();

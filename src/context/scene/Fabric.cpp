@@ -60,9 +60,13 @@ public:
    // Both completions run on a FETCH worker and reach into the container's WASM
    // store and console stream. They run inside the container's completion gate
    // so Release cannot free those under them. When the gate refuses (the
-   // container is already releasing) the completion is dropped and this object
-   // is left alone: the fabric still lists it in m_apWasm_Fetch and its
-   // destructor deletes it, so deleting it here would be a double delete.
+   // container is already releasing) the completion is dropped.
+   //
+   // The fabric owns this object: only its destructor deletes it, and only that
+   // closes the file. A completion must do neither, because the fabric can be
+   // closing on another thread at the same moment. That thread waits in
+   // FILE::Close for the asset lock this callback runs under, so the file has
+   // to outlive the callback.
    void OnFileReady (SNEEZE::FILE* pFile) override
    {
       if (m_pContainer  &&  m_pContainer->Callback_Enter ())
@@ -70,9 +74,9 @@ public:
          CONTAINER* pContainer = m_pContainer;
 
          m_pFabric->OnWasmReady (pFile, m_sUrl, m_sHash);
-         pContainer->Callback_Leave ();
+         Finish (pFile);
 
-         delete this;
+         pContainer->Callback_Leave ();
       }
    }
 
@@ -83,10 +87,19 @@ public:
          CONTAINER* pContainer = m_pContainer;
 
          m_pFabric->OnWasmFailed (pFile, m_sUrl);
-         pContainer->Callback_Leave ();
+         Finish (pFile);
 
-         delete this;
+         pContainer->Callback_Leave ();
       }
+   }
+
+   // The file stays open until the fabric closes, so stop listening: a later
+   // fetch of the same URL notifies every open file and would load the module
+   // again. Detaching lets the asset go as it would on a close.
+   void Finish (SNEEZE::FILE* pFile)
+   {
+      pFile->Listener (nullptr);
+      pFile->Detach ();
    }
 
    FABRIC*        m_pFabric;
@@ -114,6 +127,7 @@ public:
       m_pMsf            (pMsf),
       m_pFabric_Parent  (pNode_Attach ? pNode_Attach->Fabric () : nullptr),
       m_pNode_Root      (nullptr),
+      m_nWasm_Pending   (0),
       m_dntxPerfOrigin  (0),
       m_ntPerfOrigin    (0)
    {
@@ -136,6 +150,10 @@ public:
 
          if (!aModule.empty ())
          {
+            // Set before the first fetch starts: one can complete on a FETCH
+            // worker while this loop is still opening the rest.
+            m_nWasm_Pending = aModule.size ();
+
             for (auto& Module : aModule)
             {
                WASM_FETCH* pWasm_Fetch = new WASM_FETCH (m_pFabric, m_pScene, ResolveUrl (m_sUrl, Module.sUrl), Module.sHash);
@@ -149,9 +167,6 @@ public:
             m_pScene->Engine ()->Log (IENGINE::kLOGLEVEL_Info, "FABRIC", sModMsg);
             m_pContainer->Stream ()->Info (sModMsg, true);
          }
-
-         if (m_apWasm_Fetch.empty ())
-            WasmFetch_Complete ();
       }
 
       return bResult;
@@ -159,6 +174,8 @@ public:
 
    ~Impl ()
    {
+      // Each delete closes a file, which waits for a completion already running
+      // on it. Past this loop no FETCH worker can reach this fabric.
       for (auto* pWasm_Fetch : m_apWasm_Fetch)
          delete pWasm_Fetch;
       m_apWasm_Fetch.clear ();
@@ -307,7 +324,12 @@ public:
 
          if (m_pContainer->Instance_Open (m_twFabricIx, sUrl, sHash, aData, aSnapshot))
          {
-            m_aModule.push_back (std::make_pair (sUrl, sHash));
+            {
+               // Two modules can complete on two FETCH workers at once.
+               std::lock_guard<std::recursive_mutex> lock (m_mxFabric);
+
+               m_aModule.push_back (std::make_pair (sUrl, sHash));
+            }
 
             std::string sWasmMsg = "Loaded WASM: " + sUrl;
             m_pScene->Engine ()->Log (IENGINE::kLOGLEVEL_Info, "FABRIC", sWasmMsg);
@@ -321,7 +343,7 @@ public:
          }
       }
 
-      WasmFetch_Remove (sUrl);
+      WasmFetch_Done ();
    }
 
    void OnWasmFailed (SNEEZE::FILE* pFile, const std::string& sUrl)
@@ -330,21 +352,14 @@ public:
       m_pScene->Engine ()->Log (IENGINE::kLOGLEVEL_Error, "FABRIC", sFetchErr);
       m_pContainer->Stream ()->Error (sFetchErr, true);
 
-      WasmFetch_Remove (sUrl);
+      WasmFetch_Done ();
    }
 
-   void WasmFetch_Remove (const std::string& sUrl)
+   // Counts a completion without touching m_apWasm_Fetch, which the destructor
+   // may be walking on another thread.
+   void WasmFetch_Done ()
    {
-      for (auto it = m_apWasm_Fetch.begin (); it != m_apWasm_Fetch.end (); ++it)
-      {
-         if ((*it)->m_sUrl == sUrl)
-         {
-            m_apWasm_Fetch.erase (it);
-            break;
-         }
-      }
-
-      if (m_apWasm_Fetch.empty ())
+      if (--m_nWasm_Pending == 0)
          WasmFetch_Complete ();
    }
 
@@ -392,7 +407,8 @@ public:
    uint64_t                                            m_twFabricIx;
    MSF*                                                m_pMsf;
    std::string                                         m_sUrl;
-   std::vector<WASM_FETCH*>                            m_apWasm_Fetch;
+   std::vector<WASM_FETCH*>                            m_apWasm_Fetch;     // filled by Initialize, emptied by ~Impl, untouched between
+   std::atomic<size_t>                                 m_nWasm_Pending;    // fetches not yet completed
    std::vector<std::pair<std::string, std::string>>    m_aModule;
    mutable std::recursive_mutex                        m_mxFabric;
    int64_t                                             m_dntxPerfOrigin;

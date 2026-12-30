@@ -343,7 +343,13 @@ reaches 0. A cache teardown on the callback thread, or a cross-thread close
 that arrives before the deferred `Close`, therefore cannot free an object
 `Fetch_Complete` still uses. `Release` unlocks before the delete, so the
 FILE destructor can take `m_mxAsset` and run `Asset_Close` without unlocking
-a mutex the delete just destroyed.
+a mutex the delete just destroyed. The destructor calls the network's
+`Asset_Close` directly, since a pin can outlive the FILE's cache.
+
+A pin protects the fetch worker, not a second closer. A thread waiting in
+`Close_Guarded` for `m_mxAsset` holds no reference, so a FILE must have one
+closer. A listener whose owner can be destroyed on another thread leaves the
+close to that owner, as `WASM_FETCH` leaves it to its `FABRIC`.
 
 ### Notify-Only Fetch Completion
 
@@ -353,10 +359,10 @@ synchronously. This prevents re-entrancy during `File_Open` / `Initialize`.
 
 The asset stays READY or FAILED while that job is in flight. Each attaching
 FILE is queued, and one notify job delivers the queue: SnapshotFinal,
-Notify_Changed, and the listener callback for those files only. A FILE that
-attaches while the job is running joins the same queue. A real fetch that
-finishes clears the queue, because its completion already notified every open
-file.
+Notify_Changed, and the listener callback for those files only, each pinned as
+in `Fetch_Complete`. A FILE that attaches while the job is running joins the
+same queue. A real fetch that finishes clears the queue, because its completion
+already notified every open file.
 
 A READY asset stays in memory after its last FILE closes. The sidecar is
 written when the asset is destroyed, or when `Reset` marks it. The next open
