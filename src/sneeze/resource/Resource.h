@@ -108,6 +108,7 @@ namespace SNEEZE
       CACHE*                                 pCache             = nullptr;     // what was asked for
       std::string                            sUrl;
       eRESOURCE_READ                         eRead              = kRESOURCE_READ_CONTENT;
+      bool                                   bLocal             = false;       // the asker may read local files
       uint64_t                               nFrame             = 0;           // the holder's last frame that asked
    };
 
@@ -140,7 +141,9 @@ namespace SNEEZE
 
       bool               Initialize    ();
 
-      const RESOURCE*    Want          (RESOURCE_HOLD& Hold, CACHE* pCache, const std::string& sUrl, eRESOURCE_READ eRead);
+      // bLocal lets a file:// URL be read (see CACHE::File_Open). The files a
+      // resource names inherit it only when that resource is local itself.
+      const RESOURCE*    Want          (RESOURCE_HOLD& Hold, CACHE* pCache, const std::string& sUrl, eRESOURCE_READ eRead, bool bLocal = false);
       const RESOURCE*    Want_Retarget (RESOURCE_HOLD& Hold, const RESOURCE* pModel, const RESOURCE* pAnimation);
       void               Release       (RESOURCE_HOLD& Hold);
       void               Frame_End     ();

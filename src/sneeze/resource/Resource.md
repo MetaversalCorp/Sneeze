@@ -18,11 +18,14 @@ RESOURCE_HOLD&  Hold      = rState.m_mapHold[Node_Key (pNode, 0)];
 const RESOURCE* pResource = pResource_Manager->Want (Hold, pCache, sUrl, kRESOURCE_READ_CONTENT);
 ```
 
-- `Want (Hold, pCache, sUrl, eRead)` is called every frame the resource is
+- `Want (Hold, pCache, sUrl, eRead, bLocal)` is called every frame the resource is
   wanted. It returns null until the resource is built, then the resource. The
   caller carries on either way; nothing stands in for a resource that is not
   ready. `pCache` is the asking node's container cache, so the file resolves
-  under that container's identity (persona, organization, namespace).
+  under that container's identity (persona, organization, namespace). `bLocal`
+  is true only when the asking fabric may read local files and `sUrl` is
+  `file://`. The files a resource names inherit that grant only when the
+  resource itself is local.
 - `eRead` says how the file is read: `kRESOURCE_READ_CONTENT` decides by
   content. A 3D Tiles tileset JSON (a `root` tile with a `boundingVolume`)
   becomes a `kRESOURCE_KIND_TILESET`. glTF/GLB/VRM bytes, and the GLB inside a
@@ -105,7 +108,9 @@ load keeps the file's bytes, enters `kSTATE_DEPS`, and holds one
 cache as the glTF itself, so the files resolve under the node's container
 identity and are cached, deduplicated and retained like any other resource (two
 glTFs naming one `.bin` read it once). Each name is percent-encoded and
-resolved against the glTF's own URL (`UrlResolve`).
+resolved against the glTF's own URL (`UrlResolve`). A remote glTF that names a
+`file://` dependency is refused, and the load fails. A 3D Tiles tileset drops
+the same kind of content URL.
 
 The next ask for the glTF (the holder asks every frame it wants it) checks
 those holds. Once every file is in, the build is posted again with their bytes

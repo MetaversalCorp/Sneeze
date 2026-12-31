@@ -140,6 +140,7 @@
     <ClCompile Include="..\tests\GltfTest.cpp" />
     <ClCompile Include="..\tests\TilesetTest.cpp" />
     <ClCompile Include="..\tests\UrlResolveTest.cpp" />
+    <ClCompile Include="..\tests\LocalFileTest.cpp" />
     <ClCompile Include="..\tests\CameraFrameTest.cpp" />
     <ClCompile Include="..\tests\WasmRuntimeTest.cpp" />
     <ClCompile Include="..\tests\ChronoTest.cpp" />

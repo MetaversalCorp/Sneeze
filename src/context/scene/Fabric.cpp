@@ -14,13 +14,9 @@
 
 #include "wasm/Chrono.h"
 #include "UrlResolve.h"
+#include "network/LocalFile.h"
 
 using namespace SNEEZE;
-
-static std::string ResolveUrl (const std::string& sBase, const std::string& sReference)
-{
-   return UrlResolve::Resolve (sBase, sReference);
-}
 
 // ---------------------------------------------------------------------------
 // WASM_FETCH - file-local helper that handles async .wasm module fetches.
@@ -43,7 +39,7 @@ public:
    bool Initialize (CONTAINER* pContainer)
    {
       m_pContainer = pContainer;
-      m_pFile      = pContainer->Cache ()->File_Open (m_sUrl, m_sHash, 0, this);
+      m_pFile      = pContainer->Cache ()->File_Open (m_sUrl, m_sHash, REQUEST (), this, m_pFabric->IsLocal ());
 
       return (m_pFile != nullptr);
    }
@@ -144,6 +140,14 @@ public:
 
       m_sUrl = sUrl;
 
+      // Local access passes down from the file the context was opened with. A
+      // fabric from the web has none and passes none on. The error page (a
+      // child with no MSF) has none either.
+      const LOCAL_SCOPE* pScope = m_pScene->Context ()->Local_Scope ();
+
+      if (pScope  &&  pScope->Allows (sUrl)  &&  (m_pNode_Attach == nullptr  ||  (m_pMsf  &&  m_pFabric_Parent  &&  m_pFabric_Parent->IsLocal ())))
+         m_pLocal_Scope = LOCAL_SCOPE::Share (pScope);
+
       if (m_pMsf)
       {
          auto aModule = m_pMsf->Modules ();
@@ -156,7 +160,14 @@ public:
 
             for (auto& Module : aModule)
             {
-               WASM_FETCH* pWasm_Fetch = new WASM_FETCH (m_pFabric, m_pScene, ResolveUrl (m_sUrl, Module.sUrl), Module.sHash);
+               std::string sUrl_Module = Resolve (Module.sUrl);
+
+               // A refused module is still opened, ungranted, so it fails the
+               // way any other module that cannot be fetched does.
+               if (sUrl_Module.empty ())
+                  sUrl_Module = UrlResolve::Resolve (m_sUrl, Module.sUrl);
+
+               WASM_FETCH* pWasm_Fetch = new WASM_FETCH (m_pFabric, m_pScene, sUrl_Module, Module.sHash);
 
                m_apWasm_Fetch.push_back (pWasm_Fetch);
 
@@ -170,6 +181,17 @@ public:
       }
 
       return bResult;
+   }
+
+   std::string Resolve (const std::string& sReference) const
+   {
+      std::string sUrl = UrlResolve::Resolve (m_sUrl, sReference);
+
+      // Silent, because the compositor resolves some references every frame.
+      if (LOCAL_SCOPE::IsFile (sUrl)  &&  !(m_pLocal_Scope  &&  m_pLocal_Scope->Allows (sUrl)))
+         sUrl.clear ();
+
+      return sUrl;
    }
 
    ~Impl ()
@@ -407,6 +429,7 @@ public:
    uint64_t                                            m_twFabricIx;
    MSF*                                                m_pMsf;
    std::string                                         m_sUrl;
+   std::shared_ptr<const LOCAL_SCOPE>                  m_pLocal_Scope;
    std::vector<WASM_FETCH*>                            m_apWasm_Fetch;     // filled by Initialize, emptied by ~Impl, untouched between
    std::atomic<size_t>                                 m_nWasm_Pending;    // fetches not yet completed
    std::vector<std::pair<std::string, std::string>>    m_aModule;
@@ -447,7 +470,8 @@ FABRIC*            FABRIC::Fabric_Parent             ()                         
 NODE*              FABRIC::Node_Root                 ()                              const { return m_pImpl->m_pNode_Root; }
 NODE*              FABRIC::Node_Attach               ()                              const { return m_pImpl->m_pNode_Attach; }
 const std::string& FABRIC::Url                       ()                              const { return m_pImpl->m_sUrl; }
-std::string        FABRIC::Resolve                   (const std::string& sReference) const { return ResolveUrl (m_pImpl->m_sUrl, sReference); }
+std::string        FABRIC::Resolve                   (const std::string& sReference) const { return m_pImpl->Resolve (sReference); }
+bool               FABRIC::IsLocal                   ()                              const { return m_pImpl->m_pLocal_Scope != nullptr; }
 int64_t            FABRIC::Performance_Origin_Steady ()                              const { return m_pImpl->m_dntxPerfOrigin; }
 int64_t            FABRIC::Performance_Origin_Wall   ()                              const { return m_pImpl->m_ntPerfOrigin; }
 

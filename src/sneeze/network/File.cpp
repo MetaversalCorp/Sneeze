@@ -14,6 +14,7 @@
 
 #include <openssl/sha.h>
 #include "Network.h"
+#include "LocalFile.h"
 
 using namespace SNEEZE;
 
@@ -39,7 +40,7 @@ static std::string HashKey (const std::string& sSeed)
 class SNEEZE::FILE::Impl
 {
 public:
-   Impl (FILE* pFile, ICACHE_IMPL* pICache_Impl, uint32_t nFileIx, const std::string& sUrl, const std::string& sHash, bool bCacheEnabled, const REQUEST& Request) :
+   Impl (FILE* pFile, ICACHE_IMPL* pICache_Impl, uint32_t nFileIx, const std::string& sUrl, const std::string& sHash, bool bCacheEnabled, const REQUEST& Request, const LOCAL_SCOPE* pLocal_Scope) :
       m_pFile            (pFile),
       m_pICache_Impl     (pICache_Impl),
       m_pINetwork_Impl   (pICache_Impl->Network_Impl ()),
@@ -48,7 +49,9 @@ public:
       m_sOpenHash        (sHash),
       m_bCacheEnabled    (bCacheEnabled),
       m_Request          (Request),
-      m_sDiskKey         (ComputeDiskKey (sUrl, Request.eVerb, Request.eVerb == kREQUEST_VERB_GET ? 0 : pICache_Impl->Asset_Index ())),
+      m_bLocal           (LOCAL_SCOPE::IsFile (sUrl)),
+      m_pLocal_Scope     (LOCAL_SCOPE::Share (pLocal_Scope)),
+      m_sDiskKey         (ComputeDiskKey (sUrl, Request.eVerb, (Request.eVerb == kREQUEST_VERB_GET  &&  !LOCAL_SCOPE::IsFile (sUrl)) ? 0 : pICache_Impl->Asset_Index (), LOCAL_SCOPE::IsFile (sUrl))),
       m_pAsset           (nullptr),
       m_pListener        (nullptr),
       m_nCount_Attach    (0),
@@ -299,13 +302,14 @@ public:
    // share one asset and one in-flight fetch. Any other verb folds the verb and
    // a monotonic index into the key instead, so two POSTs to the same URL are
    // two independent fetches holding two independent responses. The uniquifier
-   // never touches the URL curl sends.
+   // never touches the URL curl sends. A local file is keyed the same way, so
+   // every open reads it afresh and no two opens share an asset.
 
-   static std::string ComputeDiskKey (const std::string& sUrl, eREQUEST_VERB eVerb, uint32_t nUnique)
+   static std::string ComputeDiskKey (const std::string& sUrl, eREQUEST_VERB eVerb, uint32_t nUnique, bool bLocal)
    {
       std::string sSeed = sUrl;
 
-      if (eVerb != kREQUEST_VERB_GET)
+      if (eVerb != kREQUEST_VERB_GET  ||  bLocal)
          sSeed += "\n" + std::to_string (static_cast<int> (eVerb)) + "\n" + std::to_string (nUnique);
 
       return HashKey (sSeed);
@@ -320,7 +324,7 @@ public:
 
    bool IsCacheable () const
    {
-      return m_Request.eVerb == kREQUEST_VERB_GET;
+      return m_Request.eVerb == kREQUEST_VERB_GET  &&  !m_bLocal;
    }
 
    std::string Filename (const std::string& sExt) const
@@ -354,6 +358,8 @@ public:
    uint32_t                       m_nFileIx;
    uint32_t                       m_nAssetIx;
    bool                           m_bCacheEnabled;
+   bool                           m_bLocal;
+   std::shared_ptr<const LOCAL_SCOPE> m_pLocal_Scope;
 
    eASSET_STATE                   m_bState;
    double                         m_dFetchQueuedTime;
@@ -385,8 +391,8 @@ std::string SNEEZE::FILE::DiskKey (const std::string& sUrl)
    return HashKey (sUrl);
 }
 
-SNEEZE::FILE::FILE (ICACHE_IMPL* pICache_Impl, uint32_t nFileIx, const std::string& sUrl, const std::string& sHash, bool bCacheEnabled, const REQUEST& Request) :
-   m_pImpl (new Impl (this, pICache_Impl, nFileIx, sUrl, sHash, bCacheEnabled, Request))
+SNEEZE::FILE::FILE (ICACHE_IMPL* pICache_Impl, uint32_t nFileIx, const std::string& sUrl, const std::string& sHash, bool bCacheEnabled, const REQUEST& Request, const LOCAL_SCOPE* pLocal_Scope) :
+   m_pImpl (new Impl (this, pICache_Impl, nFileIx, sUrl, sHash, bCacheEnabled, Request, pLocal_Scope))
 {
 }
 
@@ -483,6 +489,7 @@ void SNEEZE::FILE::Listener (IFILE* pListener)
 const std::string&                                  SNEEZE::FILE::OpenHash          () const { return m_pImpl->m_sOpenHash; }
 bool                                                SNEEZE::FILE::CacheEnabled      () const { return m_pImpl->m_bCacheEnabled; }
 const SNEEZE::REQUEST&                              SNEEZE::FILE::Request           () const { return m_pImpl->m_Request; }
+const LOCAL_SCOPE*                                  SNEEZE::FILE::Local_Scope       () const { return m_pImpl->m_pLocal_Scope.get (); }
 eREQUEST_VERB                                       SNEEZE::FILE::Verb              () const { return m_pImpl->m_Request.eVerb; }
 bool                                                SNEEZE::FILE::IsCacheable       () const { return m_pImpl->IsCacheable (); }
 

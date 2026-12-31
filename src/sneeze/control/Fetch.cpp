@@ -13,6 +13,7 @@
 // limitations under the License.
 
 #include "Control.h"
+#include "network/LocalFile.h"
 #include <fstream>
 #include <filesystem>
 
@@ -396,6 +397,96 @@ bool AGENT::FETCH::Job ()
 // does that once after return.
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Execute_Local -- a file:// read, done here and never by curl. The job's
+// scope decides what may be read. The answer carries the status HTTP would
+// have given, so a caller written for the web reads it the same way.
+// ---------------------------------------------------------------------------
+
+void AGENT::FETCH::Execute_Local (JOB_FETCH* pJob_Fetch, FETCH_RESULT& result)
+{
+   const REQUEST&     Request = pJob_Fetch->Request ();
+   const LOCAL_SCOPE* pScope  = pJob_Fetch->Local_Scope ();
+
+   if (pScope == nullptr)
+      result.sError = "Local file access refused";
+   else if (Request.eVerb != kREQUEST_VERB_GET  &&  Request.eVerb != kREQUEST_VERB_HEAD)
+      result.sError = "Local files are read-only";
+   else
+   {
+      std::error_code ec;
+
+      std::filesystem::create_directories (std::filesystem::path (pJob_Fetch->Path_Temp ()).parent_path (), ec);
+
+      std::ofstream out (pJob_Fetch->Path_Temp (), std::ios::binary);
+
+      if (!out.is_open ())
+         result.sError = "Failed to open temp file";
+      else
+      {
+         FN_LOCAL_SINK fnSink;
+         uint64_t      nSize = 0;
+
+         if (Request.eVerb == kREQUEST_VERB_GET)
+         {
+            fnSink = [&out, pJob_Fetch] (const uint8_t* pData, size_t nChunk)
+            {
+               out.write (reinterpret_cast<const char*> (pData), static_cast<std::streamsize> (nChunk));
+
+               return out.good ()  &&  !pJob_Fetch->IsCancelled ();
+            };
+         }
+
+         eLOCAL_READ eRead = pScope->Read (pJob_Fetch->Url (), Request.nSizeMax, fnSink, nSize, result.sError);
+
+         out.close ();
+
+         if (pJob_Fetch->IsCancelled ())
+            result.sError.clear ();
+         else if (eRead == kLOCAL_READ_MISSING)
+         {
+            // A missing file answers 404, as a server would.
+            result.nHttpStatus = 404;
+            result.sError.clear ();
+
+            if (Request.bAnyStatus)
+            {
+               std::filesystem::rename (pJob_Fetch->Path_Temp (), pJob_Fetch->Path_Data (), ec);
+               result.bSuccess = !ec;
+            }
+         }
+         else if (eRead == kLOCAL_READ_OK)
+         {
+            result.nHttpStatus = 200;
+
+            if (!VerifyHash (pJob_Fetch->Path_Temp (), pJob_Fetch->Hash ()))
+               result.sError = "Hash mismatch";
+            else
+            {
+               std::filesystem::rename (pJob_Fetch->Path_Temp (), pJob_Fetch->Path_Data (), ec);
+
+               if (ec)
+                  result.sError = "Failed to store local file: " + ec.message ();
+               else
+               {
+                  std::string sType = LOCAL_SCOPE::ContentType (pJob_Fetch->Url ());
+
+                  if (!sType.empty ())
+                     result.mapRspHeaders["content-type"] = sType;
+
+                  result.mapRspHeaders["content-length"] = std::to_string (nSize);
+                  result.nSizeBytes = fnSink ? nSize : 0;
+                  result.bSuccess   = true;
+               }
+            }
+         }
+      }
+   }
+
+   if (!result.bSuccess  &&  !pJob_Fetch->IsCancelled ())
+      Engine ()->Log (IENGINE::kLOGLEVEL_Warning, "NETWORK", "Fetch failed for " + pJob_Fetch->Url () + " (" + (result.sError.empty () ? "HTTP " + std::to_string (result.nHttpStatus) : result.sError) + ")");
+}
+
 void AGENT::FETCH::Execute (JOB_FETCH* pJob_Fetch)
 {
    if (pJob_Fetch->IsFetch ())
@@ -405,7 +496,11 @@ void AGENT::FETCH::Execute (JOB_FETCH* pJob_Fetch)
       result.nSizeBytes  = 0;
       result.nHttpStatus = 0;
 
-      if (!pJob_Fetch->IsCancelled ())
+      if (!pJob_Fetch->IsCancelled ()  &&  LOCAL_SCOPE::IsFile (pJob_Fetch->Url ()))
+      {
+         Execute_Local (pJob_Fetch, result);
+      }
+      else if (!pJob_Fetch->IsCancelled ())
       {
          std::filesystem::create_directories (std::filesystem::path (pJob_Fetch->Path_Temp ()).parent_path ());
 
@@ -434,6 +529,16 @@ void AGENT::FETCH::Execute (JOB_FETCH* pJob_Fetch)
                WRITE_DATA write = { &out, Request.nSizeMax, 0, false };
 
                curl_easy_setopt (pCurl, CURLOPT_URL, pJob_Fetch->Url ().c_str ());
+
+               // curl speaks HTTP and HTTPS only, on the first request and on
+               // every redirect. Local files go through Execute_Local.
+#ifdef CURLOPT_PROTOCOLS_STR
+               curl_easy_setopt (pCurl, CURLOPT_PROTOCOLS_STR, "http,https");
+               curl_easy_setopt (pCurl, CURLOPT_REDIR_PROTOCOLS_STR, "http,https");
+#else
+               curl_easy_setopt (pCurl, CURLOPT_PROTOCOLS, CURLPROTO_HTTP | CURLPROTO_HTTPS);
+               curl_easy_setopt (pCurl, CURLOPT_REDIR_PROTOCOLS, CURLPROTO_HTTP | CURLPROTO_HTTPS);
+#endif
                curl_easy_setopt (pCurl, CURLOPT_WRITEFUNCTION, WriteCallback);
                curl_easy_setopt (pCurl, CURLOPT_WRITEDATA, &write);
 
@@ -484,25 +589,8 @@ void AGENT::FETCH::Execute (JOB_FETCH* pJob_Fetch)
                result.nHttpStatus = nHttpCode;
 
                // XHR treats any answered request as complete, so a caller that
-               // asked for that keeps a non-2xx body and status. A file://
-               // read has no HTTP status: curl reports 0 and CURLE_OK.
-               bool bHttp = false;
-               {
-                  const std::string& sUrl = pJob_Fetch->Url ();
-                  size_t nColon = sUrl.find (':');
-
-                  if (nColon != std::string::npos  &&  nColon > 0)
-                  {
-                     std::string sScheme = sUrl.substr (0, nColon);
-
-                     for (char& c : sScheme)
-                        c = static_cast<char> (std::tolower (static_cast<unsigned char> (c)));
-
-                     bHttp = (sScheme == "http"  ||  sScheme == "https");
-                  }
-               }
-
-               bool bStatusOk = (nHttpCode >= 200  &&  nHttpCode < 300)  ||  (Request.bAnyStatus  &&  nHttpCode > 0)  ||  (nCode == CURLE_OK  &&  nHttpCode == 0  &&  !bHttp);
+               // asked for that keeps a non-2xx body and status.
+               bool bStatusOk = (nHttpCode >= 200  &&  nHttpCode < 300)  ||  (Request.bAnyStatus  &&  nHttpCode > 0);
 
                if (pJob_Fetch->IsCancelled ())
                {

@@ -1,8 +1,11 @@
 # Network — Resource Fetching, Caching, and WebSockets
 
 The `network` module provides handle-based, type-agnostic resource fetching and
-caching. All fetched files persist on disk across restarts. Files with a
-cryptographic hash are additionally integrity-verified.
+caching. HTTP and HTTPS files persist on disk across restarts. Files with a
+cryptographic hash are additionally integrity-verified. A `file://` URL is never
+cached: each open reads the file again, and only a caller that was granted local
+access (`CACHE::File_Open` with `bLocal`) can read it, and only inside the
+context's folder (`LOCAL_SCOPE`).
 
 It also owns the engine's **WebSocket** support (`SOCKET`), which shares nothing
 with the fetch machinery beyond living on the same singleton — see
@@ -122,6 +125,11 @@ SNEEZE::FILE* pFile = pCache->File_Open (sUrl, nullptr);   // null listener
 
 - **CACHE::File_Open** — creates FILE, finds-or-creates ASSET (via NETWORK).
   With listener: implicit Attach triggers fetch. Without: passive open.
+  A `file://` URL is granted the context's `LOCAL_SCOPE` only when the caller
+  passes `bLocal` and the path is inside that folder. Any other local open still
+  gets a handle, and the fetch then fails. Local files use a unique disk key,
+  live in the transitory tree, and are read by `AGENT::FETCH::Execute_Local`,
+  never by curl. Writes (POST and the other non-GET/HEAD verbs) are refused.
 - **FILE::Close** — sets pending-close, calls Detach immediately. FILE stays in
   the cache's history for the inspector until also pending-clear.
 - **FILE::Clear** — inspector dismissal toggle. Fires OnNetworkFileDeleted.
@@ -239,7 +247,8 @@ Cache*). It is never scattered per container.
 
 Fetches are dispatched as `JOB_FETCH` jobs via `NETWORK::Queue_Post_Fetch` ->
 `ENGINE` -> `CONTROL` -> `POOL_QUEUE`. 16 `AGENT::FETCH` workers perform
-blocking curl downloads.
+blocking curl downloads for `http` and `https` only (`CURLOPT_PROTOCOLS_STR`).
+A `file://` job is read on the same workers by `Execute_Local`.
 
 All FILE notifications (OnFileReady/OnFileFailed) are asynchronous — even for
 cached files, delivered via notify-only JOB_FETCH jobs to prevent re-entrancy.
@@ -499,6 +508,7 @@ A payload in either direction is capped at `kSOCKETIO_PAYLOAD_MAX` (16 MB).
 | `Cache.cpp` | CACHE + Impl (file tier — File_Open/Close/Clear/Reset/Enum; forwards assets) |
 | `Asset.cpp` | ASSET + Impl + ASSET_FETCH (fetch lifecycle, FetchComplete) |
 | `File.cpp` | FILE + Impl (snapshots, path computation, dual-flag deletion) |
+| `LocalFile.h/.cpp` | LOCAL_SCOPE: the folder a context opened from a local file may read |
 | `Socket.cpp` | SOCKET + Impl (state machine) and SOCKET_HUB + Impl (asio io thread, websocketpp endpoints, TLS) |
 | `SocketIO.cpp` | SOCKETIO + Impl (sio::client, emit / emit-with-ack, on_any) |
 | `Network.h` | Private header — INETWORK_IMPL, ICACHE_IMPL (the FILE's single owner), ISOCKET_LINK, SOCKET_HUB, ASSET |

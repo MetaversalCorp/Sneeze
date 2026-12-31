@@ -252,6 +252,7 @@ namespace SNEEZE
       std::vector<uint8_t>                   m_aData;         // DEPS: the file's bytes, parked until m_aDep is read
       std::string                            m_sKey_Resource; // DEPS: the file's identity, for the resource it builds
       bool                                   m_bDep_Ready     = false;   // m_aDep is read; the next build uses it
+      bool                                   m_bLocal         = false;   // a local file its asker may read
       RESOURCE*                              m_pResource;     // DONE: one reference, handed on to its holds
       std::chrono::steady_clock::time_point  m_tpFailed;
    };
@@ -345,18 +346,21 @@ public:
          Resource_Free (pResource);
    }
 
-   const RESOURCE* Want (RESOURCE_HOLD& Hold, CACHE* pCache, const std::string& sUrl, eRESOURCE_READ eRead)
+   const RESOURCE* Want (RESOURCE_HOLD& Hold, CACHE* pCache, const std::string& sUrl, eRESOURCE_READ eRead, bool bLocal)
    {
       const RESOURCE*            pResult;
       std::vector<JOB_RESOURCE*> apJob;
 
-      if (Hold.pCache != pCache  ||  Hold.sUrl != sUrl  ||  Hold.eRead != eRead)
+      bLocal = bLocal  &&  UrlResolve::IsFile (sUrl);
+
+      if (Hold.pCache != pCache  ||  Hold.sUrl != sUrl  ||  Hold.eRead != eRead  ||  Hold.bLocal != bLocal)
       {
          Release (Hold);
 
          Hold.pCache = pCache;
          Hold.sUrl   = sUrl;
          Hold.eRead  = eRead;
+         Hold.bLocal = bLocal;
       }
 
       {
@@ -629,7 +633,7 @@ public:
       if (bOpen)
       {
          // The callback may run, on a fetch agent, before File_Open returns.
-         SNEEZE::FILE* pFile = pLoad->m_pCache->File_Open (pLoad->m_sUrl, pLoad);
+         SNEEZE::FILE* pFile = pLoad->m_pCache->File_Open (pLoad->m_sUrl, std::string (), REQUEST (), pLoad, pLoad->m_bLocal);
 
          {
             std::lock_guard<std::mutex> lock (m_mx);
@@ -856,6 +860,8 @@ public:
             pLoad->m_aData         = aData;
             pLoad->m_sKey_Resource = sKey;
 
+            bool bDep = true;
+
             for (const DEP::GLTF_EXTERNAL& Need : aNeed)
             {
                RESOURCE_LOAD::DEP Dep;
@@ -866,10 +872,21 @@ public:
                Dep.Hold.pCache  = pLoad->m_pCache;
                Dep.Hold.sUrl    = Dep.sUrl;
                Dep.Hold.eRead   = kRESOURCE_READ_BYTES;
-               pLoad->m_aDep.push_back (std::move (Dep));
+               Dep.Hold.bLocal  = pLoad->m_bLocal  &&  UrlResolve::IsFile (Dep.sUrl);
+
+               if (Dep.sUrl.empty ())
+                  bDep = false;
+               else
+                  pLoad->m_aDep.push_back (std::move (Dep));
             }
 
-            pLoad->m_eState = RESOURCE_LOAD::kSTATE_DEPS;
+            if (bDep)
+               pLoad->m_eState = RESOURCE_LOAD::kSTATE_DEPS;
+            else
+            {
+               Load_Fail (pLoad);
+               Deps_Release (pLoad);
+            }
          }
          else if (bBuild)
          {
@@ -951,6 +968,10 @@ private:
          {
             std::string sKey = Key_Load (Hold.pCache, Hold.sUrl, Hold.eRead);
 
+            // A refused asker never joins a granted one's load.
+            if (Hold.bLocal)
+               sKey = "local\n" + sKey;
+
             std::unordered_map<std::string, RESOURCE_LOAD*>::iterator it = m_umpLoad.find (sKey);
 
             if (it != m_umpLoad.end ()  &&  !Load_IsRetry (it->second, tpNow))
@@ -958,6 +979,7 @@ private:
             else
             {
                Hold.pLoad = new RESOURCE_LOAD (this, Hold.pCache, Hold.sUrl, Hold.eRead, sKey);
+               Hold.pLoad->m_bLocal = Hold.bLocal;
 
                m_apLoad.push_back (Hold.pLoad);
                m_umpLoad[sKey] = Hold.pLoad;
@@ -1075,7 +1097,12 @@ private:
          }
       }
 
-      return UrlResolve::Resolve (sBase, sEncoded);
+      std::string sUrl = UrlResolve::Resolve (sBase, sEncoded);
+
+      if (UrlResolve::IsLocal_From_Remote (sBase, sUrl))
+         sUrl.clear ();
+
+      return sUrl;
    }
 
    static std::string Key_Load (CACHE* pCache, const std::string& sUrl, eRESOURCE_READ eRead)
@@ -1396,7 +1423,7 @@ bool SNEEZE::RESOURCE_MANAGER::Initialize ()
    return true;
 }
 
-const SNEEZE::RESOURCE* SNEEZE::RESOURCE_MANAGER::Want          (RESOURCE_HOLD& Hold, CACHE* pCache, const std::string& sUrl, eRESOURCE_READ eRead)  { return m_pImpl->Want (Hold, pCache, sUrl, eRead); }
+const SNEEZE::RESOURCE* SNEEZE::RESOURCE_MANAGER::Want          (RESOURCE_HOLD& Hold, CACHE* pCache, const std::string& sUrl, eRESOURCE_READ eRead, bool bLocal)  { return m_pImpl->Want (Hold, pCache, sUrl, eRead, bLocal); }
 const SNEEZE::RESOURCE* SNEEZE::RESOURCE_MANAGER::Want_Retarget (RESOURCE_HOLD& Hold, const RESOURCE* pModel, const RESOURCE* pAnimation)           { return m_pImpl->Want_Retarget (Hold, pModel, pAnimation); }
 void                    SNEEZE::RESOURCE_MANAGER::Release       (RESOURCE_HOLD& Hold)                                                                {        m_pImpl->Release (Hold); }
 void                    SNEEZE::RESOURCE_MANAGER::Frame_End     ()                                                                                   {        m_pImpl->Frame_End (); }

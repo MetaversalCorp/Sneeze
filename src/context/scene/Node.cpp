@@ -16,6 +16,7 @@
 #include "Context.h"
 #include "ui/Ui_Panel.h"
 #include "control/Control.h"
+#include "network/LocalFile.h"
 #include "Sneeze.h"
 
 #include <atomic>
@@ -123,8 +124,15 @@ static std::string Resource_Url_Resolve (FABRIC* pFabric, RMAP::MAP::MAP_OBJECT*
       pMap_Object->GetPOD (Pod);
 
       if (Pod.Resource.sReference[0] != '\0'  &&  Pod.Type.bSubtype != 255)
-if (strncmp (Pod.Resource.sReference, "action:", 7) != 0) // TODO: REMOVE THIS TEMPORARY!!!
-         sUrl = pFabric->Resolve (Pod.Resource.sReference);
+      {
+         if (strncmp (Pod.Resource.sReference, "action:", 7) != 0) // TODO: REMOVE THIS TEMPORARY!!!
+         {
+            sUrl = pFabric->Resolve (Pod.Resource.sReference);
+
+            if (sUrl.empty ())
+               pFabric->Scene ()->Engine ()->Log (IENGINE::kLOGLEVEL_Warning, "NODE", std::string ("Resource refused: ") + Pod.Resource.sReference);
+         }
+      }
    }
 
    return sUrl;
@@ -240,11 +248,22 @@ public:
 
          if (Pod.Resource.sReference[0] != '\0'  &&  Pod.Type.bSubtype == 255)
          {
-            std::string sUrl = m_pFabric->Resolve (Pod.Resource.sReference);
-
-            if (!sUrl.empty ())
+            // The root fabric's one attachment carries the URL the context was
+            // opened with, which may be longer than sReference holds. The root
+            // fabric keeps it whole, and the scene spawns it even when it is
+            // refused, so the failure shows as an error page.
+            if (m_pFabric->Node_Attach () == nullptr)
+               m_pFabric->Scene ()->Fabric_Spawn (m_pNode, m_pFabric->Url ());
+            else
             {
-               m_pFabric->Scene ()->Fabric_Spawn (m_pNode, sUrl);
+               std::string sUrl = m_pFabric->Resolve (Pod.Resource.sReference);
+
+               if (!sUrl.empty ())
+               {
+                  m_pFabric->Scene ()->Fabric_Spawn (m_pNode, sUrl);
+               }
+               else
+                  m_pFabric->Scene ()->Engine ()->Log (IENGINE::kLOGLEVEL_Warning, "NODE", std::string ("Fabric refused: ") + Pod.Resource.sReference);
             }
          }
       }
@@ -559,11 +578,22 @@ public:
 
    bool Render (ENGINE* pEngine, int nWidth, int nHeight, float dDensity)
    {
-      bool bResult = false;
+      bool               bResult = false;
+      const LOCAL_SCOPE* pScope  = nullptr;
+      std::string        sUrl;
 
       EnsurePanel ();
       if (m_pPanel)
-         bResult = m_pPanel->Render (pEngine, nWidth, nHeight, dDensity);
+      {
+         if (m_pFabric)
+         {
+            sUrl = m_pFabric->Url ();
+            if (m_pFabric->IsLocal ())
+               pScope = m_pFabric->Scene ()->Context ()->Local_Scope ();
+         }
+
+         bResult = m_pPanel->Render (pEngine, nWidth, nHeight, dDensity, sUrl, pScope);
+      }
 
       return bResult;
    }

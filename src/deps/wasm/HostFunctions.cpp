@@ -201,6 +201,33 @@ static SCENE* Scene (void* pWasm_Store)
    return pContainer ? pContainer->Context ()->Scene () : nullptr;
 }
 
+// A fabric by index, for calls that act in its name: null unless the fabric
+// belongs to the caller's own container.
+static FABRIC* Fabric_Own (void* pWasm_Store, uint64_t twFabricIx)
+{
+   CONTAINER* pContainer = Container (pWasm_Store);
+   SCENE*     pScene     = Scene (pWasm_Store);
+   FABRIC*    pFabric    = pScene ? pScene->Fabric_Find (twFabricIx) : nullptr;
+
+   if (pFabric  &&  pFabric->Container () != pContainer)
+      pFabric = nullptr;
+
+   return pFabric;
+}
+
+// A fabric by index, for calls that read its contents: what a fabric loaded
+// from a local file holds stays inside its own container.
+static FABRIC* Fabric_Read (void* pWasm_Store, uint64_t twFabricIx)
+{
+   SCENE*  pScene  = Scene (pWasm_Store);
+   FABRIC* pFabric = pScene ? pScene->Fabric_Find (twFabricIx) : nullptr;
+
+   if (pFabric  &&  pFabric->IsLocal ()  &&  pFabric->Container () != Container (pWasm_Store))
+      pFabric = nullptr;
+
+   return pFabric;
+}
+
 static STREAM* Stream (void* pWasm_Store)
 {
    CONTAINER* pContainer = Container (pWasm_Store);
@@ -507,7 +534,7 @@ static int64_t Dispatch_Data (void* pWasm_Store, wasmtime_caller_t* pCaller, uin
       if (payload.Exact ())
       {
          std::string sPath   = ReadWasmString (pCaller, nPathOff, nPathLen);
-         FABRIC*     pFabric = pScene->Fabric_Find (twFabricIx);
+         FABRIC*     pFabric = Fabric_Read (pWasm_Store, twFabricIx);
          MSF*        pMsf    = pFabric ? pFabric->Msf () : nullptr;
 
          if (pMsf)
@@ -579,7 +606,7 @@ static int64_t Dispatch_Services (void* pWasm_Store, wasmtime_caller_t* pCaller,
       if (payload.Exact ())
       {
          std::string sName   = ReadWasmString (pCaller, nNameOff, nNameLen);
-         FABRIC*     pFabric = pScene->Fabric_Find (twFabricIx);
+         FABRIC*     pFabric = Fabric_Read (pWasm_Store, twFabricIx);
          MSF*        pMsf    = pFabric ? pFabric->Msf () : nullptr;
 
          if (pMsf)
@@ -754,7 +781,7 @@ static int64_t Dispatch_Fabric (void* pWasm_Store, wasmtime_caller_t* pCaller, u
 
             if (payload.Exact ())
             {
-               FABRIC* pFabric = pScene->Fabric_Find (twFabricIx);
+               FABRIC* pFabric = Fabric_Own (pWasm_Store, twFabricIx);
 
                if (pFabric  &&  nSvcLen == static_cast<int32_t> (sizeof (SNEEZE_ABI_MAP_SERVICE)))
                {
@@ -780,7 +807,7 @@ static int64_t Dispatch_Fabric (void* pWasm_Store, wasmtime_caller_t* pCaller, u
             if (payload.Exact ())
             {
                std::string sName   = ReadWasmString (pCaller, nNameOff, nNameLen);
-               FABRIC*     pFabric = pScene->Fabric_Find (twFabricIx);
+               FABRIC*     pFabric = Fabric_Own (pWasm_Store, twFabricIx);
                MSF*        pMsf    = pFabric ? pFabric->Msf () : nullptr;
 
                if (pMsf)
@@ -808,7 +835,7 @@ static int64_t Dispatch_Fabric (void* pWasm_Store, wasmtime_caller_t* pCaller, u
             if (payload.Exact ())
             {
                std::string sPath   = ReadWasmString (pCaller, nPathOff, nPathLen);
-               FABRIC*     pFabric = pScene->Fabric_Find (twFabricIx);
+               FABRIC*     pFabric = Fabric_Own (pWasm_Store, twFabricIx);
                MSF*        pMsf    = pFabric ? pFabric->Msf () : nullptr;
 
                if (pMsf)
@@ -1634,17 +1661,20 @@ static int64_t Dispatch_Network (void* pWasm_Store, wasmtime_caller_t* pCaller, 
          // Packed layout is 28 bytes; wasm32 aligns the trailing i32 group to 32.
          if (payload.ExactOrAlign ()  &&  eVerb >= kREQUEST_VERB_GET  &&  eVerb <= kREQUEST_VERB_HEAD)
          {
-            SCENE*  pScene  = Scene (pWasm_Store);
-            FABRIC* pFabric = pScene ? pScene->Fabric_Find (twFabricIx) : nullptr;
+            FABRIC* pFabric = Fabric_Own (pWasm_Store, twFabricIx);
 
             if (pFabric)
             {
                // Relative to the fabric that asked, exactly like a node's
                // resource or a module URL.
-               std::string sUrl  = pFabric->Resolve (ReadWasmString (pCaller, nUrlOff, nUrlLen));
-               std::string sHash = ReadWasmString (pCaller, nHashOff, nHashLen);
+               std::string sReference = ReadWasmString (pCaller, nUrlOff, nUrlLen);
+               std::string sUrl       = pFabric->Resolve (sReference);
+               std::string sHash      = ReadWasmString (pCaller, nHashOff, nHashLen);
 
-               nResult = static_cast<int64_t> (pNetwork->Request_Open (pStore, twFabricIx, static_cast<eREQUEST_VERB> (eVerb), sUrl, sHash));
+               if (sUrl.empty ()  &&  !sReference.empty ())
+                  Stream (pWasm_Store)->Warn ("Local file access refused: " + sReference);
+
+               nResult = static_cast<int64_t> (pNetwork->Request_Open (pStore, twFabricIx, static_cast<eREQUEST_VERB> (eVerb), sUrl, sHash, pFabric->IsLocal ()));
             }
          }
       }
@@ -1676,8 +1706,7 @@ static int64_t Dispatch_Network (void* pWasm_Store, wasmtime_caller_t* pCaller, 
 
          if (payload.ExactOrAlign ())
          {
-            SCENE*     pScene     = Scene (pWasm_Store);
-            FABRIC*    pFabric    = pScene ? pScene->Fabric_Find (twFabricIx) : nullptr;
+            FABRIC*    pFabric    = Fabric_Own (pWasm_Store, twFabricIx);
             CONTAINER* pContainer = Container (pWasm_Store);
 
             if (pFabric  &&  pContainer)

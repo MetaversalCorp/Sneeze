@@ -237,6 +237,8 @@ management, node tree ownership, and child fabric linkage.
 | `Msf()` | Parsed MSF object (non-owning — SCENE creates and deletes) |
 | `Url()` | Source URL |
 | `FabricIx()` | Scene-global fabric index |
+| `Resolve()` | Reference resolved against `Url()`. Empty when the result is a `file://` URL this fabric may not read |
+| `IsLocal()` | True when this fabric may read local files: the context was opened from a local file, this fabric was loaded from one in that folder, and so was every fabric above it |
 
 The root fabric is an ordinary FABRIC, distinguished only by having no MSF and
 the synthetic root container. SCENE (not the fabric) builds and owns its root
@@ -251,6 +253,9 @@ assigns the 3D payload.
 
 When a MAP_OBJECT with bSubtype == 255 (attachment point) is initialized, NODE
 delegates to `SCENE::Fabric_Spawn()` to begin the async fabric loading process.
+The root fabric's one attachment spawns from the root fabric's whole URL, which
+may be longer than the 128-byte `sReference` field. A child attachment uses
+`FABRIC::Resolve`; a refused local URL is logged and not spawned.
 On destruction, NODE closes its child nodes through its owning fabric's
 CONTAINER (`m_pFabric->Container()->Node_Close(...)`) and calls
 `SCENE::Fabric_Close()` for any attached fabric.
@@ -263,7 +268,8 @@ spawning the child fabric. This lets the same system be either an attachment
 
 A node never opens its resource. When its MAP_OBJECT carries a non-empty
 `Resource.sReference`, the node records it resolved against its fabric
-(`Resource_Url`, fixed at construction) and nothing more. The compositor asks
+(`Resource_Url`, fixed at construction) and nothing more. A local URL the
+fabric may not read leaves `Resource_Url` empty. The compositor asks
 the engine's `RESOURCE_MANAGER` for it once the node is big enough to draw,
 through the node's container cache, and the manager decides what it is **by
 content** (a 3D Tiles tileset JSON becomes a tileset the compositor walks by

@@ -29,6 +29,7 @@ namespace Rml
 namespace SNEEZE
 {
    class ENGINE;
+   class LOCAL_SCOPE;
 
    namespace DEP
    {
@@ -57,7 +58,7 @@ namespace SNEEZE
          // Lazily creates the RmlUi context/document on the first call. Runs on
          // a RESOURCE agent. Re-rasterizes only when dirty, so calling every
          // frame is cheap. Returns true if Pixels() is valid.
-         bool Render (ENGINE* pEngine, int nWidth, int nHeight, float dDensity);
+         bool Render (ENGINE* pEngine, int nWidth, int nHeight, float dDensity, const std::string& sUrl_Fabric = std::string (), const LOCAL_SCOPE* pLocal_Scope = nullptr);
 
          // Pointer sample in raster pixels, origin at the top left. A negative
          // coordinate means the pointer left the quad. Must be called on the
@@ -89,6 +90,8 @@ namespace SNEEZE
          CLICK*                m_pClick;
          std::string           m_sSource;
          std::string           m_sName;
+         std::string           m_sUrl_Fabric;
+         const LOCAL_SCOPE*    m_pLocal_Scope;
          std::string           m_sClick;
          std::vector<uint8_t>  m_aStraight;
          std::vector<uint8_t>  m_aStraight_Draw;

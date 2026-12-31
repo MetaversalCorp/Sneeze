@@ -421,7 +421,8 @@ namespace SNEEZE
 
          // --- Requests (guest thread, inside a Call) ---
 
-         uint64_t Request_Open        (WASM_STORE* pStore, uint64_t twFabricIx, eREQUEST_VERB eVerb, const std::string& sUrl, const std::string& sHash);
+         // bLocal is whether the asking fabric may read local files.
+         uint64_t Request_Open        (WASM_STORE* pStore, uint64_t twFabricIx, eREQUEST_VERB eVerb, const std::string& sUrl, const std::string& sHash, bool bLocal = false);
          bool     Request_Header_Set  (WASM_STORE* pStore, uint64_t twRequestIx, const std::string& sName, const std::string& sValue);
          bool     Request_Timeout_Set (WASM_STORE* pStore, uint64_t twRequestIx, int32_t nMilli);
          bool     Request_Send        (WASM_STORE* pStore, uint64_t twRequestIx, CACHE* pCache, const uint8_t* pBody, size_t nBody);
@@ -593,6 +594,7 @@ namespace SNEEZE
             std::string                                     sHash;
             int32_t                                         eState;
             bool                                            bAbort;
+            bool                                            bLocal = false;
 
             // The snapshot, filled once by Request_Complete.
             long                                            nHttpStatus;

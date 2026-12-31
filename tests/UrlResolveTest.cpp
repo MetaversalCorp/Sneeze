@@ -37,6 +37,21 @@ static void Check (const char* sBase, const char* sRef, const char* sExpect)
    }
 }
 
+static void CheckBool (const char* sLabel, bool bGot, bool bExpect)
+{
+   g_nTests++;
+
+   if (bGot == bExpect)
+   {
+      g_nPassed++;
+      printf ("  PASS: %s\n", sLabel);
+   }
+   else
+   {
+      printf ("  FAIL: %s (got %s, expected %s)\n", sLabel, bGot ? "true" : "false", bExpect ? "true" : "false");
+   }
+}
+
 static void CheckTile (const char* sBase, const char* sRef, const char* sExpect)
 {
    std::string sGot = SNEEZE::UrlResolve::Resolve_Tile (sBase, sRef);
@@ -143,6 +158,21 @@ int RunUrlTests (int nArgc, char** aArgv)
    Check ("",          "d.msf",     "d.msf");
    Check ("file.msf",  "d.msf?a=1", "d.msf?a=1");
    Check ("C:/x/y",    "C:/z",      "C:/z");
+
+   printf ("\n--- file URLs ---\n");
+   CheckBool ("IsFile file:///C:/a.msf", SNEEZE::UrlResolve::IsFile ("file:///C:/a.msf"), true);
+   CheckBool ("IsFile FILE://server/share/a.msf", SNEEZE::UrlResolve::IsFile ("FILE://server/share/a.msf"), true);
+   CheckBool ("IsFile https", SNEEZE::UrlResolve::IsFile ("https://h.com/a.msf"), false);
+   CheckBool ("IsFile empty", SNEEZE::UrlResolve::IsFile (""), false);
+   CheckBool ("remote names local", SNEEZE::UrlResolve::IsLocal_From_Remote ("https://h.com/a.gltf", "file:///C:/secret.bin"), true);
+   CheckBool ("local names local", SNEEZE::UrlResolve::IsLocal_From_Remote ("file:///C:/a/b.gltf", "file:///C:/a/c.bin"), false);
+   CheckBool ("remote names remote", SNEEZE::UrlResolve::IsLocal_From_Remote ("https://h.com/a.gltf", "https://h.com/c.bin"), false);
+   Check ("file:///C:/folder/scene.msf", "model.glb", "file:///C:/folder/model.glb");
+   Check ("file:///C:/folder/scene.msf", "../other.glb", "file:///C:/other.glb");
+   Check ("file:///C:/My%20Folder/scene.msf", "tex.png", "file:///C:/My%20Folder/tex.png");
+   Check ("file://server/share/folder/scene.msf", "child.msf", "file://server/share/folder/child.msf");
+   Check ("file:///C:/folder/scene.msf", "https://cdn.example/a.wasm", "https://cdn.example/a.wasm");
+   Check ("https://h.com/a/b.msf", "file:///C:/x.msf", "file:///C:/x.msf");
 
    printf ("\n========================================\n");
    printf ("URL Tests: %d/%d passed\n", g_nPassed, g_nTests);

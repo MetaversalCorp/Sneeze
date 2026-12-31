@@ -13,6 +13,7 @@
 // limitations under the License.
 
 #include "Network.h"
+#include "LocalFile.h"
 
 #include <openssl/evp.h>
 
@@ -606,6 +607,8 @@ public:
             Request_Save (Request.aBody);
 
             auto* pJob = new ASSET_FETCH (m_pAsset, m_sUrl, Pathname (kASSET_EXT_TEMP), Pathname (kASSET_EXT_DATA), m_sHash, Request);
+
+            pJob->Local_Scope (LOCAL_SCOPE::Share (pFile->Local_Scope ()));
 
             m_pAsset_Fetch = pJob;
             m_pINetwork_Impl->Queue_Post_Fetch (pJob);

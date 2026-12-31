@@ -15,6 +15,7 @@
 #include "ui/Ui_Panel.h"
 #include "ui/Ui_Context.h"
 #include "ui/Ui_Render.h"
+#include "ui/Ui_File.h"
 
 #include <RmlUi/Core.h>
 #include <RmlUi/Core/Context.h>
@@ -131,6 +132,7 @@ UI_PANEL::UI_PANEL ()
    , m_pClick (nullptr)
    , m_sSource (szDEFAULT_DOC)
    , m_sName ("panel" + std::to_string (s_nPanelSeq.fetch_add (1)))
+   , m_pLocal_Scope (nullptr)
    , m_nWidth (0)
    , m_nHeight (0)
    , m_dDensity (0.0f)
@@ -215,6 +217,8 @@ std::string UI_PANEL::Pointer (int nX, int nY, bool bDown, bool bUp)
    std::string sClick;
    m_sClick.clear ();
 
+   Ui_File_Bind (m_sUrl_Fabric, m_pLocal_Scope);
+
    if (m_pRmlContext  &&  m_pDocument)
    {
       if (nX < 0  ||  nY < 0)
@@ -258,6 +262,8 @@ std::string UI_PANEL::Pointer (int nX, int nY, bool bDown, bool bUp)
       }
    }
 
+   Ui_File_Unbind ();
+
    return sClick;
 }
 
@@ -289,13 +295,17 @@ bool UI_PANEL::EnsureDocument ()
    return bResult;
 }
 
-bool UI_PANEL::Render (ENGINE* pEngine, int nWidth, int nHeight, float dDensity)
+bool UI_PANEL::Render (ENGINE* pEngine, int nWidth, int nHeight, float dDensity, const std::string& sUrl_Fabric, const LOCAL_SCOPE* pLocal_Scope)
 {
    SNEEZE::ENGINE::UI_GUARD uiGuard;   // serialize process-global RmlUi access
 
    bool bResult = false;
 
-   m_pEngine = pEngine;
+   m_pEngine       = pEngine;
+   m_sUrl_Fabric   = sUrl_Fabric;
+   m_pLocal_Scope  = pLocal_Scope;
+
+   Ui_File_Bind (m_sUrl_Fabric, m_pLocal_Scope);
 
    if (dDensity < 1.0f)
       dDensity = 1.0f;
@@ -397,6 +407,8 @@ bool UI_PANEL::Render (ENGINE* pEngine, int nWidth, int nHeight, float dDensity)
          }
       }
    }
+
+   Ui_File_Unbind ();
 
    return bResult;
 }

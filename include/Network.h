@@ -21,6 +21,7 @@ namespace SNEEZE
    class INETWORK_IMPL;
    class ICACHE_IMPL;
    class CONTAINER;
+   class LOCAL_SCOPE;
 
    // ---------------------------------------------------------------------------
    // Network enums and interfaces
@@ -115,7 +116,7 @@ namespace SNEEZE
    class FILE
    {
    public:
-      FILE (ICACHE_IMPL* pICache_Impl, uint32_t nFileIx, const std::string& sUrl, const std::string& sHash, bool bCacheEnabled, const REQUEST& Request);
+      FILE (ICACHE_IMPL* pICache_Impl, uint32_t nFileIx, const std::string& sUrl, const std::string& sHash, bool bCacheEnabled, const REQUEST& Request, const LOCAL_SCOPE* pLocal_Scope = nullptr);
       ~FILE ();
 
       // Disk key of a cacheable GET of sUrl: the same key FILE uses for that URL.
@@ -184,6 +185,7 @@ namespace SNEEZE
       const std::string& OpenHash  () const;
       bool               CacheEnabled () const;
       const REQUEST&     Request      () const;
+      const LOCAL_SCOPE* Local_Scope  () const;   // set only for a file:// URL its opener may read
 
       // --- Lifecycle ---
 
@@ -255,6 +257,11 @@ namespace SNEEZE
       FILE* File_Open (const std::string& sUrl, IFILE* pListener);
       FILE* File_Open (const std::string& sUrl, const std::string& sHash, uint32_t nAssetIx = 0, IFILE* pListener = nullptr);
       FILE* File_Open (const std::string& sUrl, const std::string& sHash, const REQUEST& Request, IFILE* pListener);
+
+      // A file:// URL fails unless it is opened here with bLocal, which only a
+      // fabric that may read local files passes (FABRIC::IsLocal). The read is
+      // held to the context's folder, is never cached, and refuses writes.
+      FILE* File_Open (const std::string& sUrl, const std::string& sHash, const REQUEST& Request, IFILE* pListener, bool bLocal);
 
       void  File_Enum (IENUM_FILE* pEnum);
 

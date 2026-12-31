@@ -271,7 +271,7 @@ void WASM_NETWORK::Entry_Drop (size_t nEntry, std::vector<SNEEZE::FILE*>& apClos
 // as XHR opens before it sends.
 // ---------------------------------------------------------------------------
 
-uint64_t WASM_NETWORK::Request_Open (WASM_STORE* pStore, uint64_t twFabricIx, eREQUEST_VERB eVerb, const std::string& sUrl, const std::string& sHash)
+uint64_t WASM_NETWORK::Request_Open (WASM_STORE* pStore, uint64_t twFabricIx, eREQUEST_VERB eVerb, const std::string& sUrl, const std::string& sHash, bool bLocal)
 {
    uint64_t twRequestIx = 0;
 
@@ -292,6 +292,7 @@ uint64_t WASM_NETWORK::Request_Open (WASM_STORE* pStore, uint64_t twFabricIx, eR
       Entry.sHash              = sHash;
       Entry.eState             = kSNEEZE_ABI_REQUEST_STATE_IDLE;
       Entry.bAbort             = false;
+      Entry.bLocal             = bLocal;
       Entry.nHttpStatus        = 0;
       Entry.nSizeBytes         = 0;
       Entry.bCached            = false;
@@ -368,6 +369,7 @@ bool WASM_NETWORK::Request_Send (WASM_STORE* pStore, uint64_t twRequestIx, CACHE
    std::string sUrl;
    std::string sHash;
    LISTENER*   pListener = nullptr;
+   bool        bLocal    = false;
 
    {
       std::lock_guard<std::mutex> guard (m_mxNetwork);
@@ -388,6 +390,7 @@ bool WASM_NETWORK::Request_Send (WASM_STORE* pStore, uint64_t twRequestIx, CACHE
          sUrl      = Entry.sUrl;
          sHash     = Entry.sHash;
          pListener = Entry.pListener;
+         bLocal    = Entry.bLocal;
 
          bResult = true;
       }
@@ -395,7 +398,7 @@ bool WASM_NETWORK::Request_Send (WASM_STORE* pStore, uint64_t twRequestIx, CACHE
 
    if (bResult)
    {
-      SNEEZE::FILE* pFile = pCache->File_Open (sUrl, sHash, Request, pListener);
+      SNEEZE::FILE* pFile = pCache->File_Open (sUrl, sHash, Request, pListener, bLocal);
 
       std::lock_guard<std::mutex> guard (m_mxNetwork);
 

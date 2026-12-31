@@ -1882,7 +1882,7 @@ static const RESOURCE* Resource_Want (VIEWPORT::COMPOSITOR_STATE& rState, RESOUR
    FABRIC*         pFabric    = pNode->Fabric ();
    CONTAINER*      pContainer = pFabric ? pFabric->Container () : nullptr;
    RESOURCE_HOLD&  Hold       = rState.m_mapHold[qwKey];
-   const RESOURCE* pResource  = pResource_Manager->Want (Hold, pContainer ? pContainer->Cache () : nullptr, sUrl, eRead);
+   const RESOURCE* pResource  = pResource_Manager->Want (Hold, pContainer ? pContainer->Cache () : nullptr, sUrl, eRead, pFabric  &&  pFabric->IsLocal ());
 
    Hold.nFrame = rState.m_nFrame;
 
@@ -2427,6 +2427,7 @@ struct TILE_QUERY
    VIEWPORT::COMPOSITOR_STATE*            pState;
    RESOURCE_MANAGER*                      pManager;
    CACHE*                                 pCache;
+   bool                                   bLocal;
    TILE_HOLD_MAP*                         pmapHold;
    std::chrono::steady_clock::time_point  tpNow;
    std::vector<TILE_CANDIDATE>            aCandidate;
@@ -2476,7 +2477,7 @@ static eTILESET_CONTENT Tile_Content (const std::string& sUrl, double dPriority,
    if (it != pQuery->pmapHold->end ())
    {
       VIEWPORT::COMPOSITOR_STATE::TILE_HOLD& Tile      = it->second;
-      const RESOURCE*                        pResource = Tile.Hold.pResource ? Tile.Hold.pResource : pQuery->pManager->Want (Tile.Hold, pQuery->pCache, sUrl, kRESOURCE_READ_TILE);
+      const RESOURCE*                        pResource = Tile.Hold.pResource ? Tile.Hold.pResource : pQuery->pManager->Want (Tile.Hold, pQuery->pCache, sUrl, kRESOURCE_READ_TILE, pQuery->bLocal);
 
       // A prefetched sibling is kept loading but is not on screen. It still
       // counts against the load slots; tiles in view take those slots first.
@@ -2686,6 +2687,7 @@ static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset
    Query.pState   = &rState;
    Query.pManager = pResource_Manager;
    Query.pCache   = pContainer ? pContainer->Cache () : nullptr;
+   Query.bLocal   = pFabric  &&  pFabric->IsLocal ()  &&  UrlResolve::IsFile (pNode->Resource_Url ());
    Query.pmapHold = &mapHold;
    Query.tpNow    = std::chrono::steady_clock::now ();
    Query.pRenderer = pRenderer;
@@ -2700,7 +2702,7 @@ static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset
       RESOURCE_HOLD& Hold = Entry.second.Hold;
 
       if (Hold.pResource == nullptr  &&  Hold.nFrame != rState.m_nFrame)
-         pResource_Manager->Want (Hold, Query.pCache, Entry.first, kRESOURCE_READ_TILE);
+         pResource_Manager->Want (Hold, Query.pCache, Entry.first, kRESOURCE_READ_TILE, Query.bLocal);
       // A sibling asked this frame is still loading even though it does not
       // stamp nFrame. A load the selection has turned away from keeps an
       // older tpAsked and does not take a slot.
@@ -2716,7 +2718,7 @@ static void Tileset_Emit (const MODEL_BUILD& Model_Build, const TILESET& Tileset
       {
          VIEWPORT::COMPOSITOR_STATE::TILE_HOLD& Tile = mapHold[Candidate.sUrl];
 
-         pResource_Manager->Want (Tile.Hold, Query.pCache, Candidate.sUrl, kRESOURCE_READ_TILE);
+         pResource_Manager->Want (Tile.Hold, Query.pCache, Candidate.sUrl, kRESOURCE_READ_TILE, Query.bLocal);
          Tile.tpAsked = Query.tpNow;
          if (Candidate.dPriority < TILESET_SIBLING_PRIORITY)
             Tile.Hold.nFrame = rState.m_nFrame;
@@ -2967,7 +2969,7 @@ static void External_Emit (NODE* pNode, const GLTF_RENDER_MODEL* pModel, const D
                   bCycle = true;
             }
 
-            if (!bCycle  &&  !sUrl.empty ())
+            if (!bCycle  &&  !sUrl.empty ()  &&  !UrlResolve::IsLocal_From_Remote (sBase, sUrl))
             {
                const bool bHeld = rState.m_mapHold_External.count (pNode) != 0  &&  rState.m_mapHold_External.find (pNode)->second.count (sUrl) != 0;
                bool       bAsk  = !draw.bVolume  ||  draw.dRadius <= 0.0;
@@ -2986,7 +2988,7 @@ static void External_Emit (NODE* pNode, const GLTF_RENDER_MODEL* pModel, const D
                   nBudget--;
 
                   RESOURCE_HOLD&  Hold      = rState.m_mapHold_External[pNode][sUrl];
-                  const RESOURCE* pResource = pResource_Manager->Want (Hold, pCache, sUrl, kRESOURCE_READ_CONTENT);
+                  const RESOURCE* pResource = pResource_Manager->Want (Hold, pCache, sUrl, kRESOURCE_READ_CONTENT, pFabric  &&  pFabric->IsLocal ());
 
                   Hold.nFrame = rState.m_nFrame;
 

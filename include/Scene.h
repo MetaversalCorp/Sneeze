@@ -195,7 +195,14 @@ namespace SNEEZE
       uint64_t           FabricIx       () const;
       MSF*               Msf            () const;
       const std::string& Url            () const;
+      // Resolves a reference against this fabric's URL. Empty when the result
+      // is a local file this fabric may not read.
       std::string        Resolve        (const std::string& sReference) const;
+
+      // True when this fabric may read local files: it was itself loaded from
+      // one, in a context opened from a local file, and so was every fabric
+      // above it.
+      bool               IsLocal        () const;
 
       // The PERFORMANCE (monotonic) origin, captured at fabric load - the SDK's
       // per-fabric analog of performance.timeOrigin. Steady is the monotonic

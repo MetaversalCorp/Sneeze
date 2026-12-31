@@ -13,13 +13,16 @@
 // limitations under the License.
 
 #include "ui/Ui_Render.h"
+#include "ui/Ui_File.h"
 #include "camera/Capture.h"
 
 #include "stb/stb_image.h"
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <utility>
+#include <vector>
 
 using namespace SNEEZE::DEP;
 
@@ -221,7 +224,16 @@ Rml::TextureHandle UI_RENDER::LoadTexture (Rml::Vector2i& vDimensions, const Rml
       int nWidth   = 0;
       int nHeight  = 0;
       int nChannel = 0;
-      stbi_uc* pData = stbi_load (sSource.c_str (), &nWidth, &nHeight, &nChannel, 4);
+      std::vector<uint8_t> aFile;
+      stbi_uc* pData = nullptr;
+
+      // Panel images come from the bound fabric's local folder, never from an
+      // arbitrary disk path. camera:// is handled above. A web fabric has no
+      // local folder, so its panel images stay unloaded, as they were when
+      // stbi_load could not fetch https.
+      if (Ui_File_Read (sSource, aFile)  &&  !aFile.empty ())
+         pData = stbi_load_from_memory (aFile.data (), static_cast<int> (aFile.size ()), &nWidth, &nHeight, &nChannel, 4);
+
       if (pData)
       {
          TEXTURE texture;
