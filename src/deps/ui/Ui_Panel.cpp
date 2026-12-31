@@ -288,9 +288,13 @@ void UI_PANEL::Keystroke (const KEYSTROKE& Keystroke)
 
       if (m_pRmlContext  &&  m_pDocument)
       {
+         Ui_File_Bind (m_sUrl_Fabric, m_pLocal_Scope);
+
          UI_TYPING::Apply (m_pRmlContext, Keystroke);
          Field_Update ();
          m_bDirty = true;
+
+         Ui_File_Unbind ();
       }
    }
 }
@@ -301,9 +305,13 @@ void UI_PANEL::Blur ()
 
    if (m_pRmlContext  &&  m_pDocument)
    {
+      Ui_File_Bind (m_sUrl_Fabric, m_pLocal_Scope);
+
       UI_TYPING::Blur (m_pRmlContext);
       Field_Update ();
       m_bDirty = true;
+
+      Ui_File_Unbind ();
    }
 }
 
