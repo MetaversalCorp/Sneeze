@@ -65,6 +65,7 @@ namespace SNEEZE
       void BoundingBoxOverlay (bool bEnable) override;
       void SubmitPanels  (const std::vector<PANEL_DATA>&  aPanel_Data)  override;
       void SubmitMeshes  (const std::vector<MESH_DATA>&   aMesh_Data)   override;
+      void Hud           (HUD* pHud) override { m_pHud = pHud; }
       void LoadElapsed   (double dSeconds) override { m_dLoadElapsed = dSeconds; }
       void DisplayElapsed (double dSeconds) override { m_dLastDisplaySeconds = dSeconds; }
       bool Mesh_Streaming () const override { return m_nPendingUnique > 0  ||  m_nPendingInstance > 0; }
@@ -73,6 +74,7 @@ namespace SNEEZE
       void EndFrame      () override;
 
       void InvalidateScene () override;
+      void Scene_Release   () override;
 
       const uint32_t* GetFrameBuffer () const override;
       int GetWidth () const override;
@@ -83,6 +85,7 @@ namespace SNEEZE
 
       double GetLastSubmitSeconds () const override { return m_dLastSubmitSeconds; }
       double GetLastRenderSeconds () const override { return m_dLastRenderSeconds; }
+      double GetLastGpuSeconds    () const override { return m_dLastGpuSeconds; }
       bool   LastPresented        () const override { return m_bLastPresented; }
 
       // Defined in AnariRenderer.cpp. Nested entries are named by file-local
@@ -136,7 +139,15 @@ namespace SNEEZE
       SCENE_LIGHT m_Ambient;
       SCENE_LIGHT m_Directional;
 
+      // The HUD asked for, and this device's drawing of it: made the first time
+      // one is asked for, and kept, out of the frame, while none is.
+      HUD*          m_pHud;
+      HUD::DISPLAY* m_pHud_Display;
+      bool          m_bHud_Attached;
+      bool          m_bOverlay;   // the device can draw a second world over a frame's first
+
       void ReleaseScene      ();
+      void Hud_Update        ();
       void DrainRetired      ();
       void BuildScene        (const std::vector<BOX_DATA>& aBox_Data, const std::vector<PANEL_DATA>& aPanel_Data, const std::vector<MESH_DATA>& aMesh_Data);
       void UpdateScene       (const std::vector<BOX_DATA>& aBox_Data, const std::vector<PANEL_DATA>& aPanel_Data, const std::vector<MESH_DATA>& aMesh_Data);
@@ -150,6 +161,7 @@ namespace SNEEZE
       size_t m_nPendingInstance;
       double m_dLastSubmitSeconds;
       double m_dLastRenderSeconds;
+      double m_dLastGpuSeconds;
       bool   m_bLastPresented;
       bool   m_bPresentAfterCreate;
       bool   m_bSkinCreateLast;

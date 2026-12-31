@@ -164,6 +164,9 @@ namespace SNEEZE
    // Owns: state machine, frame mutex, destroy synchronization.
    // Lifecycle: Create -> Ready -> Setup/Render/Present (loop) -> Destroy.
    // Cancel() blocks until the compositor thread completes destruction.
+   //
+   // One made for a DESKTOP has no viewport and starts at Destroy: it is how the
+   // renderer a DESKTOP keeps is destroyed on the thread that made it.
    // ========================================================================
 
    class JOB_COMPOSITOR : public IJOB
@@ -178,9 +181,11 @@ namespace SNEEZE
       };
 
       explicit JOB_COMPOSITOR (VIEWPORT* pViewport);
+      explicit JOB_COMPOSITOR (DESKTOP* pDesktop);
 
       eSTATE    State    () const;
       VIEWPORT* Viewport () const;
+      DESKTOP*  Desktop  () const;
 
       void Return (eSTATE eState);
 
@@ -205,6 +210,7 @@ namespace SNEEZE
 
    private:
       VIEWPORT*                   m_pViewport;
+      DESKTOP*                    m_pDesktop;
       eSTATE                      m_eState;
       bool                        m_bBusy;
 

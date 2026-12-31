@@ -586,6 +586,9 @@ panels, not just within one: tearing down and rebuilding a panel node builds a
 new `UI_PANEL`, and a per-panel counter would restart and make that new raster
 look like one already uploaded.
 
+The compositor passes the pointer and the keyboard to a panel through its node:
+`NODE::Pointer`, `Keystroke`, `Blur`, `Field` and `Cursor`.
+
 WASM modules create a panel node in one call via the `Scene` host function
 `Node_Panel(twParentIx, objPtr, objLen, srcPtr, srcLen) -> twObjectIx`: it reads
 an `RMCOBJECT` (forcing its class to `MAP_OBJECT_CLASS_PANEL`), creates the child

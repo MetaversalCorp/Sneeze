@@ -44,6 +44,7 @@
 // ------------------------------------------------------------------------------------------------------------------------------------------------------
 
 #include "AnariRenderer.h"
+#include "hud/HudDisplay.h"
 #include "scene/RmcObject.h"
 #include "ui/Ui_Context.h"
 #include <anari/anari.h>
@@ -582,6 +583,10 @@ RENDERER::ANARI::ANARI (ENGINE* pEngine, const std::string& sLibrary) :
    m_bSceneDirty        (false),
    m_bLightingDirty     (false),
    m_bBoundingBoxOverlay (false),
+   m_pHud                (nullptr),
+   m_pHud_Display        (nullptr),
+   m_bHud_Attached       (false),
+   m_bOverlay            (false),
    m_dLoadElapsed        (0.0),
    m_dLastDisplaySeconds (0.0),
    m_nAdmitGeometry      (4),
@@ -591,6 +596,7 @@ RENDERER::ANARI::ANARI (ENGINE* pEngine, const std::string& sLibrary) :
    m_nPendingInstance    (0),
    m_dLastSubmitSeconds (0.0),
    m_dLastRenderSeconds (0.0),
+   m_dLastGpuSeconds    (0.0),
    m_bLastPresented     (true),
    m_bPresentAfterCreate (false),
    m_bSkinCreateLast    (false)
@@ -610,6 +616,14 @@ RENDERER::ANARI::~ANARI ()
       if (m_pDevice)
       {
          ReleaseScene ();
+
+         // Out of the frame, its world is not drawn again; the first flush frame
+         // below applies the emptying, and the display goes after the last.
+         if (m_pHud_Display)
+         {
+            m_pHud_Display->Detach (m_pFrame);
+            m_pHud_Display->Empty ();
+         }
 
          // ReleaseScene only queues an empty world. Filament unregisters
          // Renderables on finalize, which is anariRenderFrame -- not commit.
@@ -631,6 +645,9 @@ RENDERER::ANARI::~ANARI ()
                nFlush++;
             }
          }
+
+         delete m_pHud_Display;
+         m_pHud_Display = nullptr;
 
          if (m_pFrame)
          {
@@ -818,11 +835,13 @@ bool RENDERER::ANARI::Initialize (int nWidth, int nHeight)
    {
       anariCommitParameters (m_pDevice, m_pDevice);
 
+      const char* const* pExtensions = anariGetDeviceExtensions (reinterpret_cast<ANARILibrary> (m_pLibrary), "default");
+      m_bOverlay = HasExtension (pExtensions, "HALOGEN_FRAME_OVERLAY")  &&  HasExtension (pExtensions, "HALOGEN_SAMPLER_CANVAS");
+
       // Opt into direct-to-window rendering when the implementation advertises
       // Halogen's native-surface extension AND the app has provided a window.
       if (m_pNativeWindow)
       {
-         const char* const* pExtensions = anariGetDeviceExtensions (reinterpret_cast<ANARILibrary> (m_pLibrary), "default");
          if (HasExtension (pExtensions, "HALOGEN_NATIVE_SURFACE"))
          {
             ANARIObject ns = anariNewObject (m_pDevice, "nativeSurface", "default");
@@ -3729,6 +3748,8 @@ void RENDERER::ANARI::EndFrame ()
       UpdateScene (m_aBox_Data, m_aPanel_Data, m_aMesh_Data);
    }
 
+   Hud_Update ();
+
    anariCommitParameters (m_pDevice, m_pWorld);
    anariCommitParameters (m_pDevice, m_pFrame);
 
@@ -3762,6 +3783,12 @@ void RENDERER::ANARI::EndFrame ()
 
          if (anariGetProperty (m_pDevice, m_pFrame, "presented", ANARI_UINT32, &nPresented, sizeof (nPresented), ANARI_NO_WAIT))
             m_bLastPresented = (nPresented != 0);
+
+         // TEMPORARY -- for the rendering diagnostics.
+         float fGpuSeconds = 0.0f;
+
+         if (anariGetProperty (m_pDevice, m_pFrame, "duration", ANARI_FLOAT32, &fGpuSeconds, sizeof (fGpuSeconds), ANARI_NO_WAIT))
+            m_dLastGpuSeconds = fGpuSeconds;
       }
 
       m_bPresentAfterCreate = !m_bLastPresented;
@@ -3784,9 +3811,59 @@ void RENDERER::ANARI::EndFrame ()
    }
 }
 
+// Puts the HUD in the frame, up to date, or takes it out. The caller commits the
+// frame.
+void RENDERER::ANARI::Hud_Update ()
+{
+   if (m_pHud  &&  m_bOverlay)
+   {
+      if (!m_pHud_Display)
+         m_pHud_Display = new HUD::DISPLAY (m_pHud, m_pDevice);
+
+      m_pHud_Display->Update (m_nWidth, m_nHeight);
+
+      if (!m_bHud_Attached)
+      {
+         m_pHud_Display->Attach (m_pFrame);
+         m_bHud_Attached = true;
+      }
+   }
+   else if (m_bHud_Attached)
+   {
+      m_pHud_Display->Detach (m_pFrame);
+      m_bHud_Attached = false;
+   }
+}
+
 void RENDERER::ANARI::InvalidateScene ()
 {
    m_bSceneDirty = true;
+}
+
+// The frames that finish the release (see DrainRetired) are the next scene's.
+void RENDERER::ANARI::Scene_Release ()
+{
+   ReleaseScene ();
+
+   m_aSphere_Data.clear ();
+   m_aCurve_Data.clear ();
+#ifdef STARFIELD
+   m_aStarfield_Data.clear ();
+#endif
+   m_aBox_Data.clear ();
+   m_aPanel_Data.clear ();
+   m_aMesh_Data.clear ();
+   m_aLight.clear ();
+
+   m_nAdmitGeometry      = 4;
+   m_nAdmitInstance      = 1;
+   m_nAdmitCreatesLast   = 0;
+   m_nPendingUnique      = 0;
+   m_nPendingInstance    = 0;
+   m_bPresentAfterCreate = false;
+   m_bSkinCreateLast     = false;
+
+   SetBackground (0.0f, 0.0f, 0.0f, 1.0f);
 }
 
 // Releases the retirement generation that has aged two presented frames.

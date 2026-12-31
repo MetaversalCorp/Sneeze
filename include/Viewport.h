@@ -22,6 +22,8 @@
 
 namespace SNEEZE
 {
+   class HUD;
+
    class VIEWPORT
    {
    public:
@@ -260,6 +262,7 @@ namespace SNEEZE
          double dScene        = 0.0;   // ms, the scene walk and build
          double dSubmit       = 0.0;   // ms, the renderer updating its ANARI scene
          double dRender       = 0.0;   // ms, ANARI rendering the frame
+         double dGpu          = 0.0;   // ms, the GPU drawing the frame (0 when the renderer does not report it)
          double dPublish      = 0.0;   // ms, copying the frame out to the host
       };
 
@@ -325,6 +328,19 @@ namespace SNEEZE
          bool              bRay            = false;
          bool              bRayDown        = false;
          bool              bRayUp          = false;
+
+         // The HUD took the pointer, so no panel in the scene is under it.
+         // Comes after any ray queued before it.
+         bool              bRayLeave       = false;
+
+         // The pointer's viewport pixel. A level, not a delta.
+         int               nPointerX       = 0;
+         int               nPointerY       = 0;
+
+         // For the panel in the scene whose field has the keyboard. bBlur is a
+         // press on the HUD, which takes it away.
+         std::vector<KEYSTROKE> aKeystroke;
+         bool              bBlur           = false;
       };
 
       // Phase for Input_Ray. Down and up are edges; move is a position sample.
@@ -353,9 +369,25 @@ namespace SNEEZE
       SCENE*               Scene    () const;
       bool                 IsActive () const;
 
+      // --- HUD ---
+      //
+      // What is drawn over the scene while ENGINE::CONFIG::bHud is on. The host
+      // owns it, hands it over before Activate, and keeps it until the context
+      // has closed. nullptr (the default) draws none.
+      void                 Hud      (HUD* pHud);
+      HUD*                 Hud      () const;
+
+      // Where the renderer goes when this viewport is done with it, and where
+      // one is looked for first. The host hands it over before Activate, as it
+      // does the HUD. With none (the default) the viewport makes a renderer and
+      // destroys it.
+      void                 Desktop  (DESKTOP* pDesktop);
+
       // --- Input (called by application) ---
 
-      // nX, nY: the pointer's viewport pixel (as for Ray_From_Pointer).
+      // nX, nY: the pointer's viewport pixel (as for Ray_From_Pointer). The HUD
+      // is asked first. While it takes the mouse the scene gets none of it, and
+      // Ray_From_Pointer gives no ray.
       void  Input_Mouse   (int nX, int nY, int nDX, int nDY, float dScrollY, bool bMouseLeft, bool bMouseRight);
       void  Input_Key     (bool bKeyPlus, bool bKeyMinus, bool bKeyA, bool bKeyS, bool bKeyD, bool bKeyW, bool bKeyQ, bool bKeyE,
                            bool bKeyLeft, bool bKeyRight, bool bKeyUp, bool bKeyDown, bool bKeyShift);
@@ -365,13 +397,28 @@ namespace SNEEZE
 #endif
       void  Input_MoveScale (float dScale);
 
+      // Typing, for a text field in the HUD or in a panel in the scene,
+      // whichever has the focus. False when none has it, and the key is then
+      // the host's to use for something else.
+      bool    Input_Keystroke (const KEYSTROKE& Keystroke);
+
+      // The field that has the focus. While there is one, the movement keys
+      // belong to it and Input_Key must be given none. For one in the scene the
+      // place is where it was pressed.
+      FIELD   Field      () const;
+      bool    IsKeyboard () const;
+
+      // The shape the mouse cursor should have while it is over the viewport.
+      eCURSOR Cursor     () const;
+
       // Queue a pointer ray in world metres, the frame the scene tree is
       // walked in. The compositor moves that ray onto the camera-relative
       // panel quads and, on a click, notifies that panel's fabric.
       void  Input_Ray (const ECLIPS3::DPOINT3& dp3Origin, const ECLIPS3::DVECTOR3& dv3Direction, int ePhase);
 
       // World-metre ray through a viewport pixel, from the camera basis the
-      // compositor published last frame. False until that basis exists.
+      // compositor published last frame. False until that basis exists, and
+      // while the HUD has the pointer.
       bool  Ray_From_Pointer (int nX, int nY, ECLIPS3::DPOINT3& dp3Origin, ECLIPS3::DVECTOR3& dv3Direction);
 
       // Compositor publishes the camera so Ray_From_Pointer can build a ray
@@ -385,6 +432,11 @@ namespace SNEEZE
       void  Ray_Captured (bool bCaptured);
       uint64_t Ray_Panel () const;
       void  Ray_Panel (uint64_t qwObjectIx);
+
+      // The panel whose field has the focus, 0 for none. Compositor thread only.
+      uint64_t Field_Panel  () const;
+      void     Field_Panel  (uint64_t qwObjectIx, const FIELD& Field);
+      void     Cursor_Panel (eCURSOR eCursor);
 
       INPUT Input_Consume ();
 
@@ -530,6 +582,7 @@ namespace SNEEZE
          kACCUMULATE_SCENE,
          kACCUMULATE_SUBMIT,
          kACCUMULATE_RENDER,
+         kACCUMULATE_GPU,
          kACCUMULATE_PUBLISH,
       };
 
@@ -548,11 +601,49 @@ namespace SNEEZE
       double m_dAccumScene;
       double m_dAccumSubmit;
       double m_dAccumRender;
+      double m_dAccumGpu;
       double m_dAccumPublish;
 
    private:
       class Impl;
       Impl* m_pImpl;
+   };
+
+   // ------------------------------------------------------------------------
+   // DESKTOP -- what a tab draws on: its window's surface, and the renderer made
+   // for it, kept from one viewport to the next.
+   //
+   // A URL change closes the context, and its viewport with it. The renderer
+   // comes here, lets go of the scene without drawing, and goes on to the next
+   // context's viewport, so the window holds the last picture until that one
+   // draws, and the HUD, which the renderer also holds, is in both.
+   //
+   // The host makes one for each tab and deletes it after the context has closed,
+   // before the window, the HUD, and the engine.
+   // ------------------------------------------------------------------------
+
+   class DESKTOP
+   {
+   public:
+      explicit DESKTOP (ENGINE* pEngine);
+      ~DESKTOP ();
+
+      // Destroy the renderer kept here, if one is. For a tab going out of sight,
+      // or a window about to go away. Blocks until it is done.
+      void Release ();
+
+      // --- Compositor thread ---
+
+      void                 Renderer_Keep     (VIEWPORT::RENDERER* pRenderer, void* pNativeWindow);
+      VIEWPORT::RENDERER*  Renderer_Take     (void* pNativeWindow);    // nullptr: none is kept for that window
+      void                 Renderer_Shutdown ();
+
+   private:
+      class Impl;
+      Impl* m_pImpl;
+
+      DESKTOP            (const DESKTOP&) = delete;
+      DESKTOP& operator= (const DESKTOP&) = delete;
    };
 }
 #endif // SNEEZE_VIEWPORT_H

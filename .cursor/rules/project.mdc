@@ -57,7 +57,7 @@ Six industry-adopted open standards that abstract the underlying hardware:
 
 ```
 Sneeze/
-|-- include/            Public API headers (Sneeze.h, Context.h, Console.h, Viewport.h, Network.h, Storage.h, Scene.h, Persona.h, Container.h, Msf.h)
+|-- include/            Public API headers (Sneeze.h, Context.h, Console.h, Viewport.h, Network.h, Storage.h, Scene.h, Persona.h, Container.h, Msf.h, Hud.h, Typing.h)
 |-- src/
 |   |-- CMakeLists.txt  Sneeze library target
 |   |-- cmake/          Find<Name>.cmake modules
@@ -74,6 +74,7 @@ Sneeze/
 |   |   |-- viewport/   Rendering + camera (VIEWPORT, RENDERER, ANARI, VIEW, GltfMesh glTF->renderer bridge)
 |   |   `-- msf/        MSF/JWS signing + verification (MSF, CHAIN)
 |   |-- deps/           Dependency wrappers (wasm/, spirv/, xr/, camera/, ui/, compute/, gltf/, stb/)
+|   |-- hud/            What a tab shows over its scene (HUD)
 |   `-- persona/        Local identity proxy (PERSONA)
 |-- tests/              Test source + test data + WASM test modules
 |-- tools/              SignMsf CLI, MsfViewer HTML viewer, HelloWasm
@@ -103,13 +104,14 @@ Each module has a `*.md` file with its own documentation. **Read these when you 
 | `src/sneeze/storage/` | `Storage.md` | Engine-singleton persistent JSON document storage (STORAGE, SILO, UNIT) |
 | `src/sneeze/resource/` | `Resource.md` | Engine-singleton resource manager: the compositor asks per frame, files become shared textures/models/3D Tiles (RESOURCE_MANAGER, RESOURCE, RESOURCE_HOLD, TILESET) |
 | `src/context/scene/` | `Scene.md` | Scene Object Model (SCENE, FABRIC, NODE, MAP_OBJECT) |
-| `src/context/viewport/` | `Viewport.md` | Rendering pipeline + camera (VIEWPORT, RENDERER, ANARI, VIEW) |
+| `src/context/viewport/` | `Viewport.md` | Rendering pipeline + camera (VIEWPORT, DESKTOP, RENDERER, ANARI, VIEW) |
+| `src/hud/` | `Hud.md` | What a tab shows over its scene, drawn in the same frame (HUD, HUD::CONTENT, HUD::SKIN, HUD::DISPLAY) |
 | `src/context/msf/` | `MsfFile.md` | MSF/JWS signing, verification, trust model (MSF, CHAIN) |
 | `src/deps/wasm/` | `Wasm.md` | WASM sandbox (WASM_RUNTIME, WASM_STORE, WASM_INSTANCE) |
 | `src/deps/spirv/` | `SpvPipeline.md` | SPIR-V validation |
 | `src/deps/xr/` | `XrRuntime.md` | OpenXR device abstraction |
 | `src/deps/camera/` | `Capture.md` | Live camera devices (CAPTURE) to RmlUi camera://N |
-| `src/deps/ui/` | `Ui_Context.md` | RmlUi HTML/CSS UI toolkit (UI_CONTEXT, UI_PANEL, UI_RENDER) |
+| `src/deps/ui/` | `Ui_Context.md` | RmlUi HTML/CSS UI toolkit (UI_CONTEXT, UI_PANEL, UI_RENDER, UI_DRAW, UI_TYPING) |
 | `src/deps/compute/` | `ComputeDispatch.md` | SPIR-V kernel embedding + GPU dispatch via Vox |
 | `src/deps/gltf/` | `Gltf.md` | glTF/GLB loader (fastgltf wrapper) -> CPU `GLTF_MODEL` |
 | `src/persona/` | `Persona.md` | Local identity proxy |
@@ -328,7 +330,7 @@ Refs below are copied from `deps/dependencies.json` (the authoritative source - 
 | Dependency | Ref | Purpose |
 |------------|-----|---------|
 | ANARI-SDK | next_release (branch) | Rendering abstraction API |
-| Halogen | v1.1.31 (tag, Metaversal) | ANARI device on Filament |
+| Halogen | v1.1.32 (tag, Metaversal) | ANARI device on Filament |
 | Filament | v1.71.0.mv.7 (tag, Metaversal fork) | PBR rendering engine |
 | Vox | v0.1.0 (tag, Metaversal) | GPU compute dispatch (Vulkan/DX12/Metal) |
 | Eclips3 | v0.2.0 (tag, Metaversal) | Geometry and time library (`Eclips3::Eclips3`, config package, no deps); the engine's geometry types (`Types.h`) |

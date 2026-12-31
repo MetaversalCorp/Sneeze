@@ -13,6 +13,7 @@
 // limitations under the License.
 
 #include "sneeze/Types.h"
+#include "Typing.h"
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -157,6 +158,13 @@ namespace SNEEZE
       // the origin at the top left. A negative coordinate is "the pointer
       // left". Returns the id of an element that was clicked, or empty.
       std::string    Pointer (int nX, int nY, bool bDown, bool bUp);
+
+      // The text field in this panel's document that has the focus. Only
+      // bFocus and bLines are filled in.
+      void           Keystroke (const KEYSTROKE& Keystroke);
+      void           Blur ();
+      FIELD          Field  ()                                             const;
+      eCURSOR        Cursor ()                                             const;
       const uint8_t* Pixels ()                                             const;
       bool           Panel_Stale (int nWidth, int nHeight)                 const;
       void           Panel_Snapshot (const uint8_t*& pbPixels, int& nWidth, int& nHeight, uint32_t& nSerial) const;

@@ -15,6 +15,9 @@
 #ifndef SNEEZE_UI_PANEL_H
 #define SNEEZE_UI_PANEL_H
 
+#include "Typing.h"
+
+#include <atomic>
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -65,6 +68,18 @@ namespace SNEEZE
          // compositor thread. Returns the id of an element clicked by bUp.
          std::string Pointer (int nX, int nY, bool bDown, bool bUp);
 
+         // For the text field a press gave the focus. Escape takes it away, and
+         // so does Blur. Must be called on the compositor thread.
+         void        Keystroke (const KEYSTROKE& Keystroke);
+         void        Blur ();
+
+         // Whether a field has the focus and takes lines. Where it is in the
+         // window is not known here.
+         FIELD       Field () const;
+
+         // For what the last Pointer was on.
+         eCURSOR     Cursor () const;
+
          int            Width  () const { return m_nWidth; }
          int            Height () const { return m_nHeight; }
          uint32_t       Serial () const { return m_nSerial; }
@@ -83,6 +98,8 @@ namespace SNEEZE
          void Straighten (UI_RENDER* pUi_Render);   // premultiplied canvas -> straight-alpha output
          void Publish (int nWidth, int nHeight);
          void DetachClick ();
+         void Field_Update ();
+         bool IsBlink () const;                     // the caret has to be drawn again
 
          ENGINE*               m_pEngine;
          Rml::Context*         m_pRmlContext;
@@ -105,6 +122,9 @@ namespace SNEEZE
          bool                  m_bDirty;
          bool                  m_bOver;
          bool                  m_bListening;
+         FIELD                 m_Field;             // under m_mxPanel
+         std::atomic<eCURSOR>  m_eCursor;
+         std::atomic<int64_t>  m_nBlink;            // steady_clock ticks, or the largest when no caret shows
       };
    } // namespace DEP
 }

@@ -178,9 +178,17 @@
     <ClCompile Include="..\src\sneeze\resource\Tileset.cpp" />
     <!-- persona -->
     <ClCompile Include="..\src\persona\Persona.cpp" />
+    <!-- hud -->
+    <ClCompile Include="..\src\hud\Hud.cpp" />
+    <ClCompile Include="..\src\hud\HudContent.cpp" />
+    <ClCompile Include="..\src\hud\HudSample.cpp" />
+    <ClCompile Include="..\src\hud\HudSkin.cpp" />
+    <ClCompile Include="..\src\hud\HudSkin_Stock.cpp" />
+    <ClCompile Include="..\src\hud\HudDisplay.cpp" />
     <!-- renderer -->
     <ClCompile Include="..\src\context\viewport\AnariRenderer.cpp" />
     <ClCompile Include="..\src\context\viewport\UVSphere.cpp" />
+    <ClCompile Include="..\src\context\viewport\Desktop.cpp" />
     <ClCompile Include="..\src\context\viewport\GltfMesh.cpp" />
     <ClCompile Include="..\src\context\viewport\CutClip.cpp" />
     <!-- deps: wasm -->
@@ -202,6 +210,9 @@
     <!-- deps: ui -->
     <ClCompile Include="..\src\deps\ui\Ui_Context.cpp" />
     <ClCompile Include="..\src\deps\ui\Ui_Render.cpp" />
+    <ClCompile Include="..\src\deps\ui\Ui_Draw.cpp" />
+    <ClCompile Include="..\src\deps\ui\Ui_Picture.cpp" />
+    <ClCompile Include="..\src\deps\ui\Ui_Typing.cpp" />
     <ClCompile Include="..\src\deps\ui\Ui_Panel.cpp" />
     <ClCompile Include="..\src\deps\ui\Ui_File.cpp" />
     <!-- deps: compute -->
@@ -468,6 +479,9 @@
     <ClInclude Include="..\src\context\scene\AccessControl.h" />
     <ClInclude Include="..\src\context\viewport\Viewport.h" />
     <ClInclude Include="..\src\context\viewport\AnariRenderer.h" />
+    <ClInclude Include="..\src\hud\HudContent.h" />
+    <ClInclude Include="..\src\hud\HudSkin.h" />
+    <ClInclude Include="..\src\hud\HudDisplay.h" />
     <ClInclude Include="..\src\deps\wasm\Wasm.h" />
     <ClInclude Include="..\src\deps\wasm\HostFunctions.h" />
     <ClInclude Include="..\src\deps\wasm\Chrono.h" />
@@ -480,6 +494,9 @@
     <ClInclude Include="..\src\deps\camera\Capture_Convert.h" />
     <ClInclude Include="..\src\deps\ui\Ui_Context.h" />
     <ClInclude Include="..\src\deps\ui\Ui_Render.h" />
+    <ClInclude Include="..\src\deps\ui\Ui_Draw.h" />
+    <ClInclude Include="..\src\deps\ui\Ui_Picture.h" />
+    <ClInclude Include="..\src\deps\ui\Ui_Typing.h" />
     <ClInclude Include="..\src\deps\ui\Ui_Panel.h" />
     <ClInclude Include="..\src\deps\ui\Ui_File.h" />
     <ClInclude Include="..\src\deps\compute\EmbeddedKernels.h" />
@@ -499,6 +516,8 @@
     <ClInclude Include="..\include\CameraFrame.h" />
     <ClInclude Include="..\include\Container.h" />
     <ClInclude Include="..\include\Viewport.h" />
+    <ClInclude Include="..\include\Hud.h" />
+    <ClInclude Include="..\include\Typing.h" />
     <ClInclude Include="..\include\Image.h" />
   </ItemGroup>
   <!-- ===================================================================== -->

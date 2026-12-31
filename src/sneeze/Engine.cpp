@@ -575,8 +575,9 @@ namespace
    }
 }
 
-void SNEEZE::ENGINE::Ui_Lock   () { Ui_GlobalMutex ().lock   (); }
-void SNEEZE::ENGINE::Ui_Unlock () { Ui_GlobalMutex ().unlock (); }
+void SNEEZE::ENGINE::Ui_Lock    () { Ui_GlobalMutex ().lock   (); }
+bool SNEEZE::ENGINE::Ui_TryLock () { return Ui_GlobalMutex ().try_lock (); }
+void SNEEZE::ENGINE::Ui_Unlock  () { Ui_GlobalMutex ().unlock (); }
 
 SNEEZE::IENGINE*           SNEEZE::ENGINE::Host            () const { return m_pImpl->m_pHost; }
 const std::string&         SNEEZE::ENGINE::Path_Persistent () const { return m_pImpl->m_sPath_Persistent; }

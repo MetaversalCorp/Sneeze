@@ -69,7 +69,18 @@ using namespace ECLIPS3;
 
 JOB_COMPOSITOR::JOB_COMPOSITOR (VIEWPORT* pViewport) :
    m_pViewport    (pViewport),
+   m_pDesktop     (nullptr),
    m_eState       (kSTATE_CREATE),
+   m_bBusy        (false),
+   m_bCancelled   (false),
+   m_nLastFrame   (0)
+{
+}
+
+JOB_COMPOSITOR::JOB_COMPOSITOR (DESKTOP* pDesktop) :
+   m_pViewport    (nullptr),
+   m_pDesktop     (pDesktop),
+   m_eState       (kSTATE_DESTROY),
    m_bBusy        (false),
    m_bCancelled   (false),
    m_nLastFrame   (0)
@@ -84,6 +95,11 @@ JOB_COMPOSITOR::eSTATE JOB_COMPOSITOR::State () const
 VIEWPORT* JOB_COMPOSITOR::Viewport () const
 {
    return m_pViewport;
+}
+
+DESKTOP* JOB_COMPOSITOR::Desktop () const
+{
+   return m_pDesktop;
 }
 
 bool JOB_COMPOSITOR::Busy ()
@@ -913,9 +929,10 @@ void AGENT::COMPOSITOR::Execute_Destroy (JOB_COMPOSITOR* pJob_Compositor)
 
    if (m_nAgentIz == 0)
    {
-      VIEWPORT* pViewport = pJob_Compositor->Viewport ();
-
-      pViewport->Renderer_Shutdown ();
+      if (pJob_Compositor->Viewport ())
+         pJob_Compositor->Viewport ()->Renderer_Shutdown ();
+      else
+         pJob_Compositor->Desktop ()->Renderer_Shutdown ();
 
       pPool_Cycle->Remove (pJob_Compositor);
 
@@ -1081,6 +1098,54 @@ struct PANEL_BUILD
    uint8_t                       bBillboard;    // PANEL_PROPERTIES::eBILLBOARD
    uint8_t                       bFilter;       // PANEL_PROPERTIES::eFILTER
 };
+
+// The keyboard is the panel's whose field was pressed last, until a press lands
+// somewhere else or the panel goes away. pHit is the panel under the pointer.
+static void Panel_Typing (VIEWPORT* pViewport, const VIEWPORT::INPUT& Input, const std::vector<PANEL_BUILD>& aPanelBuild, NODE* pHit, uint64_t qwHit)
+{
+   uint64_t qwField = pViewport->Field_Panel ();
+   NODE*    pField  = nullptr;
+   FIELD    Place;
+
+   for (const PANEL_BUILD& Panel_Build : aPanelBuild)
+   {
+      if (qwField != 0  &&  Panel_Build.qwObjectIx == qwField)
+         pField = Panel_Build.pNode;
+   }
+
+   if (pField)
+      Place = pViewport->Field ();
+
+   if (Input.bBlur  ||  Input.bRayDown)
+   {
+      NODE* pNext = (Input.bRayDown  &&  !Input.bBlur) ? pHit : nullptr;
+
+      if (pField  &&  pField != pNext)
+         pField->Blur ();
+
+      // The panel's place on screen is not worked out: the press is near enough
+      // for an on-screen keyboard to keep clear of.
+      pField        = pNext;
+      qwField       = qwHit;
+      Place.nX      = Input.nPointerX;
+      Place.nY      = Input.nPointerY;
+      Place.nWidth  = 1;
+      Place.nHeight = 1;
+   }
+
+   for (const KEYSTROKE& Keystroke : Input.aKeystroke)
+   {
+      if (pField)
+         pField->Keystroke (Keystroke);
+   }
+
+   FIELD Field = pField ? pField->Field () : FIELD ();
+
+   Place.bFocus = Field.bFocus;
+   Place.bLines = Field.bLines;
+
+   pViewport->Field_Panel (Field.bFocus ? qwField : 0, Field.bFocus ? Place : FIELD ());
+}
 
 struct PANEL_CLICK
 {
@@ -6053,7 +6118,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       // so a ray never stops on one.
       Labels_Build (aLabel_Build, aSphereBuild, aFrameBuild, rState, pEngine, Camera, dp3Eye, dp3Submit, nW, nH, dPixelPerRad, bAtmosphere, aPanel_Data, aCurve_Data);
 
-      if (bRay)
+      if (bRay  ||  Input.bRayLeave)
       {
          uint64_t qwPrev = pViewport->Ray_Panel ();
 
@@ -6091,6 +6156,8 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
 
          if (Input.bRayUp)
             pViewport->Ray_Captured (false);
+
+         pViewport->Cursor_Panel (pHit ? pHit->Cursor () : kCURSOR_DEFAULT);
       }
       else if (Input.bRayUp)
       {
@@ -6098,6 +6165,8 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
          // not keep the camera from turning after release.
          pViewport->Ray_Captured (false);
       }
+
+      Panel_Typing (pViewport, Input, aPanelBuild, bRay ? pHit : nullptr, qwHit);
 
       // glTF/GLB draws are placed in real metres from traversal, then their
       // origin is made submit-relative here. Vertex streams
@@ -6162,6 +6231,11 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
       if (pFabric_Root)
          dLoadElapsed = static_cast<double> (DEP::Performance_Now (pFabric_Root->Performance_Origin_Steady ())) / 10000000.0;
       pRenderer->LoadElapsed (dLoadElapsed);
+
+      if (pViewport->Hud ())
+         pViewport->Hud ()->Update (Config.bHud, nW, nH, pViewport->DisplayScale ());
+
+      pRenderer->Hud (Config.bHud ? pViewport->Hud () : nullptr);
 
       pRenderer->BeginFrame ();
       pRenderer->SubmitSpheres (aSphere_Data);
@@ -6396,6 +6470,7 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
 
       pViewport->Accumulate (VIEWPORT::kACCUMULATE_SUBMIT, pRenderer->GetLastSubmitSeconds ());
       pViewport->Accumulate (VIEWPORT::kACCUMULATE_RENDER, pRenderer->GetLastRenderSeconds ());
+      pViewport->Accumulate (VIEWPORT::kACCUMULATE_GPU, pRenderer->GetLastGpuSeconds ());
 
       // Native-swapchain Halogen no longer flushAndWait (that hung the
       // compositor after a large glTF upload / GPU TDR). Filament's frame

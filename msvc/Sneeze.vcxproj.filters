@@ -37,6 +37,9 @@
     <Filter Include="src\persona">
       <UniqueIdentifier>{A1B2C3D4-0001-0000-0000-00000000000A}</UniqueIdentifier>
     </Filter>
+    <Filter Include="src\hud">
+      <UniqueIdentifier>{A1B2C3D4-0001-0000-0000-000000000029}</UniqueIdentifier>
+    </Filter>
     <Filter Include="src\deps">
       <UniqueIdentifier>{A1B2C3D4-0001-0000-0000-000000000030}</UniqueIdentifier>
     </Filter>
@@ -211,6 +214,9 @@
     <ClCompile Include="..\src\sneeze\console\Block.cpp">
       <Filter>src\sneeze\console</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\context\viewport\Desktop.cpp">
+      <Filter>src\context\viewport</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\context\viewport\Viewport.cpp">
       <Filter>src\context\viewport</Filter>
     </ClCompile>
@@ -256,6 +262,24 @@
     <ClCompile Include="..\src\persona\Persona.cpp">
       <Filter>src\persona</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\hud\Hud.cpp">
+      <Filter>src\hud</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\hud\HudContent.cpp">
+      <Filter>src\hud</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\hud\HudSample.cpp">
+      <Filter>src\hud</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\hud\HudSkin.cpp">
+      <Filter>src\hud</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\hud\HudSkin_Stock.cpp">
+      <Filter>src\hud</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\hud\HudDisplay.cpp">
+      <Filter>src\hud</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\deps\wasm\Wasm_Runtime.cpp">
       <Filter>src\deps\wasm</Filter>
     </ClCompile>
@@ -299,6 +323,15 @@
       <Filter>src\deps\ui</Filter>
     </ClCompile>
     <ClCompile Include="..\src\deps\ui\Ui_File.cpp">
+      <Filter>src\deps\ui</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\deps\ui\Ui_Draw.cpp">
+      <Filter>src\deps\ui</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\deps\ui\Ui_Typing.cpp">
+      <Filter>src\deps\ui</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\deps\ui\Ui_Picture.cpp">
       <Filter>src\deps\ui</Filter>
     </ClCompile>
     <ClCompile Include="..\src\deps\ui\Ui_Panel.cpp">
@@ -527,6 +560,15 @@
     <ClInclude Include="..\src\context\viewport\AnariRenderer.h">
       <Filter>src\context\viewport</Filter>
     </ClInclude>
+    <ClInclude Include="..\src\hud\HudContent.h">
+      <Filter>src\hud</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\hud\HudSkin.h">
+      <Filter>src\hud</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\hud\HudDisplay.h">
+      <Filter>src\hud</Filter>
+    </ClInclude>
     <ClInclude Include="..\src\deps\wasm\Wasm.h">
       <Filter>src\deps\wasm</Filter>
     </ClInclude>
@@ -561,6 +603,15 @@
       <Filter>src\deps\ui</Filter>
     </ClInclude>
     <ClInclude Include="..\src\deps\ui\Ui_Render.h">
+      <Filter>src\deps\ui</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\deps\ui\Ui_Draw.h">
+      <Filter>src\deps\ui</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\deps\ui\Ui_Typing.h">
+      <Filter>src\deps\ui</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\deps\ui\Ui_Picture.h">
       <Filter>src\deps\ui</Filter>
     </ClInclude>
     <ClInclude Include="..\src\deps\ui\Ui_Panel.h">
@@ -601,6 +652,12 @@
       <Filter>include</Filter>
     </ClInclude>
     <ClInclude Include="..\include\Viewport.h">
+      <Filter>include</Filter>
+    </ClInclude>
+    <ClInclude Include="..\include\Typing.h">
+      <Filter>include</Filter>
+    </ClInclude>
+    <ClInclude Include="..\include\Hud.h">
       <Filter>include</Filter>
     </ClInclude>
     <ClInclude Include="..\include\Storage.h">

@@ -71,7 +71,9 @@ succeeded, whatever the HTTP status.
 
 `JOB_COMPOSITOR` has a state machine: kSTATE_CREATE -> kSTATE_RENDER ->
 kSTATE_PRESENT -> kSTATE_DESTROY. `Cancel()` blocks until the compositor
-thread completes destruction on agent 0. The job holds no per-scene state,
+thread completes destruction on agent 0. A job made for a `DESKTOP` has no viewport
+and starts at kSTATE_DESTROY; it destroys the renderer the desktop keeps. The job
+holds no per-scene state,
 because a viewport `Deactivate`/`Activate` (a tab switch) destroys and recreates
 it. That state lives on the viewport in `VIEWPORT::COMPOSITOR_STATE` (reached via
 `VIEWPORT::CompositorState()`): the last frame's scene reach (`m_dReach`, for
@@ -160,10 +162,13 @@ JOB_COMPOSITOR and dispatches by state:
 
 - **Execute_Create** (agent 0 only) — calls `Viewport::Renderer_Initialize()`
 - **Execute_Render** (any agent) — consumes input, updates camera, builds scene,
-  calls renderer BeginFrame/EndFrame
+  runs the viewport's HUD (`HUD::Update`, which never waits for the RmlUi
+  lock) and hands it to the renderer while `ENGINE::CONFIG::bHud` is on
+  (`src/hud/Hud.md`), calls renderer BeginFrame/EndFrame
 - **Execute_Present** (any agent) — readback framebuffer, calls `OnFrameReady`,
   runs `Diagnostics()`
-- **Execute_Destroy** (agent 0 only) — calls `Viewport::Renderer_Shutdown()`
+- **Execute_Destroy** (agent 0 only) — calls `Viewport::Renderer_Shutdown()`, or
+  `DESKTOP::Renderer_Shutdown()` for a desktop's job
 
 ### Rendering pipeline (Compositor.cpp)
 
@@ -938,7 +943,10 @@ unlit textured quad (see `Ui_Context.md`, `Scene.md`, `Viewport.md`). A panel
 follows the bounds rule: it faces local `+X`, is `Bound.y` wide and `Bound.z`
 tall in metres times the accumulated world-matrix scale, and stands on its
 origin (the middle of its bottom edge). Like any bounded node it extends
-`dMaxReach`. Raster size and billboard come from `PANEL_PROPERTIES` on the node
+`dMaxReach`. `Panel_Typing` gives the panel whose field has the focus the
+keystrokes the viewport has queued, takes the focus away when a press lands
+anywhere else, and reports the field to the viewport, placed where the press was.
+Raster size and billboard come from `PANEL_PROPERTIES` on the node
 (see `Scene.md`). `Panel_Axes` turns it: billboard `0` stays upright along the
 current up and turns about it toward the eye; `1` turns about its origin until
 the normal from its centre meets the eye, up along the camera's screen up; `2`

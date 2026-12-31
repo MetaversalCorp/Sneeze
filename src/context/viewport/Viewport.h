@@ -418,6 +418,8 @@ namespace SNEEZE
       virtual void BoundingBoxOverlay (bool bEnable) { (void) bEnable; }
       virtual void SubmitPanels  (const std::vector<PANEL_DATA>&  aPanel_Data) { (void) aPanel_Data; }
       virtual void SubmitMeshes  (const std::vector<MESH_DATA>&   aMesh_Data)  { (void) aMesh_Data; }
+      // Drawn over the scene by the frames that follow; nullptr draws none.
+      virtual void Hud           (HUD* pHud) { (void) pHud; }
       virtual void LoadElapsed   (double dSeconds) { (void) dSeconds; }
       virtual void DisplayElapsed (double dSeconds) { (void) dSeconds; }
       virtual bool Mesh_Streaming () const { return false; }
@@ -429,6 +431,10 @@ namespace SNEEZE
       // Forces a full scene rebuild on the next frame (e.g. after a scene swap).
       virtual void InvalidateScene () {}
 
+      // Lets go of everything the scene submitted, and draws nothing: what is on
+      // the window stays there. The next frame starts a scene from scratch.
+      virtual void Scene_Release () = 0;
+
       virtual const uint32_t* GetFrameBuffer () const = 0;
       virtual int GetWidth () const = 0;
       virtual int GetHeight () const = 0;
@@ -438,6 +444,8 @@ namespace SNEEZE
 
       virtual double GetLastSubmitSeconds () const { return 0.0; }
       virtual double GetLastRenderSeconds () const { return 0.0; }
+      // GPU time of the newest frame the GPU has finished, 0 when unknown.
+      virtual double GetLastGpuSeconds    () const { return 0.0; }
       virtual bool   LastPresented        () const { return true; }
    };
 

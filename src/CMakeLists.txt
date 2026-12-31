@@ -689,6 +689,7 @@ set (CORE_HEADERS
 
 set (SOM_SOURCES
    context/viewport/Viewport.cpp
+   context/viewport/Desktop.cpp
    context/scene/Node.cpp
    context/scene/Fabric.cpp
    context/scene/Scene.cpp
@@ -745,6 +746,9 @@ set (RESOURCE_HEADERS sneeze/resource/Resource.h sneeze/resource/Tileset.h)
 set (PERSONA_SOURCES  persona/Persona.cpp)
 set (PERSONA_HEADERS)
 
+set (HUD_SOURCES  hud/Hud.cpp  hud/HudContent.cpp  hud/HudDisplay.cpp  hud/HudSample.cpp  hud/HudSkin.cpp  hud/HudSkin_Stock.cpp)
+set (HUD_HEADERS  hud/HudContent.h  hud/HudDisplay.h  hud/HudSkin.h)
+
 set (RENDERER_SOURCES  context/viewport/AnariRenderer.cpp  context/viewport/UVSphere.cpp  context/viewport/GltfMesh.cpp  context/viewport/CutClip.cpp)
 set (RENDERER_HEADERS  context/viewport/Viewport.h  context/viewport/AnariRenderer.h)
 
@@ -777,8 +781,8 @@ else ()
    set (XR_SOURCES deps/xr/XrRuntime_Stub.cpp)
 endif ()
 
-set (UI_SOURCES      deps/ui/Ui_Context.cpp deps/ui/Ui_Render.cpp deps/ui/Ui_Panel.cpp deps/ui/Ui_File.cpp)
-set (UI_HEADERS      deps/ui/Ui_Context.h deps/ui/Ui_Render.h deps/ui/Ui_Panel.h deps/ui/Ui_File.h)
+set (UI_SOURCES      deps/ui/Ui_Context.cpp deps/ui/Ui_Render.cpp deps/ui/Ui_Panel.cpp deps/ui/Ui_Draw.cpp deps/ui/Ui_Picture.cpp deps/ui/Ui_Typing.cpp deps/ui/Ui_File.cpp)
+set (UI_HEADERS      deps/ui/Ui_Context.h deps/ui/Ui_Render.h deps/ui/Ui_Panel.h deps/ui/Ui_Draw.h deps/ui/Ui_Picture.h deps/ui/Ui_Typing.h deps/ui/Ui_File.h)
 
 set (CAPTURE_HEADERS deps/camera/Capture.h deps/camera/Capture_Platform.h deps/camera/Capture_Convert.h)
 set (CAPTURE_SOURCES deps/camera/Capture.cpp deps/camera/Capture_Convert.cpp)
@@ -894,6 +898,8 @@ set (INCLUDE_HEADERS
    ../include/Container.h
    ../include/Scene.h
    ../include/Viewport.h
+   ../include/Hud.h
+   ../include/Typing.h
    ../include/Storage.h
    ../include/Console.h
    ../include/Image.h
@@ -912,6 +918,7 @@ add_library (Sneeze STATIC
    ${RESOURCE_SOURCES}  ${RESOURCE_HEADERS}
    ${CONSOLE_SOURCES}   ${CONSOLE_HEADERS}
    ${PERSONA_SOURCES}   ${PERSONA_HEADERS}
+   ${HUD_SOURCES}       ${HUD_HEADERS}
    ${RENDERER_SOURCES}  ${RENDERER_HEADERS}
    ${WASM_SOURCES}      ${WASM_HEADERS}
    ${SPIRV_SOURCES}     ${SPIRV_HEADERS}
@@ -1065,6 +1072,7 @@ source_group (TREE "${CMAKE_CURRENT_SOURCE_DIR}" FILES
    ${RESOURCE_SOURCES}  ${RESOURCE_HEADERS}
    ${CONSOLE_SOURCES}   ${CONSOLE_HEADERS}
    ${PERSONA_SOURCES}   ${PERSONA_HEADERS}
+   ${HUD_SOURCES}       ${HUD_HEADERS}
    ${RENDERER_SOURCES}  ${RENDERER_HEADERS}
    ${WASM_SOURCES}      ${WASM_HEADERS}
    ${SPIRV_SOURCES}     ${SPIRV_HEADERS}

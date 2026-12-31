@@ -5,11 +5,13 @@ The `ui` module wraps **RmlUi** 6.2 (a retained-mode HTML/CSS toolkit) with
 turns RML+CSS documents into CPU pixel buffers the viewport can draw as in-scene
 quads. All classes live in namespace `SNEEZE::DEP`.
 
-Three classes:
+The classes:
 
 - **UI_CONTEXT** — the per-engine manager (global lifecycle + shared services).
 - **UI_PANEL** — one in-scene UI surface (one per `MAP_OBJECT_PANEL`).
 - **UI_RENDER** — the software render interface (rasterizes RmlUi geometry to RGBA).
+- **UI_DRAW** -- the recording render interface (keeps RmlUi geometry for a GPU).
+- **UI_PICTURE** -- what it records, free of RmlUi.
 
 ## UI_CONTEXT
 
@@ -27,6 +29,8 @@ One per `ENGINE`, created last among the dependency wrappers and reachable via
   shutdown, which releases geometry/textures back through it).
 - `Render()` — the one shared `UI_RENDER`. Every panel binds its context to this
   single, engine-lifetime interface (see "One render interface" below).
+- `Draw()` -- the one shared `UI_DRAW`, which every HUD binds its context to. It
+  is made and deleted with `UI_RENDER`.
 
 `Rml::Initialise` brings up RmlUi's FreeType-backed font engine automatically.
 
@@ -70,6 +74,11 @@ a straight-alpha output buffer it owns. A scene may hold many; the owning
 because the renderer's unlit **blend** material expects straight alpha. The panel
 owns this UI-format knowledge so the renderer stays UI-agnostic.
 
+Typing: `Keystroke (KEYSTROKE)` goes to the field a press gave the focus, `Blur ()`
+takes the focus away, and Escape does the same. `Field ()` says whether a field has
+the focus and takes lines, and `Cursor ()` is the mouse cursor's shape for what the
+last `Pointer` was on. All of it goes through `UI_TYPING`.
+
 Live camera textures: `LoadTexture("camera://N")` opens `ENGINE::Capture()`
 device N and reports a 1x1 intrinsic size so the img does not drive layout
 (CSS width/height size it). Each `Render` calls `UI_RENDER::LiveTexture_Update()`
@@ -96,6 +105,34 @@ hooks keep their no-op defaults, so soft-glow/blur effects are deferred to a
 future GPU path. `DrawCount()/DrawTextured()` are per-pass diagnostics reset on
 `Clear()`.
 
+## UI_DRAW and UI_PICTURE
+
+`UI_DRAW` is the `Rml::RenderInterface` for what the GPU draws. It rasterizes
+nothing: between `Begin (nWidth, nHeight)` and `End ()`, under the RmlUi lock, it
+records what the context draws, and `End` returns it as a `UI_PICTURE`. Vertices
+are recorded where they land, translation and transform applied. Draws that
+follow each other with the same image, scissor, and clipping become one command.
+
+A `UI_PICTURE` is vertices, indices, commands, and the images they use, in the
+layout of Halogen's `"canvas"` sampler. Nothing in it belongs to RmlUi, so any
+thread can read one without the lock. A command draws, draws inside the clip
+shape, or sets, inverts, or intersects the clip shape, which is how `overflow`
+with `border-radius` clips. `Hit (fX, fY)` says whether anything is drawn at a
+point: a glyph counts as all of its rectangle, a fully transparent color as
+nothing. `IsSame` compares two.
+
+Not supported, and drawn as nothing: images from files (`<img>`), box shadows,
+gradients, and filters.
+
+## UI_TYPING
+
+Typing and the mouse cursor for one RmlUi context, the same for the HUD and for a
+panel in the scene, all under the RmlUi lock: `Field` (the text field with the
+focus), `Place` (where it is), `Apply` (a `KEYSTROKE`, `include/Typing.h`), `Blur`,
+and `Cursor`. RmlUi's system interface, which it would otherwise tell about the
+cursor and the on-screen keyboard, is one for the whole process and does not know
+which context is asking, so both are read from the context.
+
 ## One render interface (and the host split)
 
 RmlUi keeps a **process-global render-manager registry keyed by render
@@ -107,11 +144,12 @@ for a freed interface, and the host's `ReleaseRenderManagers()` would call into
 freed memory and crash. So **every engine panel shares the one `UI_RENDER` owned
 by `UI_CONTEXT`**, alive for the whole engine; panels render one at a time on the
 compositor thread and reuse its canvas as scratch, copying each result out.
+HUDs share the one `UI_DRAW` for the same reason.
 
 Ownership contract with the host:
 
 - **Engine (Sneeze):** owns `Rml::Initialise`/`Shutdown`, the global system
-  interface, and the one engine-side render interface. It loads no fonts.
+  interface, and the engine-side render interfaces. It loads no fonts.
 - **Host application:** loads its font faces into RmlUi's process-global registry
   and creates its own context(s) and render interface for chrome; must tear those
   down before the engine shuts RmlUi down.
@@ -134,3 +172,6 @@ panels does not stall the walk. See `Scene.md`
 | `Ui_Panel.h/.cpp`   | UI_PANEL — per-panel context/document, rasterize to straight-alpha buffer |
 | `Ui_Render.h/.cpp`  | UI_RENDER — software `Rml::RenderInterface` (premultiplied-alpha RGBA canvas, `camera://N` live textures) |
 | `Ui_File.h/.cpp`    | Wrap of RmlUi's file interface: pass-through when unbound, local-scope reads when a panel is bound |
+| `Ui_Draw.h/.cpp`    | UI_DRAW -- recording `Rml::RenderInterface` |
+| `Ui_Picture.h/.cpp` | UI_PICTURE, UI_IMAGE -- the recording, its hit test and comparison |
+| `Ui_Typing.h/.cpp`  | UI_TYPING -- typing, the focused field, and the cursor's shape |

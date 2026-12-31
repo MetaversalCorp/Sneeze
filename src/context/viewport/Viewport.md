@@ -28,7 +28,17 @@ Owned by CONTEXT. pImpl pattern.
 - `Renderer_Shutdown()` — called from compositor agent 0 via Execute_Destroy.
 - `Activate(IVIEWPORT*)` — creates JOB_COMPOSITOR, posts to POOL_CYCLE.
 - `Deactivate()` — cancels compositor job, blocks until renderer shutdown.
-- Input: `Input_Mouse()` / `Input_Key()` (accumulated under `m_mxInput`).
+- Input: `Input_Mouse()` / `Input_Key()` (accumulated under `m_mxInput`). The
+  HUD is asked for the mouse first; what it takes never reaches the scene, and
+  `Ray_From_Pointer` gives no ray meanwhile. `INPUT::bRayLeave` tells the
+  compositor once that no scene panel is under the pointer any more.
+- Typing: `Input_Keystroke (KEYSTROKE)` (`include/Typing.h`) goes to the HUD
+  first, then to the scene panel whose field has the focus, and returns whether
+  either took it. `Field ()` is the text field with the focus and where it is in
+  the window, `IsKeyboard ()` whether there is one (the host then sends the scene
+  no keys), and `Cursor ()` the shape the mouse cursor should have. The
+  compositor reports the scene's own field and cursor each frame with
+  `Field_Panel` and `Cursor_Panel` (see `Control.md`, "Panels").
 - Framebuffer: `FrameBuffer_Write()` / `FrameBuffer_Capture()` /
   `FrameBuffer_Release()` (producer-consumer with mutex).
 - Timing: `Accumulate()` tracks per-section durations; `Diagnostics()`
@@ -47,10 +57,41 @@ Owned by CONTEXT. pImpl pattern.
   on JOB_COMPOSITOR, because the job is destroyed and recreated on every
   `Deactivate`/`Activate` (a tab switch) and the viewport is not. The compositor resets it when the `SCENE*` changes (see
   Control.md).
+- HUD: `Hud (HUD*)` / `Hud ()`, what is drawn over the scene while
+  `ENGINE::CONFIG::bHud` is on. The host owns it, hands it over before
+  `Activate`, and keeps it until the context has closed; none by default. Handing
+  it over closes whatever is open in it (see `src/hud/Hud.md`).
+- Desktop: `Desktop (DESKTOP*)`, where the renderer goes when the viewport is done
+  with it. Handed over before `Activate`; none by default (see "DESKTOP").
+  `Renderer_Initialize` takes the renderer the desktop keeps, if it has one for
+  this window, before making one; `Renderer_Shutdown` gives it to the desktop
+  instead of deleting it.
 - Primary gate: `Primary_Resolved()` (set once by SCENE after the primary
   fabric's presentation block and camera overrides are applied) /
   `IsPrimaryResolved()` (read every frame). The compositor seeds no camera pose
   until it is set.
+
+## DESKTOP
+
+Public class, `include/Viewport.h`, pImpl (`Desktop.cpp`). What a tab draws on: its
+window's surface, and the renderer made for it, kept from one viewport to the next.
+
+The host makes one for each tab and hands it to each of the tab's viewports. When
+a URL change closes the context, `VIEWPORT::Renderer_Shutdown` gives the renderer
+to the desktop (`Renderer_Keep`), which has it let go of the scene
+(`RENDERER::Scene_Release`) without drawing. The window holds the last picture,
+the HUD in it, until the next context's viewport takes the renderer
+(`Renderer_Take`) and draws. What the old scene retired is released by the new
+scene's first frames.
+
+A renderer belongs to the window it was made for. `Renderer_Take` for any other
+window destroys it and returns none.
+
+`Release ()` destroys the renderer the desktop keeps, and blocks until it is done:
+it posts a `JOB_COMPOSITOR` made for the desktop, so that happens on compositor
+agent 0. The host calls it for a tab going out of sight, and before the window
+goes away. The destructor does the same, so a desktop is deleted before the window,
+the HUD, and the engine.
 
 ## RENDERER (abstract)
 
@@ -68,10 +109,14 @@ SubmitCurves (vector<CURVE_DATA>)
 SubmitBoxes (vector<BOX_DATA>)
 SubmitPanels (vector<PANEL_DATA>)
 SubmitMeshes (vector<MESH_DATA>)
+Hud (HUD*)
 EndFrame ()
 ```
 
 After `EndFrame()`, framebuffer is available via `GetFrameBuffer()`.
+
+`Hud (HUD*)` names what is drawn over the scene, or nullptr for nothing. The
+compositor sets it every frame. See `src/hud/Hud.md`.
 
 ### Native Surface Rendering
 
@@ -137,8 +182,9 @@ change. The compositor copies `Time ()` into the public `m_ttNow` once per
 frame so every reader in that frame sees the same instant.
 
 `DisplayScale (float)` / `DisplayScale ()` is the display's physical pixels per
-logical pixel (the OS display scale, 1 at 96 DPI), set by the host each frame
-for the display the view is on; it is not seeded or saved. Together with the
+logical pixel (the OS display scale, 1 at 96 DPI), set by the host before
+`Activate`, so the first frames have it, and each frame after that, for the
+display the view is on; it is not seeded or saved. Together with the
 zoom it sets the field of view.
 
 In `BuildScene` the ANARI backend switches on each placed light's `eType`:
@@ -415,7 +461,14 @@ Scene retention: ANARI objects are created once via `BuildScene()` (first frame
 or after `InvalidateScene()`) and kept up to date incrementally. When there is
 no geometry, `BuildScene()` clears the world's `"instance"` and `"surface"`
 parameters so a transition to an empty scene leaves nothing on screen. Timing
-exposed via `GetLastSubmitSeconds()` / `GetLastRenderSeconds()`.
+exposed via `GetLastSubmitSeconds()` / `GetLastRenderSeconds()`, and the GPU's
+time for the newest frame it has finished via `GetLastGpuSeconds()` (Halogen's
+`"duration"` frame property; 0 until there is one).
+
+`Hud_Update ()`, called by `EndFrame` before the commits, puts the HUD in the
+frame or takes it out. The renderer makes a `HUD::DISPLAY` the first time a HUD
+is asked for and keeps it, out of the frame, while none is. The scene's own
+objects are not involved.
 
 ### Keyed sync of spheres and curves
 
@@ -606,6 +659,7 @@ local +X, the body's prime meridian.
 | File | Contents |
 |------|----------|
 | `Viewport.cpp` | VIEWPORT::Impl (activate/deactivate, input, framebuffer, timing) |
+| `Desktop.cpp` | DESKTOP: the renderer kept between viewports |
 | `Viewport.h` | Private header — RENDERER base, SPHERE_DATA, CURVE_DATA, BOX_DATA, PANEL_DATA, MESH_DATA, GLTF_RENDER_MODEL, Gltf_Render_Model_Build / Pose / Acquire / Publish / Release, CAMERA_DATA, UV_SPHERE |
 | `AnariRenderer.h` | RENDERER::ANARI declaration |
 | `AnariRenderer.cpp` | ANARI implementation (device, scene retention, native surface, shared mesh geometry/group, shared per-node-per-skin bone array + per-draw instance, sphere/box/curve/panel entries) |

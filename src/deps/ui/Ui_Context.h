@@ -23,6 +23,7 @@ namespace SNEEZE
 
    namespace DEP
    {
+      class UI_DRAW;
       class UI_RENDER;
 
       // Shared RmlUi manager: owns the one-time global RmlUi lifecycle (init
@@ -49,9 +50,14 @@ namespace SNEEZE
          // so RmlUi never holds a render manager for a freed interface.
          UI_RENDER* Render () const { return m_pRender; }
 
+         // The one that records pictures for the GPU, shared by every HUD for
+         // the same reason. The RmlUi lock covers it.
+         UI_DRAW*   Draw   () const { return m_pDraw; }
+
       private:
          ENGINE*    m_pEngine;
          UI_RENDER* m_pRender;        // shared by every panel; outlives Rml::Shutdown
+         UI_DRAW*   m_pDraw;          // shared by every HUD; outlives Rml::Shutdown
          bool       m_bInitialized;
       };
    } // namespace DEP

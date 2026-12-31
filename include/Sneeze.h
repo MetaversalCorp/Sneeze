@@ -28,6 +28,8 @@ namespace SNEEZE
    class JOB_RESOURCE;
    class JOB_COMPOSITOR;
    class RESOURCE_MANAGER;
+   class HUD;
+   class DESKTOP;
    class ICONTEXT;
    class IVIEWPORT;
 
@@ -47,6 +49,7 @@ namespace SNEEZE
 #include "Network.h"
 #include "Storage.h"
 #include "Scene.h"
+#include "Hud.h"
 #include "Viewport.h"
 #include "Persona.h"
 
@@ -155,6 +158,7 @@ namespace SNEEZE
          bool                          bGuides_Body;   // True = Draw body guides (axes, equator, meridians, barycenter line) around bodies, False = Hides them
          bool                          bGuides_Orbit;  // True = Draw orbit guides (major and minor axes, focus +Y, normal) for a star system's children, False = Hides them
          bool                          bLabels_Body;   // True = Draw each body's name over a short tick above it, False = Hides them
+         bool                          bHud;           // True = Draw the HUD over the scene of each viewport that has one, False = Hides it
          USER_DEFAULT                  Default;
       };
 
@@ -180,9 +184,11 @@ namespace SNEEZE
       // panel Update/Render and context create/remove on the compositor thread,
       // and the host's context create/remove + Update/Render + ReleaseRenderManagers
       // on the UI thread -- must bracket itself with these. Recursive, so nested
-      // engine-side calls are safe.
-      static void Ui_Lock   ();
-      static void Ui_Unlock ();
+      // engine-side calls are safe. Ui_TryLock never waits: false means another
+      // thread has it, and true is ended by Ui_Unlock like Ui_Lock.
+      static void Ui_Lock    ();
+      static bool Ui_TryLock ();
+      static void Ui_Unlock  ();
 
       // RAII bracket around Ui_Lock / Ui_Unlock.
       class UI_GUARD

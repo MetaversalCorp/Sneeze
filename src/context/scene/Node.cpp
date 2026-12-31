@@ -647,6 +647,21 @@ public:
       return sClick;
    }
 
+   void Keystroke (const KEYSTROKE& Keystroke)
+   {
+      if (m_pPanel)
+         m_pPanel->Keystroke (Keystroke);
+   }
+
+   void Blur ()
+   {
+      if (m_pPanel)
+         m_pPanel->Blur ();
+   }
+
+   FIELD   Field  () const { return m_pPanel ? m_pPanel->Field ()  : FIELD ();       }
+   eCURSOR Cursor () const { return m_pPanel ? m_pPanel->Cursor () : kCURSOR_DEFAULT; }
+
    const uint8_t* Pixels () const
    {
       const uint8_t* pPixels = nullptr;
@@ -1015,6 +1030,11 @@ std::string NODE::Pointer (int nX, int nY, bool bDown, bool bUp)
 {
    return m_pImpl->Pointer (nX, nY, bDown, bUp);
 }
+
+void    NODE::Keystroke (const KEYSTROKE& Keystroke) { m_pImpl->Keystroke (Keystroke); }
+void    NODE::Blur      ()                           { m_pImpl->Blur ();               }
+FIELD   NODE::Field     () const                     { return m_pImpl->Field ();       }
+eCURSOR NODE::Cursor    () const                     { return m_pImpl->Cursor ();      }
 
 const uint8_t* NODE::Pixels () const
 {

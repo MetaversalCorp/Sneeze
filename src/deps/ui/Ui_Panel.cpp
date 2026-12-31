@@ -16,6 +16,7 @@
 #include "ui/Ui_Context.h"
 #include "ui/Ui_Render.h"
 #include "ui/Ui_File.h"
+#include "ui/Ui_Typing.h"
 
 #include <RmlUi/Core.h>
 #include <RmlUi/Core/Context.h>
@@ -24,6 +25,9 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <cmath>
+#include <limits>
 #include <mutex>
 #include <vector>
 
@@ -141,6 +145,8 @@ UI_PANEL::UI_PANEL ()
    , m_bDirty (true)
    , m_bOver (false)
    , m_bListening (false)
+   , m_eCursor (kCURSOR_DEFAULT)
+   , m_nBlink (std::numeric_limits<int64_t>::max ())
 {
    m_pClick = new CLICK (&m_sClick);
 }
@@ -198,6 +204,8 @@ void UI_PANEL::Source (const std::string& sSource)
       }
       m_bOver = false;
       m_bDirty = true;
+      m_eCursor = kCURSOR_DEFAULT;
+      Field_Update ();
    }
 }
 
@@ -260,11 +268,69 @@ std::string UI_PANEL::Pointer (int nX, int nY, bool bDown, bool bUp)
             sClick = m_sClick;
          }
       }
+
+      m_eCursor = UI_TYPING::Cursor (m_pRmlContext);
+      Field_Update ();
    }
 
    Ui_File_Unbind ();
 
    return sClick;
+}
+
+void UI_PANEL::Keystroke (const KEYSTROKE& Keystroke)
+{
+   if (Keystroke.eKey == KEYSTROKE::kKEY_ESCAPE)
+      Blur ();
+   else
+   {
+      SNEEZE::ENGINE::UI_GUARD uiGuard;
+
+      if (m_pRmlContext  &&  m_pDocument)
+      {
+         UI_TYPING::Apply (m_pRmlContext, Keystroke);
+         Field_Update ();
+         m_bDirty = true;
+      }
+   }
+}
+
+void UI_PANEL::Blur ()
+{
+   SNEEZE::ENGINE::UI_GUARD uiGuard;
+
+   if (m_pRmlContext  &&  m_pDocument)
+   {
+      UI_TYPING::Blur (m_pRmlContext);
+      Field_Update ();
+      m_bDirty = true;
+   }
+}
+
+// Runs under the RmlUi lock.
+void UI_PANEL::Field_Update ()
+{
+   FIELD Place = (m_pRmlContext  &&  m_pDocument) ? UI_TYPING::Place (m_pRmlContext) : FIELD ();
+
+   std::lock_guard<std::mutex> lock (m_mxPanel);
+   m_Field = Place;
+}
+
+SNEEZE::FIELD UI_PANEL::Field () const
+{
+   std::lock_guard<std::mutex> lock (m_mxPanel);
+
+   return m_Field;
+}
+
+SNEEZE::eCURSOR UI_PANEL::Cursor () const
+{
+   return m_eCursor;
+}
+
+bool UI_PANEL::IsBlink () const
+{
+   return std::chrono::steady_clock::now ().time_since_epoch ().count () >= m_nBlink;
 }
 
 bool UI_PANEL::EnsureDocument ()
@@ -326,6 +392,8 @@ bool UI_PANEL::Render (ENGINE* pEngine, int nWidth, int nHeight, float dDensity,
          m_pRmlContext = Rml::CreateContext (m_sName, Rml::Vector2i (nWidth, nHeight), pUi_Render);
          if (m_pRmlContext)
          {
+            // The cursor is the host's to set, on a thread of its own.
+            m_pRmlContext->EnableMouseCursor (false);
             m_pRmlContext->SetDensityIndependentPixelRatio (dDensity);
             m_dDensity = dDensity;
             m_bDirty = true;
@@ -349,6 +417,9 @@ bool UI_PANEL::Render (ENGINE* pEngine, int nWidth, int nHeight, float dDensity,
       if (m_pRmlContext  &&  EnsureDocument ())
       {
          const bool bLive = pUi_Render->LiveTexture_Update ();
+
+         if (IsBlink ())
+            m_bDirty = true;
 
          // A new camera sample only needs the img rect rewritten. A full RmlUi
          // software raster of the panel is what drops a 60 Hz compositor.
@@ -389,6 +460,10 @@ bool UI_PANEL::Render (ENGINE* pEngine, int nWidth, int nHeight, float dDensity,
                m_pRmlContext->Render ();
                Straighten (pUi_Render);
                m_bDirty = false;
+
+               double dDelay = UI_TYPING::Field (m_pRmlContext) ? m_pRmlContext->GetNextUpdateDelay () : std::numeric_limits<double>::infinity ();
+
+               m_nBlink = std::isfinite (dDelay) ? (std::chrono::steady_clock::now () + std::chrono::duration_cast<std::chrono::steady_clock::duration> (std::chrono::duration<double> (std::min (dDelay, 3600.0)))).time_since_epoch ().count () : std::numeric_limits<int64_t>::max ();
             }
          }
 
@@ -509,7 +584,7 @@ const uint8_t* UI_PANEL::Pixels () const
 
 bool UI_PANEL::Dirty () const
 {
-   return m_bDirty;
+   return m_bDirty  ||  IsBlink ();
 }
 
 void UI_PANEL::Snapshot (const uint8_t*& pbPixels, int& nWidth, int& nHeight, uint32_t& nSerial) const

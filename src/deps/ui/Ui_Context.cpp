@@ -13,6 +13,7 @@
 // limitations under the License.
 
 #include "ui/Ui_Context.h"
+#include "ui/Ui_Draw.h"
 #include "ui/Ui_Render.h"
 #include "ui/Ui_File.h"
 #include "camera/Capture.h"
@@ -70,6 +71,7 @@ namespace
 UI_CONTEXT::UI_CONTEXT (ENGINE* pEngine)
    : m_pEngine (pEngine)
    , m_pRender (nullptr)
+   , m_pDraw (nullptr)
    , m_bInitialized (false)
 {
 }
@@ -82,8 +84,10 @@ UI_CONTEXT::~UI_CONTEXT ()
       Rml::Shutdown ();
       m_bInitialized = false;
    }
-   // The render interface must outlive Rml::Shutdown (which releases geometry
-   // and textures back through it), so it is destroyed last.
+   // The render interfaces must outlive Rml::Shutdown (which releases geometry
+   // and textures back through them), so they are destroyed last.
+   delete m_pDraw;
+   m_pDraw = nullptr;
    delete m_pRender;
    m_pRender = nullptr;
 }
@@ -91,6 +95,7 @@ UI_CONTEXT::~UI_CONTEXT ()
 bool UI_CONTEXT::Initialize ()
 {
    m_pRender = new UI_RENDER ();
+   m_pDraw   = new UI_DRAW ();
 
    pUiSystem.SetSneeze (m_pEngine);
    Rml::SetSystemInterface (&pUiSystem);

@@ -51,6 +51,10 @@ public:
       m_pViewport        (pViewport),
       m_pContext         (pContext),
       m_pHost            (nullptr),
+      m_pHud             (nullptr),
+      m_pDesktop         (nullptr),
+      m_pNativeWindow    (nullptr),
+      m_bPointer_Hud     (false),
       m_pJob_Compositor  (nullptr),
       m_pRenderer        (nullptr),
       m_bScene_Invalidate (false),
@@ -131,14 +135,26 @@ public:
          if (m_pHost)
          {
             std::string sLibrary = m_pContext->Engine ()->Host ()->sRenderer ();
+
+            m_pNativeWindow = m_pHost->FrameWindow ();
+
+            if (m_pDesktop)
+               m_pRenderer = m_pDesktop->Renderer_Take (m_pNativeWindow);
    
-            if (!sLibrary.empty ())
+            if (m_pRenderer)
+            {
+               if (m_pRenderer->GetWidth () != m_nWidth  ||  m_pRenderer->GetHeight () != m_nHeight)
+                  m_pRenderer->Resize (m_nWidth, m_nHeight);
+
+               m_pViewport->m_tpLastFrame = std::chrono::steady_clock::now ();
+               m_pViewport->m_tpLastCameraUpdate = m_pViewport->m_tpLastFrame;
+            }
+            else if (!sLibrary.empty ())
             {
                auto* pRenderer = new RENDERER::ANARI (m_pContext->Engine (), sLibrary);
    
-               void* pNativeWindow = m_pHost->FrameWindow ();
-               if (pNativeWindow)
-                  pRenderer->SetNativeWindow (pNativeWindow);
+               if (m_pNativeWindow)
+                  pRenderer->SetNativeWindow (m_pNativeWindow);
    
                if (pRenderer->Initialize (m_nWidth, m_nHeight))
                {
@@ -166,7 +182,11 @@ public:
    {
       if (m_pRenderer)
       {
-         delete m_pRenderer;
+         if (m_pDesktop)
+            m_pDesktop->Renderer_Keep (m_pRenderer, m_pNativeWindow);
+         else
+            delete m_pRenderer;
+
          m_pRenderer = nullptr;
       }
    }
@@ -177,16 +197,41 @@ public:
 
    void Input_Mouse (int nX, int nY, int nDX, int nDY, float dScrollY, bool bMouseLeft, bool bMouseRight)
    {
+      bool bHud = m_pHud  &&  m_pHud->Input_Mouse (nX, nY, dScrollY, bMouseLeft, bMouseRight);
+
       std::lock_guard<std::mutex> guard (m_mxInput);
 
-      m_Input.nMouseDX += nDX;
-      m_Input.nMouseDY += nDY;
-      m_Input.dScrollY += dScrollY;
-      m_Input.bMouseLeft = bMouseLeft;
-      m_Input.bMouseRight = bMouseRight;
+      m_Input.nPointerX = nX;
+      m_Input.nPointerY = nY;
 
-      if (m_Basis.bValid)
-         Pointer_Offset (nX, nY, m_Input.dPointerX, m_Input.dPointerY);
+      if (bHud)
+      {
+         m_Input.bBlur       = m_Input.bBlur  ||  bMouseLeft  ||  bMouseRight;
+         m_Input.bMouseLeft  = false;
+         m_Input.bMouseRight = false;
+
+         if (!m_bPointer_Hud)
+         {
+            m_Input.bRayLeave = true;
+
+            // A position alone is out of date now. A press or release is not.
+            if (!m_Input.bRayDown  &&  !m_Input.bRayUp)
+               m_Input.bRay = false;
+         }
+      }
+      else
+      {
+         m_Input.nMouseDX += nDX;
+         m_Input.nMouseDY += nDY;
+         m_Input.dScrollY += dScrollY;
+         m_Input.bMouseLeft = bMouseLeft;
+         m_Input.bMouseRight = bMouseRight;
+
+         if (m_Basis.bValid)
+            Pointer_Offset (nX, nY, m_Input.dPointerX, m_Input.dPointerY);
+      }
+
+      m_bPointer_Hud = bHud;
    }
 
    // A viewport pixel's offset from the view centre along the camera's right
@@ -247,6 +292,50 @@ public:
    }
 #endif
 
+   bool Input_Keystroke (const KEYSTROKE& Keystroke)
+   {
+      bool bResult = m_pHud  &&  m_pHud->Input_Keystroke (Keystroke);
+
+      if (!bResult)
+      {
+         std::lock_guard<std::mutex> guard (m_mxInput);
+
+         bResult = m_Field_Panel.bFocus;
+
+         if (bResult)
+            m_Input.aKeystroke.push_back (Keystroke);
+      }
+
+      return bResult;
+   }
+
+   FIELD Field ()
+   {
+      FIELD Result = m_pHud ? m_pHud->Field () : FIELD ();
+
+      if (!Result.bFocus)
+      {
+         std::lock_guard<std::mutex> guard (m_mxInput);
+         Result = m_Field_Panel;
+      }
+
+      return Result;
+   }
+
+   eCURSOR Cursor ()
+   {
+      bool    bHud    = false;
+      eCURSOR eResult = kCURSOR_DEFAULT;
+
+      {
+         std::lock_guard<std::mutex> guard (m_mxInput);
+         bHud    = m_bPointer_Hud;
+         eResult = m_eCursor_Panel;
+      }
+
+      return (bHud  &&  m_pHud) ? m_pHud->Cursor () : eResult;
+   }
+
    void Input_MoveScale (float dScale)
    {
       std::lock_guard<std::mutex> guard (m_mxInput);
@@ -261,6 +350,7 @@ public:
       m_Input.dp3RayOrigin    = dp3Origin;
       m_Input.dv3RayDirection = dv3Direction;
       m_Input.bRay            = true;
+      m_Input.bRayLeave       = false;
 
       if (ePhase == VIEWPORT::kRAY_DOWN)
          m_Input.bRayDown = true;
@@ -274,7 +364,7 @@ public:
 
       bool bResult = false;
 
-      if (m_Basis.bValid)
+      if (m_Basis.bValid  &&  !m_bPointer_Hud)
       {
          double dSx;
          double dSy;
@@ -316,9 +406,13 @@ public:
       m_Input.nMouseDX = 0;
       m_Input.nMouseDY = 0;
       m_Input.dScrollY = 0.0f;
+      Input.bRayLeave = Input.bRayLeave  &&  !Input.bRay;
+      m_Input.bRayLeave = m_Input.bRayLeave  &&  m_Input.bRay;
       m_Input.bRay = false;
       m_Input.bRayDown = false;
       m_Input.bRayUp = false;
+      m_Input.bBlur = false;
+      m_Input.aKeystroke.clear ();
 #ifdef TEMPORARY_DIGIT_KEYS
       m_Input.nDigits   = 0;
       m_Input.nKeyEdges = 0;
@@ -363,6 +457,10 @@ public:
    VIEWPORT*               m_pViewport;
    CONTEXT*                m_pContext;
    IVIEWPORT*              m_pHost;
+   HUD*                    m_pHud;
+   DESKTOP*                m_pDesktop;
+   void*                   m_pNativeWindow;    // the window m_pRenderer draws in
+   bool                    m_bPointer_Hud;     // the HUD took the last mouse sample; guarded by m_mxInput
    JOB_COMPOSITOR*         m_pJob_Compositor;
    RENDERER*               m_pRenderer;
    std::atomic<bool>       m_bScene_Invalidate;
@@ -372,6 +470,8 @@ public:
    // Input
    std::mutex              m_mxInput;
    INPUT                   m_Input;
+   FIELD                   m_Field_Panel;                       // guarded by m_mxInput, as is the next
+   eCURSOR                 m_eCursor_Panel = kCURSOR_DEFAULT;
 
    // Framebuffer
    std::mutex              m_mxFrameBuffer;
@@ -407,6 +507,7 @@ public:
    // Compositor thread only.
    bool                    m_bRay_Capture = false;
    uint64_t                m_qwRay_Panel  = 0;
+   uint64_t                m_qwField_Panel = 0;
 
    // Absolute world pose (set from any thread; applied by the compositor while
    // active, until the user interacts)
@@ -438,6 +539,7 @@ public:
       double dScene   = 0.0;
       double dSubmit  = 0.0;
       double dRender  = 0.0;
+      double dGpu     = 0.0;
       double dPublish = 0.0;
    };
 
@@ -495,6 +597,7 @@ VIEWPORT::VIEWPORT (CONTEXT* pContext) :
    m_dAccumScene   (0.0),
    m_dAccumSubmit  (0.0),
    m_dAccumRender  (0.0),
+   m_dAccumGpu     (0.0),
    m_dAccumPublish (0.0)
 {
    Time_Reset ();
@@ -542,6 +645,17 @@ bool                 VIEWPORT::IsActive        () const { return m_pImpl->m_pHos
 VIEWPORT::VIEW&      VIEWPORT::View            ()       { return m_pImpl->m_View;                }
 VIEWPORT::COMPOSITOR_STATE& VIEWPORT::CompositorState () { return m_pImpl->m_CompositorState;     }
 VIEWPORT::RENDERER*  VIEWPORT::Renderer        () const { return m_pImpl->m_pRenderer;           }
+SNEEZE::HUD*         VIEWPORT::Hud             () const { return m_pImpl->m_pHud;                }
+void                 VIEWPORT::Desktop         (DESKTOP* pDesktop) { m_pImpl->m_pDesktop = pDesktop;   }
+
+// A HUD comes to each context as it starts, with nothing open.
+void VIEWPORT::Hud (HUD* pHud)
+{
+   m_pImpl->m_pHud = pHud;
+
+   if (pHud)
+      pHud->Close_All ();
+}
 
 // ---------------------------------------------------------------------------
 // Camera absolute world pose
@@ -857,6 +971,11 @@ void VIEWPORT::Input_MoveScale (float dScale)
    m_pImpl->Input_MoveScale (dScale);
 }
 
+bool    VIEWPORT::Input_Keystroke (const KEYSTROKE& Keystroke) { return m_pImpl->Input_Keystroke (Keystroke); }
+FIELD   VIEWPORT::Field           () const                     { return m_pImpl->Field ();                    }
+bool    VIEWPORT::IsKeyboard      () const                     { return m_pImpl->Field ().bFocus;             }
+eCURSOR VIEWPORT::Cursor          () const                     { return m_pImpl->Cursor ();                   }
+
 void VIEWPORT::Input_Ray (const DPOINT3& dp3Origin, const DVECTOR3& dv3Direction, int ePhase)
 {
    m_pImpl->Input_Ray (dp3Origin, dv3Direction, ePhase);
@@ -890,6 +1009,26 @@ uint64_t VIEWPORT::Ray_Panel () const
 void VIEWPORT::Ray_Panel (uint64_t qwObjectIx)
 {
    m_pImpl->m_qwRay_Panel = qwObjectIx;
+}
+
+uint64_t VIEWPORT::Field_Panel () const
+{
+   return m_pImpl->m_qwField_Panel;
+}
+
+void VIEWPORT::Field_Panel (uint64_t qwObjectIx, const FIELD& Field)
+{
+   std::lock_guard<std::mutex> guard (m_pImpl->m_mxInput);
+
+   m_pImpl->m_qwField_Panel = qwObjectIx;
+   m_pImpl->m_Field_Panel   = Field;
+}
+
+void VIEWPORT::Cursor_Panel (eCURSOR eCursor)
+{
+   std::lock_guard<std::mutex> guard (m_pImpl->m_mxInput);
+
+   m_pImpl->m_eCursor_Panel = eCursor;
 }
 
 VIEWPORT::INPUT VIEWPORT::Input_Consume ()
@@ -926,6 +1065,7 @@ void VIEWPORT::Accumulate (eACCUMULATE eType, std::chrono::steady_clock::time_po
       case kACCUMULATE_SCENE:   m_dAccumScene   += dDuration;  break;
       case kACCUMULATE_SUBMIT:  m_dAccumSubmit  += dDuration;  break;
       case kACCUMULATE_RENDER:  m_dAccumRender  += dDuration;  break;
+      case kACCUMULATE_GPU:     m_dAccumGpu     += dDuration;  break;
       case kACCUMULATE_PUBLISH: m_dAccumPublish += dDuration;  break;
    }
 }
@@ -938,6 +1078,7 @@ void VIEWPORT::Accumulate (eACCUMULATE eType, double dSeconds)
       case kACCUMULATE_SCENE:   m_dAccumScene   += dSeconds;  break;
       case kACCUMULATE_SUBMIT:  m_dAccumSubmit  += dSeconds;  break;
       case kACCUMULATE_RENDER:  m_dAccumRender  += dSeconds;  break;
+      case kACCUMULATE_GPU:     m_dAccumGpu     += dSeconds;  break;
       case kACCUMULATE_PUBLISH: m_dAccumPublish += dSeconds;  break;
    }
 }
@@ -983,6 +1124,7 @@ void VIEWPORT::Diagnostics (bool bPresented)
       Sum.dScene   = m_dAccumScene;
       Sum.dSubmit  = m_dAccumSubmit;
       Sum.dRender  = m_dAccumRender;
+      Sum.dGpu     = m_dAccumGpu;
       Sum.dPublish = m_dAccumPublish;
 
       m_pImpl->m_aRendering_Trend[m_pImpl->m_nRendering_Trend] = Sum;
@@ -1005,6 +1147,7 @@ void VIEWPORT::Diagnostics (bool bPresented)
          Total.dScene   += Second.dScene;
          Total.dSubmit  += Second.dSubmit;
          Total.dRender  += Second.dRender;
+         Total.dGpu     += Second.dGpu;
          Total.dPublish += Second.dPublish;
       }
 
@@ -1026,6 +1169,7 @@ void VIEWPORT::Diagnostics (bool bPresented)
       Rendering.Window_Last.dScene        = m_dAccumScene   / m_nFrameCount * 1000.0;
       Rendering.Window_Last.dSubmit       = m_dAccumSubmit  / m_nFrameCount * 1000.0;
       Rendering.Window_Last.dRender       = m_dAccumRender  / m_nFrameCount * 1000.0;
+      Rendering.Window_Last.dGpu          = m_dAccumGpu     / m_nFrameCount * 1000.0;
       Rendering.Window_Last.dPublish      = m_dAccumPublish / m_nFrameCount * 1000.0;
 
       Rendering.Window_Trend.dDisplayHz    = Total.nPresent / Total.dSecond;
@@ -1040,6 +1184,7 @@ void VIEWPORT::Diagnostics (bool bPresented)
       Rendering.Window_Trend.dScene        = Total.dScene   / Total.nFrame * 1000.0;
       Rendering.Window_Trend.dSubmit       = Total.dSubmit  / Total.nFrame * 1000.0;
       Rendering.Window_Trend.dRender       = Total.dRender  / Total.nFrame * 1000.0;
+      Rendering.Window_Trend.dGpu          = Total.dGpu     / Total.nFrame * 1000.0;
       Rendering.Window_Trend.dPublish      = Total.dPublish / Total.nFrame * 1000.0;
 
       this->Rendering (Rendering);
@@ -1051,6 +1196,7 @@ void VIEWPORT::Diagnostics (bool bPresented)
       m_dAccumScene   = 0.0;
       m_dAccumSubmit  = 0.0;
       m_dAccumRender  = 0.0;
+      m_dAccumGpu     = 0.0;
       m_dAccumPublish = 0.0;
    }
 
