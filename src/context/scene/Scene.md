@@ -137,8 +137,9 @@ reads an optional `"Primary"` block from the MSF payload:
   time scale and orbit-trail length.
 
 A value the fabric does not author takes the user's saved default
-(`ENGINE::CONFIG::Default`, an `ENGINE::USER_DEFAULT` the host app fills from
-its Settings "Save as my defaults" button), and failing that the built-in
+(`ENGINE::CONFIG::Default`, an `ENGINE::USER_DEFAULT` the engine keeps in its
+own storage and the host app sets with `ENGINE::SetConfig`), and failing that
+the built-in
 default: ambient `SCENE_DEFAULT_AMBIENT = 1.0` (the top of the viewport's
 ambient scale), zoom `SCENE_DEFAULT_ZOOM = 0.35` (about 60 degrees across 1080
 pixels at a display scale of 1), spread and time scale 1, trail length 1/3.

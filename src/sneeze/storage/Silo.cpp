@@ -27,8 +27,29 @@ public:
       m_pSilo          (pSilo),
       m_pIStorage_Impl (pIStorage_Impl),
       m_pContainer     (pContainer),
-      m_bAttached      (false)
+      m_nCount_Attach  (0)
    {
+      m_asPath[kSILO_SCOPE_PERMANENT_ORG]       = Path_Join (pContainer->Path_Permanent_Org (), "Storage");
+      m_asPath[kSILO_SCOPE_PERMANENT_CONTAINER] = Path_Join (pContainer->Path_Permanent_All (), "Storage");
+      m_asPath[kSILO_SCOPE_TEMPORARY_ORG]       = Path_Join (pContainer->Path_Temporary_Org (), "Storage");
+      m_asPath[kSILO_SCOPE_TEMPORARY_CONTAINER] = Path_Join (pContainer->Path_Temporary_All (), "Storage");
+
+      for (int nScope = 0; nScope < kSILO_SCOPE_COUNT; nScope++)
+         m_apUnit[nScope] = nullptr;
+   }
+
+   Impl (SILO* pSilo, ISTORAGE_IMPL* pIStorage_Impl, const std::string& sPath_Permanent, const std::string& sPath_Temporary, const std::string& sUser) :
+      m_pSilo          (pSilo),
+      m_pIStorage_Impl (pIStorage_Impl),
+      m_pContainer     (nullptr),
+      m_sUser          (sUser),
+      m_nCount_Attach  (0)
+   {
+      m_asPath[kSILO_SCOPE_PERMANENT_DEVICE]    = Path_Join (sPath_Permanent, "Storage");
+      m_asPath[kSILO_SCOPE_PERMANENT_USER]      = Path_Join (Path_Join (sPath_Permanent, sUser), "Storage");
+      m_asPath[kSILO_SCOPE_TEMPORARY_DEVICE]    = Path_Join (sPath_Temporary, "Storage");
+      m_asPath[kSILO_SCOPE_TEMPORARY_USER]      = Path_Join (Path_Join (sPath_Temporary, sUser), "Storage");
+
       for (int nScope = 0; nScope < kSILO_SCOPE_COUNT; nScope++)
          m_apUnit[nScope] = nullptr;
    }
@@ -45,7 +66,7 @@ public:
 
    ~Impl ()
    {
-      if (m_bAttached)
+      while (m_nCount_Attach > 0)
          Detach ();
 
       for (int nScope = 0; nScope < kSILO_SCOPE_COUNT; nScope++)
@@ -62,25 +83,25 @@ public:
    // Path helpers
    // ---------------------------------------------------------------------------
 
+   static std::string Path_Join (const std::string& sPath, const std::string& sName)
+   {
+      return (std::filesystem::path (sPath) / sName).generic_string ();
+   }
+
    std::string Path (eSILO_SCOPE eScope) const
    {
-      const std::string* psBasePath = nullptr;
-
-      switch (eScope)
-      {
-         case kSILO_SCOPE_PERMANENT_ORG:       psBasePath = &m_pContainer->Path_Permanent_Org (); break;
-         default:
-         case kSILO_SCOPE_PERMANENT_CONTAINER: psBasePath = &m_pContainer->Path_Permanent_All (); break;
-         case kSILO_SCOPE_TEMPORARY_ORG:       psBasePath = &m_pContainer->Path_Temporary_Org (); break;
-         case kSILO_SCOPE_TEMPORARY_CONTAINER: psBasePath = &m_pContainer->Path_Temporary_All (); break;
-      }
-
-      return (std::filesystem::path (*psBasePath) / "Storage").generic_string ();
+      return m_asPath[eScope];
    }
 
    std::string Filename (eSILO_SCOPE eScope, const std::string& sExt = "") const
    {
-      std::string sName = (eScope == kSILO_SCOPE_PERMANENT_ORG || eScope == kSILO_SCOPE_TEMPORARY_ORG) ? "organization" : "container";
+      bool        bShared = (eScope == kSILO_SCOPE_PERMANENT_ORG  ||  eScope == kSILO_SCOPE_TEMPORARY_ORG);
+      std::string sName;
+
+      if (m_pContainer)
+         sName = bShared ? "organization" : "container";
+      else
+         sName = bShared ? "device" : "user";
 
       if (!sExt.empty ())
          sName += "." + sExt;
@@ -90,21 +111,22 @@ public:
 
    std::string Pathname (eSILO_SCOPE eScope, const std::string& sExt = "") const
    {
-      return (std::filesystem::path (Path (eScope)) / Filename (eScope, sExt)).generic_string ();
+      return Path_Join (Path (eScope), Filename (eScope, sExt));
    }
 
    // ---------------------------------------------------------------------------
    // Attach / Detach
+   //
+   // A silo can have several users at once (its container and the inspector), so
+   // the units stay loaded until the last one detaches.
    // ---------------------------------------------------------------------------
 
    void Attach ()
    {
       std::lock_guard<std::mutex> guard (m_mxSilo);
 
-      if (!m_bAttached)
+      if (m_nCount_Attach++ == 0)
       {
-         m_bAttached = true;
-
          for (int nScope = 0; nScope < kSILO_SCOPE_COUNT; nScope++)
             m_apUnit[nScope]->Attach ();
       }
@@ -114,12 +136,10 @@ public:
    {
       std::lock_guard<std::mutex> guard (m_mxSilo);
 
-      if (m_bAttached)
+      if (m_nCount_Attach > 0  &&  --m_nCount_Attach == 0)
       {
          for (int nScope = 0; nScope < kSILO_SCOPE_COUNT; nScope++)
             m_apUnit[nScope]->Detach (m_pContainer);
-
-         m_bAttached = false;
       }
    }
 
@@ -161,9 +181,11 @@ public:
    SILO*                            m_pSilo;
    ISTORAGE_IMPL*                   m_pIStorage_Impl;
    CONTAINER*                       m_pContainer;
+   std::string                      m_sUser;
+   std::string                      m_asPath[kSILO_SCOPE_COUNT];
    UNIT*                            m_apUnit[kSILO_SCOPE_COUNT];
    std::mutex                       m_mxSilo;
-   bool                             m_bAttached;
+   uint32_t                         m_nCount_Attach;
 };
 
 // ===========================================================================
@@ -172,6 +194,11 @@ public:
 
 SILO::SILO (ISTORAGE_IMPL* pIStorage_Impl, CONTAINER* pContainer) :
    m_pImpl (new Impl (this, pIStorage_Impl, pContainer))
+{
+}
+
+SILO::SILO (ISTORAGE_IMPL* pIStorage_Impl, const std::string& sPath_Permanent, const std::string& sPath_Temporary, const std::string& sUser) :
+   m_pImpl (new Impl (this, pIStorage_Impl, sPath_Permanent, sPath_Temporary, sUser))
 {
 }
 
@@ -189,7 +216,7 @@ SILO::~SILO ()
 // Accessors
 // ---------------------------------------------------------------------------
 
-std::string SILO::DisplayName ()                                                                           const { return m_pImpl->m_pContainer->Identity ()->DisplayName (); }
+std::string SILO::DisplayName ()                                                                           const { return m_pImpl->m_pContainer ? m_pImpl->m_pContainer->Identity ()->DisplayName () : m_pImpl->m_sUser; }
 CONTAINER*  SILO::Container   ()                                                                           const { return m_pImpl->m_pContainer; }
 
 std::string SILO::Path        (eSILO_SCOPE eScope)                                                         const { return m_pImpl->Path     (eScope);       }

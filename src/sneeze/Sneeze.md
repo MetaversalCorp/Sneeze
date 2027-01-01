@@ -50,8 +50,30 @@ services in order:
 9. CONSOLE
 10. NETWORK
 11. STORAGE
+12. The engine's own silo, and its settings read from it (`Config_Open`)
 
 `PERSONA` is constructed first. Shutdown tears down in reverse order.
+
+### Settings
+
+`ENGINE::CONFIG` holds what the engine remembers for the user: the developer
+guides and labels, the HUD switch, the movement speed, and the saved
+presentation defaults (`USER_DEFAULT`). The engine reads it from its own storage
+in `Initialize ()`; the host application passes nothing in. `GetConfig` copies it
+out, and `SetConfig` applies it and saves whatever changed.
+
+It is kept in a silo with no container (see `Storage.md`), in
+`sAppDataPath/Sneeze/Engine/<user>/Storage/user.json`, where `<user>` is
+`ENGINE::sUSER_DEFAULT` (`"000000000000"`). `Engine/Storage/device.json` is for
+what belongs to the device; nothing is kept there yet.
+
+| Key | `CONFIG` member | When absent |
+|---|---|---|
+| `guides.body`, `guides.orbit` | `bGuides_Body`, `bGuides_Orbit` | false |
+| `labels.body` | `bLabels_Body` | true |
+| `hud.enabled` | `bHud` | false |
+| `movement.scale` | `fMoveScale` | 1 |
+| `defaults.ambient`, `.zoom`, `.spread`, `.timescale`, `.trail_length` | `Default` | not saved |
 
 ### Context Lifecycle
 
@@ -77,6 +99,10 @@ ENGINE owns three path strings:
 
 `InitializePaths()` creates directories, scans for orphaned session folders,
 and queues them for cleanup via AGENT::SCRUB.
+
+`Path_Session ()` gives a host application the session folder, for temporary
+files of its own. It is deleted at shutdown, or at the next start after a crash,
+so whatever is open in it must be closed before the engine is deleted.
 
 ## IENGINE
 

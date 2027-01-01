@@ -76,9 +76,7 @@ public:
 
          pSilo = new SILO (this, pContainer);
 
-         m_apSilo.push_back (pSilo);
-
-         pSilo->Initialize ();
+         Silo_Add (pSilo);
 
          pContainer->Context ()->Host ()->OnStorageSiloCreated (pSilo);
       }
@@ -94,11 +92,28 @@ public:
 
          pContainer->Context ()->Host ()->OnStorageSiloDeleted (pSilo);
 
-         auto it = std::find (m_apSilo.begin (), m_apSilo.end (), pSilo);
-         if (it != m_apSilo.end ())
-            m_apSilo.erase (it);
+         Silo_Remove (pSilo);
+      }
+   }
 
-         delete pSilo;
+   SILO* Silo_Open (const std::string& sPath_Permanent, const std::string& sPath_Temporary, const std::string& sUser)
+   {
+      std::lock_guard<std::recursive_mutex> guard (m_mxStorage_Silo);
+
+      SILO* pSilo = new SILO (this, sPath_Permanent, sPath_Temporary, sUser);
+
+      Silo_Add (pSilo);
+
+      return pSilo;
+   }
+
+   void Silo_Close (SILO* pSilo)
+   {
+      if (pSilo)
+      {
+         std::lock_guard<std::recursive_mutex> guard (m_mxStorage_Silo);
+
+         Silo_Remove (pSilo);
       }
    }
 
@@ -109,8 +124,29 @@ public:
          std::lock_guard<std::recursive_mutex> guard (m_mxStorage_Silo);
 
          for (SILO* pSilo : m_apSilo)
-            pEnum->OnSilo (pSilo);
+         {
+            if (pSilo->Container ())
+               pEnum->OnSilo (pSilo);
+         }
       }
+   }
+
+   // The caller holds m_mxStorage_Silo.
+
+   void Silo_Add (SILO* pSilo)
+   {
+      m_apSilo.push_back (pSilo);
+
+      pSilo->Initialize ();
+   }
+
+   void Silo_Remove (SILO* pSilo)
+   {
+      auto it = std::find (m_apSilo.begin (), m_apSilo.end (), pSilo);
+      if (it != m_apSilo.end ())
+         m_apSilo.erase (it);
+
+      delete pSilo;
    }
 
    // ---------------------------------------------------------------------------
@@ -191,3 +227,10 @@ STORAGE::~STORAGE ()
 SILO* STORAGE::Silo_Open  (CONTAINER* pContainer)              { return m_pImpl->Silo_Open  (pContainer); }
 void  STORAGE::Silo_Close (CONTAINER* pContainer, SILO* pSilo) {        m_pImpl->Silo_Close (pContainer, pSilo); }
 void  STORAGE::Silo_Enum  (IENUM_SILO* pEnum)                  {        m_pImpl->Silo_Enum  (pEnum); }
+
+// ---------------------------------------------------------------------------
+// Without a container
+// ---------------------------------------------------------------------------
+
+SILO* STORAGE::Silo_Open  (const std::string& sPath_Permanent, const std::string& sPath_Temporary, const std::string& sUser) { return m_pImpl->Silo_Open  (sPath_Permanent, sPath_Temporary, sUser); }
+void  STORAGE::Silo_Close (SILO* pSilo)                                                                                      {        m_pImpl->Silo_Close (pSilo); }

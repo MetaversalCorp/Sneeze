@@ -21,9 +21,10 @@ UNIT (one per JSON file on disk)
  └── m_mxUnit (recursive_mutex)
 
 SILO (groups four UNITs for a container)
- ├── CONTAINER* m_pContainer
+ ├── CONTAINER* m_pContainer          (null in a silo with no container)
+ ├── m_asPath indexed by eSILO_SCOPE [4]
  ├── UNIT* indexed by eSILO_SCOPE [4]
- ├── m_bAttached
+ ├── m_nCount_Attach
  └── Path-based API: Get/Set/Remove/Has/Json
 ```
 
@@ -53,6 +54,38 @@ pSilo->Detach ();
 pContext->Storage ()->Silo_Close (pContainer, pSilo);
 ```
 
+## Silos With No Container
+
+The engine and the host application each keep what they remember in a silo of
+their own, which belongs to no container:
+
+```cpp
+SILO* pSilo = pEngine->Storage ()->Silo_Open (sPath_Permanent, sPath_Temporary, ENGINE::sUSER_DEFAULT);
+pSilo->Attach ();
+
+pSilo->Set (kSILO_SCOPE_PERMANENT_DEVICE, "window.x", 100);
+pSilo->Set (kSILO_SCOPE_PERMANENT_USER,   "homepage", sUrl);
+
+pSilo->Detach ();
+pEngine->Storage ()->Silo_Close (pSilo);
+```
+
+The caller names the two folders. The device's units, shared by every user, sit in
+`Storage` in each, and the user's units in `<user>/Storage`, just as a container's
+folder sits inside its organization's. A user's name is 12 hex digits, zeros until
+there are identities. The scopes are the same four under other names (`_DEVICE` for
+`_ORG`, `_USER` for `_CONTAINER`).
+
+Such a silo has a null `Container ()`, is named for its user, sends no
+notifications, and is left out of `Silo_Enum`. Everything else, from paths to the
+changelog, is the same.
+
+The engine's own folder is `sAppDataPath/Sneeze/Engine`, beside the cache and not
+part of it (see `Sneeze.md`, "Settings"), and its temporary one is `Engine` in the
+session folder. A host application puts its temporary folder in the session folder
+too (`ENGINE::Path_Session ()`), under a name of its own, so it is cleaned up with
+it; the silo must be closed before the engine is deleted.
+
 ## Scope Enum
 
 ```cpp
@@ -62,6 +95,10 @@ enum eSILO_SCOPE
    kSILO_SCOPE_PERMANENT_CONTAINER = 1,   // private to container, survives restarts
    kSILO_SCOPE_TEMPORARY_ORG       = 2,   // shared across org, wiped on session end
    kSILO_SCOPE_TEMPORARY_CONTAINER = 3,   // private to container, wiped on session end
+
+   // The same four in a silo with no container
+   kSILO_SCOPE_PERMANENT_DEVICE, kSILO_SCOPE_PERMANENT_USER,
+   kSILO_SCOPE_TEMPORARY_DEVICE, kSILO_SCOPE_TEMPORARY_USER,
 };
 ```
 
@@ -75,7 +112,16 @@ Dot notation for objects, brackets for arrays:
 | `game.scores[0]` | `root["game"]["scores"][0]` |
 | `game.poker.table[5].color` | Deep nested access |
 
-Intermediate objects auto-created on `Set()`. Array indices auto-extend.
+Intermediate objects auto-created on `Set()`. Array indices auto-extend. `Get()`
+and `Has()` never change the document, and `Remove()` of a missing path creates
+nothing.
+
+A path that cannot be read is ignored: `Set()` and `Remove()` log a warning, `Get()`
+returns null, and `Has()` returns false. That is an index that is not a number or is
+over `UNIT_INDEX_MAX` (65535), a bracket left open, or more than `UNIT_DEPTH_MAX`
+(64) levels. A value with more levels than that is ignored too, as is bulk `Json()`
+text with more levels or that is not JSON. Text that is not valid UTF-8 has its bad
+bytes replaced when it is written.
 
 An **empty path** (`""`) addresses the root document itself: `Get("")` returns
 the whole document, `Set("", v)` replaces it, `Remove("")` clears it to `{}`,
@@ -91,11 +137,28 @@ want the raw JSON text.
 Attach increments load count (calls Load on 0->1). Detach decrements (saves +
 evicts on 1->0). Org UNITs shared across containers via m_nCount_Open.
 
+A SILO counts its own attachments too (`m_nCount_Attach`), since its container and
+the inspector can both be attached to it. It attaches its four units with the first
+and detaches them with the last. Closing a silo lets go of any that are left.
+
 ## Crash Durability — JSONL Changelog
 
 Every mutation appends a JSONL line to a `.log` sidecar (`["Set","path","value"]`).
 On clean save, the `.json` is written and `.log` deleted. On crash recovery,
 `.log` is replayed on top of the last `.json`.
+
+- The `.log` is deleted only once the `.json` that includes it is on disk. If the
+  save fails, the `.log` stays and is replayed at the next load.
+- A `.log` that passes `UNIT_LOG_MAX` (256 KB) is folded into the `.json` at once,
+  since a silo can stay attached for as long as the engine runs.
+- A `.json` that opens but cannot be read is renamed to `.json.damaged` and the
+  document starts empty. If the rename fails, or the `.json` or `.log` exists but
+  cannot be opened, nothing is saved over the original, and changes stay in the
+  `.log` until a later load.
+- Removing an array entry is logged as a `Set` of what is left of the array, so a
+  `.log` can be replayed on a document that already has its changes.
+- A line that could not be written is warned about, and the next one starts on a new
+  line, so half a line never spoils another.
 
 ## Disk Layout
 
@@ -106,18 +169,24 @@ container under that identity. Company-scoped data lives under the container.
 Org scope   (CONTAINER::Path_*_Org + "Storage"):
 <PermanentPath>/<persona>/<fp-2>/<fp-22>/Storage/
     ├── organization.json          (org permanent)
-    ├── organization.json.meta
-    └── organization.json.log
+    ├── organization.meta
+    └── organization.log
 <TemporaryPath>/<persona>/<fp-2>/<fp-22>/Storage/
     └── organization.json          (org temporary)
 
 Company scope (CONTAINER::Path_* + "Storage"):
 <PermanentPath>/<persona>/<fp-2>/<fp-22>/<container>/Storage/
     ├── container.json             (container permanent)
-    ├── container.json.meta
-    └── container.json.log
+    ├── container.meta
+    └── container.log
 <TemporaryPath>/<persona>/<fp-2>/<fp-22>/<container>/Storage/
     └── container.json             (container temporary)
+
+No container (the folders given to Silo_Open; .meta and .log as above):
+<sPath_Permanent>/Storage/device.json
+<sPath_Permanent>/<user>/Storage/user.json
+<sPath_Temporary>/Storage/device.json
+<sPath_Temporary>/<user>/Storage/user.json
 ```
 
 `SILO` builds these from `CONTAINER`'s path accessors and appends only the

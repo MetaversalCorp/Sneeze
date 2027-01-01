@@ -33,30 +33,45 @@ namespace SNEEZE
       kSILO_SCOPE_TEMPORARY_ORG       = 2,
       kSILO_SCOPE_TEMPORARY_CONTAINER = 3,
       kSILO_SCOPE_COUNT               = 4,
+
+      // The same four in a silo that has no container.
+
+      kSILO_SCOPE_PERMANENT_DEVICE    = kSILO_SCOPE_PERMANENT_ORG,
+      kSILO_SCOPE_PERMANENT_USER      = kSILO_SCOPE_PERMANENT_CONTAINER,
+      kSILO_SCOPE_TEMPORARY_DEVICE    = kSILO_SCOPE_TEMPORARY_ORG,
+      kSILO_SCOPE_TEMPORARY_USER      = kSILO_SCOPE_TEMPORARY_CONTAINER,
    };
 
    // ---------------------------------------------------------------------------
-   // SILO - groups four UNITs for a specific container.
+   // SILO - groups four UNITs.
    //
-   // The handle passed to both WASM host functions and the inspector.
-   // Created when a WASM container is instantiated or when the inspector
-   // enumerates from disk. Destroyed/evicted when last reference releases.
+   // A container's silo is the handle passed to both WASM host functions and the
+   // inspector. A silo with no container holds what the engine or the host
+   // application itself remembers: two units for the device, shared by all of
+   // its users, and two for one user.
    // ---------------------------------------------------------------------------
 
    class SILO
    {
    public:
       SILO (ISTORAGE_IMPL* pIStorage_Impl, CONTAINER* pContainer);
+      SILO (ISTORAGE_IMPL* pIStorage_Impl, const std::string& sPath_Permanent, const std::string& sPath_Temporary, const std::string& sUser);
       ~SILO ();
 
       void Initialize ();
 
       // --- Identity ---
+      //
+      // With no container, Container is null and DisplayName is the user.
 
       std::string DisplayName () const;
       CONTAINER*  Container   () const;
 
       // --- Path-based API ---
+      //
+      // Get and Has never change the document. Set and Remove ignore a path that
+      // cannot be read: an array index that is not a number or is too large, or
+      // too many levels.
 
       nlohmann::json  Get    (eSILO_SCOPE eScope, const std::string& sPath) const;
       void            Set    (eSILO_SCOPE eScope, const std::string& sPath, const nlohmann::json& jValue);
@@ -107,6 +122,8 @@ namespace SNEEZE
    // Consumers:
    //   1. WASM modules - scoped to their own four storage units
    //   2. Inspector - omniscient, browsable, request/release pattern
+   //   3. The engine and the host application - each a silo of its own, with no
+   //      container
    //
    // Caching: UNITs are loaded on demand and evicted when no longer referenced.
    // Crash durability: JSONL changelog appended on every mutation.
@@ -129,7 +146,18 @@ namespace SNEEZE
 
       SILO*   Silo_Open  (CONTAINER* pContainer);
       void    Silo_Close (CONTAINER* pContainer, SILO* pSilo);
+
+      // Containers' silos only.
       void    Silo_Enum  (IENUM_SILO* pEnum);
+
+      // --- Without a container ---
+      //
+      // The device's units are in a Storage folder in each of the two folders
+      // given, and the user's in sUser/Storage in each. Nothing is told when the
+      // silo opens, changes, or closes.
+
+      SILO*   Silo_Open  (const std::string& sPath_Permanent, const std::string& sPath_Temporary, const std::string& sUser);
+      void    Silo_Close (SILO* pSilo);
 
    private:
       class Impl;

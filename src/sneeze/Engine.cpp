@@ -52,17 +52,17 @@ public:
       m_pConsole      (nullptr),
       m_pNetwork      (nullptr),
       m_pStorage      (nullptr),
+      m_pSilo         (nullptr),
       m_pResource_Manager (nullptr),
       m_pPersona      (nullptr)
    {
    }
 
-   bool Initialize (const CONFIG& Config)
+   bool Initialize ()
    {
       int nAgentCount = 0;
 
       m_bInitialized = false;
-      m_Config       = Config;
 
       m_pPersona = new persona::PERSONA (m_pEngine);
 
@@ -110,6 +110,8 @@ public:
 
                                        if (m_pStorage->Initialize ())
                                        {
+                                          Config_Open ();
+
                                           m_pResource_Manager = new RESOURCE_MANAGER (m_pEngine);
 
                                           if (m_pResource_Manager->Initialize ())
@@ -150,12 +152,15 @@ public:
    ~Impl ()
    {
       if (m_bInitialized)
-      {
          while (Context_Close (nullptr));
 
-         if (!m_sPath_Transitory_Session.empty ())
-            Scrub (m_sPath_Transitory_Session);
-      }
+      // The engine's silo has temporary units in the session folder, so it closes
+      // before that folder is queued for deletion.
+
+      Config_Close ();
+
+      if (m_bInitialized  &&  !m_sPath_Transitory_Session.empty ())
+         Scrub (m_sPath_Transitory_Session);
 
       // Network outlives the contexts that use it but is torn down before
       // CONTROL, whose fetch agents must still be alive to drain in-flight
@@ -279,7 +284,8 @@ public:
       bool bResult = false;
       std::error_code ec;
 
-      m_sPath_Root = (std::filesystem::path (m_pHost->sAppDataPath ()) / "Sneeze" / "Cache").generic_string ();
+      m_sPath_Engine      = (std::filesystem::path (m_pHost->sAppDataPath ()) / "Sneeze" / "Engine").generic_string ();
+      m_sPath_Root        = (std::filesystem::path (m_pHost->sAppDataPath ()) / "Sneeze" / "Cache" ).generic_string ();
 
       m_sPath_Persistent  = (std::filesystem::path (m_sPath_Root) / ENGINE::sFOLDER_PERSISTENT).generic_string ();
       m_sPath_Transitory  = (std::filesystem::path (m_sPath_Root) / ENGINE::sFOLDER_TRANSITORY).generic_string ();
@@ -457,11 +463,113 @@ public:
          m_pPersona->Logout ();
    }
 
+   // -----------------------------------------------------------------------
+   // Config
+   //
+   // Kept in the user's permanent document of the engine's own silo, which is
+   // open for as long as the engine is.
+   // -----------------------------------------------------------------------
+
+   void Config_Open ()
+   {
+      std::string sPath_Temporary = (std::filesystem::path (m_sPath_Transitory_Session) / "Engine").generic_string ();
+
+      m_pSilo = m_pStorage->Silo_Open (m_sPath_Engine, sPath_Temporary, ENGINE::sUSER_DEFAULT);
+      m_pSilo->Attach ();
+
+      Config_Read ("guides.body",           m_Config.bGuides_Body);
+      Config_Read ("guides.orbit",          m_Config.bGuides_Orbit);
+      Config_Read ("labels.body",           m_Config.bLabels_Body);
+      Config_Read ("hud.enabled",           m_Config.bHud);
+      Config_Read ("movement.scale",        m_Config.fMoveScale);
+
+      USER_DEFAULT& Default = m_Config.Default;
+
+      Default.bAmbient     = Config_Read ("defaults.ambient",      Default.fAmbient);
+      Default.bZoom        = Config_Read ("defaults.zoom",         Default.fZoom);
+      Default.bSpread      = Config_Read ("defaults.spread",       Default.fSpread);
+      Default.bTimeScale   = Config_Read ("defaults.timescale",    Default.fTimeScale);
+      Default.bTrailLength = Config_Read ("defaults.trail_length", Default.fTrailLength);
+   }
+
+   void Config_Close ()
+   {
+      if (m_pSilo)
+      {
+         m_pSilo->Detach ();
+
+         m_pStorage->Silo_Close (m_pSilo);
+         m_pSilo = nullptr;
+      }
+   }
+
+   bool Config_Read (const std::string& sPath, bool& bValue)
+   {
+      nlohmann::json jValue  = m_pSilo->Get (kSILO_SCOPE_PERMANENT_USER, sPath);
+      bool           bResult = jValue.is_boolean ();
+
+      if (bResult)
+         bValue = jValue.get<bool> ();
+
+      return bResult;
+   }
+
+   bool Config_Read (const std::string& sPath, float& fValue)
+   {
+      nlohmann::json jValue  = m_pSilo->Get (kSILO_SCOPE_PERMANENT_USER, sPath);
+      bool           bResult = jValue.is_number ();
+
+      if (bResult)
+         fValue = jValue.get<float> ();
+
+      return bResult;
+   }
+
+   void Config_Write (const std::string& sPath, const nlohmann::json& jValue)
+   {
+      if (m_pSilo->Get (kSILO_SCOPE_PERMANENT_USER, sPath) != jValue)
+         m_pSilo->Set (kSILO_SCOPE_PERMANENT_USER, sPath, jValue);
+   }
+
+   // A default that is not set has no key at all.
+
+   void Config_Write_Default (const std::string& sPath, bool bValue, float fValue)
+   {
+      if (bValue)
+         Config_Write (sPath, fValue);
+      else if (m_pSilo->Has (kSILO_SCOPE_PERMANENT_USER, sPath))
+         m_pSilo->Remove (kSILO_SCOPE_PERMANENT_USER, sPath);
+   }
+
+   // The compositor reads the config every frame, so nothing is written to disk
+   // while m_mxConfig is held.
+
    void SetConfig (const CONFIG& Config)
    {
-      std::lock_guard<std::mutex> guard (m_mxConfig);
+      std::lock_guard<std::mutex> guard_Write (m_mxConfig_Write);
 
-      m_Config = Config;
+      {
+         std::lock_guard<std::mutex> guard (m_mxConfig);
+
+         m_Config = Config;
+      }
+
+      if (m_pSilo)
+      {
+         const USER_DEFAULT& Default = Config.Default;
+
+         Config_Write ("guides.body",    Config.bGuides_Body);
+         Config_Write ("guides.orbit",   Config.bGuides_Orbit);
+         Config_Write ("labels.body",    Config.bLabels_Body);
+         Config_Write ("hud.enabled",    Config.bHud);
+         Config_Write ("movement.scale", Config.fMoveScale);
+
+         Config_Write_Default ("defaults.ambient",      Default.bAmbient,     Default.fAmbient);
+         Config_Write_Default ("defaults.zoom",         Default.bZoom,        Default.fZoom);
+         Config_Write_Default ("defaults.spread",       Default.bSpread,      Default.fSpread);
+         Config_Write_Default ("defaults.timescale",    Default.bTimeScale,   Default.fTimeScale);
+         Config_Write_Default ("defaults.trail_length", Default.bTrailLength, Default.fTrailLength);
+      }
    }
 
    void GetConfig (CONFIG& Config)
@@ -477,6 +585,7 @@ public:
 
 // Config
    std::mutex                 m_mxConfig;
+   std::mutex                 m_mxConfig_Write;
    CONFIG                     m_Config;
 
 // Paths
@@ -484,6 +593,7 @@ public:
    std::string                m_sPath_Persistent;
    std::string                m_sPath_Transitory;
    std::string                m_sPath_Transitory_Session;
+   std::string                m_sPath_Engine;
 
    // Subsystems
    IENGINE*                   m_pHost;
@@ -502,6 +612,7 @@ public:
    CONSOLE*                   m_pConsole;
    NETWORK*                   m_pNetwork;
    STORAGE*                   m_pStorage;
+   SILO*                      m_pSilo;
    RESOURCE_MANAGER*          m_pResource_Manager;
 
    // Contexts
@@ -520,14 +631,7 @@ SNEEZE::ENGINE::ENGINE (IENGINE* pHost) :
 
 bool SNEEZE::ENGINE::Initialize ()
 {
-   CONFIG Config {};
-
-   return Initialize (Config);
-}
-
-bool SNEEZE::ENGINE::Initialize (const CONFIG& Config)
-{
-   return m_pImpl->Initialize (Config);
+   return m_pImpl->Initialize ();
 }
 
 SNEEZE::ENGINE::~ENGINE ()

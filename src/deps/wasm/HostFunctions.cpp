@@ -432,15 +432,17 @@ static int64_t Dispatch_Storage (void* pWasm_Store, wasmtime_caller_t* pCaller, 
 
       (void) twFabricIx;
 
-      eSILO_SCOPE eScope   = static_cast<eSILO_SCOPE> (payload.I32 ());
+      int32_t     nScope   = payload.I32 ();
       int32_t     nPathOff = payload.I32 ();
       int32_t     nPathLen = payload.I32 ();
+      bool        bScope   = (nScope >= 0  &&  nScope < kSILO_SCOPE_COUNT);
+      eSILO_SCOPE eScope   = static_cast<eSILO_SCOPE> (nScope);
 
       switch (wMethod)
       {
          case kSNEEZE_ABI_METHOD_STORAGE_HAS:
          {
-            if (payload.Exact ())
+            if (payload.Exact ()  &&  bScope)
             {
                std::string sPath = ReadWasmString (pCaller, nPathOff, nPathLen);
 
@@ -453,11 +455,11 @@ static int64_t Dispatch_Storage (void* pWasm_Store, wasmtime_caller_t* pCaller, 
             int32_t nOutOff = payload.I32 ();
             int32_t nOutLen = payload.I32 ();
 
-            if (payload.Exact ())
+            if (payload.Exact ()  &&  bScope)
             {
                std::string    sPath  = ReadWasmString (pCaller, nPathOff, nPathLen);
                nlohmann::json jValue = pSilo->Get (eScope, sPath);
-               std::string    sValue = jValue.is_null () ? std::string () : jValue.dump ();
+               std::string    sValue = jValue.is_null () ? std::string () : jValue.dump (-1, ' ', false, nlohmann::json::error_handler_t::replace);
 
                nResult = WriteWasmString (pCaller, nOutOff, nOutLen, sValue);
             }
@@ -468,7 +470,7 @@ static int64_t Dispatch_Storage (void* pWasm_Store, wasmtime_caller_t* pCaller, 
             int32_t nValOff = payload.I32 ();
             int32_t nValLen = payload.I32 ();
 
-            if (payload.Exact ())
+            if (payload.Exact ()  &&  bScope)
             {
                std::string    sPath  = ReadWasmString (pCaller, nPathOff, nPathLen);
                std::string    sValue = ReadWasmString (pCaller, nValOff, nValLen);
@@ -484,7 +486,7 @@ static int64_t Dispatch_Storage (void* pWasm_Store, wasmtime_caller_t* pCaller, 
 
          case kSNEEZE_ABI_METHOD_STORAGE_REMOVE:
          {
-            if (payload.Exact ())
+            if (payload.Exact ()  &&  bScope)
             {
                std::string sPath = ReadWasmString (pCaller, nPathOff, nPathLen);
 

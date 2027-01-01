@@ -153,18 +153,27 @@ namespace SNEEZE
          float                         fTrailLength = 0.0f;
       };
 
+      // The user's settings for the engine. The engine keeps them in its own
+      // storage: Initialize reads them, and SetConfig saves what changed.
       struct CONFIG
       {
-         bool                          bGuides_Body;   // True = Draw body guides (axes, equator, meridians, barycenter line) around bodies, False = Hides them
-         bool                          bGuides_Orbit;  // True = Draw orbit guides (major and minor axes, focus +Y, normal) for a star system's children, False = Hides them
-         bool                          bLabels_Body;   // True = Draw each body's name over a short tick above it, False = Hides them
-         bool                          bHud;           // True = Draw the HUD over the scene of each viewport that has one, False = Hides it
+         bool                          bGuides_Body  = false;  // True = Draw body guides (axes, equator, meridians, barycenter line) around bodies, False = Hides them
+         bool                          bGuides_Orbit = false;  // True = Draw orbit guides (major and minor axes, focus +Y, normal) for a star system's children, False = Hides them
+         bool                          bLabels_Body  = true;   // True = Draw each body's name over a short tick above it, False = Hides them
+         bool                          bHud          = false;  // True = Draw the HUD over the scene of each viewport that has one, False = Hides it
+         float                         fMoveScale    = 1.0f;   // Key travel multiplier. The host passes it to each viewport (VIEWPORT::Input_MoveScale)
          USER_DEFAULT                  Default;
       };
 
    public:
       static constexpr const char* sFOLDER_PERSISTENT = "Persistent";
       static constexpr const char* sFOLDER_TRANSITORY = "Transitory";
+
+      // The one user there is until there are identities: the name of the user's
+      // folder in the engine's folder and in the host application's. A user's name
+      // is 12 hex digits, as a persona's is in the cache, but the two are not the
+      // same: one user can have many personas.
+      static constexpr const char* sUSER_DEFAULT      = "000000000000";
 
       // Constructors, assignments, and destructor
       explicit ENGINE (IENGINE* pHost);
@@ -203,7 +212,6 @@ namespace SNEEZE
       IENGINE* Host () const;
 
       bool Initialize ();
-      bool Initialize (const CONFIG& Config);
 
       void SetConfig (const CONFIG& Config);
       void GetConfig (CONFIG& Config);
@@ -224,6 +232,11 @@ namespace SNEEZE
       void ChangePersona (const std::string& sFirst, const std::string& sSecond);
 
       // --- Paths ---
+
+      //
+      // Path_Session is this run's own folder. It is deleted at shutdown, or at
+      // the next startup after a crash, so the host application's temporary
+      // storage can go in it.
 
       const std::string&       Path_Persistent () const;
       const std::string&       Path_Session () const;
