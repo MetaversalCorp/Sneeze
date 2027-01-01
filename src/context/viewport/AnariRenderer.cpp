@@ -108,6 +108,7 @@ static std::string GetLocalLibDir ()
 struct RENDERER::ANARI::SCENE_STATE
 {
    bool bBuilt = false;
+   bool bMorphGpu = false;
 
    ANARIArray1D  pSharedPositionArray = nullptr;
    ANARIArray1D  pSharedNormalArray   = nullptr;
@@ -249,8 +250,13 @@ struct RENDERER::ANARI::SCENE_STATE
       const uint16_t* puJoint       = nullptr;
       const float*    pfWeight      = nullptr;
       const uint32_t* puIndex       = nullptr;
+      const float*    pfMorphPosition = nullptr;
+      const void*     pBakeOwner    = nullptr;
       uint32_t        uCount_Vertex = 0;
       uint32_t        uCount_Index  = 0;
+      uint32_t        uCount_Morph  = 0;
+      uint32_t        nBakeDrawIx   = 0;
+      uint32_t        nBakeWeightHash = 0;
       DEP::GLTF_PRIMITIVE::eTOPOLOGY eTopology = DEP::GLTF_PRIMITIVE::kTRIANGLES;
 
       bool operator== (const MESH_GEOMETRY_KEY& other) const
@@ -264,8 +270,13 @@ struct RENDERER::ANARI::SCENE_STATE
              && puJoint       == other.puJoint
              && pfWeight      == other.pfWeight
              && puIndex       == other.puIndex
+             && pfMorphPosition == other.pfMorphPosition
+             && pBakeOwner    == other.pBakeOwner
              && uCount_Vertex == other.uCount_Vertex
              && uCount_Index  == other.uCount_Index
+             && uCount_Morph  == other.uCount_Morph
+             && nBakeDrawIx   == other.nBakeDrawIx
+             && nBakeWeightHash == other.nBakeWeightHash
              && eTopology     == other.eTopology;
       }
    };
@@ -283,8 +294,13 @@ struct RENDERER::ANARI::SCENE_STATE
          n ^= reinterpret_cast<size_t> (Key.puJoint)     + 0x9e3779b9u + (n << 6) + (n >> 2);
          n ^= reinterpret_cast<size_t> (Key.pfWeight)   + 0x9e3779b9u + (n << 6) + (n >> 2);
          n ^= reinterpret_cast<size_t> (Key.puIndex)    + 0x9e3779b9u + (n << 6) + (n >> 2);
+         n ^= reinterpret_cast<size_t> (Key.pfMorphPosition) + 0x9e3779b9u + (n << 6) + (n >> 2);
+         n ^= reinterpret_cast<size_t> (Key.pBakeOwner) + 0x9e3779b9u + (n << 6) + (n >> 2);
          n ^= static_cast<size_t> (Key.uCount_Vertex)    + 0x9e3779b9u + (n << 6) + (n >> 2);
          n ^= static_cast<size_t> (Key.uCount_Index)     + 0x9e3779b9u + (n << 6) + (n >> 2);
+         n ^= static_cast<size_t> (Key.uCount_Morph)     + 0x9e3779b9u + (n << 6) + (n >> 2);
+         n ^= static_cast<size_t> (Key.nBakeDrawIx)      + 0x9e3779b9u + (n << 6) + (n >> 2);
+         n ^= static_cast<size_t> (Key.nBakeWeightHash)  + 0x9e3779b9u + (n << 6) + (n >> 2);
          n ^= static_cast<size_t> (Key.eTopology)        + 0x9e3779b9u + (n << 6) + (n >> 2);
          return n;
       }
@@ -458,6 +474,9 @@ struct RENDERER::ANARI::SCENE_STATE
       ANARIArray1D  pJointArray    = nullptr;
       ANARIArray1D  pWeightArray   = nullptr;
       ANARIArray1D  pIndexArray    = nullptr;
+      ANARIArray1D  pMorphPositionArray = nullptr;
+      ANARIArray1D  pMorphNormalArray   = nullptr;
+      ANARIArray1D  pMorphTangentArray  = nullptr;
       ANARIGeometry pGeometry      = nullptr;
       int           nRef           = 0;
    };
@@ -515,10 +534,43 @@ struct RENDERER::ANARI::SCENE_STATE
       ANARIGroup                  pSkinGroup     = nullptr;
       ANARIInstance               pInstance      = nullptr;
       ANARIArray1D                pBoneArray     = nullptr;
+      ANARIArray1D                pMorphArray    = nullptr;
       uint32_t                    uCount_Bone    = 0;
+      uint32_t                    uCount_Morph   = 0;
       int                         nSkin          = -1;
       ECLIPS3::FMATRIX44          mComm          = {};
       std::vector<float>          aBoneComm;
+      std::vector<float>          aMorphComm;
+   };
+
+   struct MESH_MORPH_KEY
+   {
+      const void* pOwner  = nullptr;
+      uint32_t    nDrawIx = 0;
+
+      bool operator== (const MESH_MORPH_KEY& other) const
+      {
+         return pOwner == other.pOwner
+             && nDrawIx == other.nDrawIx;
+      }
+   };
+
+   struct MESH_MORPH_KEY_HASH
+   {
+      size_t operator() (const MESH_MORPH_KEY& Key) const
+      {
+         size_t n = reinterpret_cast<size_t> (Key.pOwner);
+         n ^= static_cast<size_t> (Key.nDrawIx) + 0x9e3779b9u + (n << 6) + (n >> 2);
+         return n;
+      }
+   };
+
+   struct MESH_MORPH_GPU
+   {
+      ANARIArray1D       pMorphArray  = nullptr;
+      uint32_t           uCount_Morph = 0;
+      std::vector<float> aMorphComm;
+      int                nRef         = 0;
    };
 
    // Deduped GPU upload of a decoded image. nRef is the number of
@@ -559,6 +611,7 @@ struct RENDERER::ANARI::SCENE_STATE
    std::unordered_map<MESH_GEOMETRY_KEY, MESH_GEOMETRY_GPU, MESH_GEOMETRY_KEY_HASH> mapGeometry;
    std::unordered_map<MESH_GROUP_KEY, MESH_GROUP_GPU, MESH_GROUP_KEY_HASH> mapGroup;
    std::unordered_map<MESH_BONE_KEY, MESH_BONE_GPU, MESH_BONE_KEY_HASH> mapBone;
+   std::unordered_map<MESH_MORPH_KEY, MESH_MORPH_GPU, MESH_MORPH_KEY_HASH> mapMorph;
 };
 
 // ---------------------------------------------------------------------------
@@ -587,6 +640,7 @@ RENDERER::ANARI::ANARI (ENGINE* pEngine, const std::string& sLibrary) :
    m_pHud_Display        (nullptr),
    m_bHud_Attached       (false),
    m_bOverlay            (false),
+   m_bMorph              (false),
    m_dLoadElapsed        (0.0),
    m_dLastDisplaySeconds (0.0),
    m_nAdmitGeometry      (4),
@@ -837,6 +891,9 @@ bool RENDERER::ANARI::Initialize (int nWidth, int nHeight)
 
       const char* const* pExtensions = anariGetDeviceExtensions (reinterpret_cast<ANARILibrary> (m_pLibrary), "default");
       m_bOverlay = HasExtension (pExtensions, "HALOGEN_FRAME_OVERLAY")  &&  HasExtension (pExtensions, "HALOGEN_SAMPLER_CANVAS");
+      m_bMorph   = HasExtension (pExtensions, "HALOGEN_GEOMETRY_MORPHING");
+      if (m_pSceneState)
+         m_pSceneState->bMorphGpu = m_bMorph;
 
       // Opt into direct-to-window rendering when the implementation advertises
       // Halogen's native-surface extension AND the app has provided a window.
@@ -1046,6 +1103,7 @@ namespace
 
       switch (eType)
       {
+         case ANARI_FLOAT32:      nBytes = sizeof (float);         break;
          case ANARI_FLOAT32_VEC2: nBytes = 2 * sizeof (float);     break;
          case ANARI_FLOAT32_VEC3: nBytes = 3 * sizeof (float);     break;
          case ANARI_FLOAT32_VEC4: nBytes = 4 * sizeof (float);     break;
@@ -1288,7 +1346,26 @@ namespace
 
    using SCENE_STATE = RENDERER::ANARI::SCENE_STATE;
 
-   SCENE_STATE::MESH_GEOMETRY_KEY Mesh_GeometryKey (const MESH_DATA& Mesh_Data)
+   uint32_t Morph_WeightHash (const float* pfWeight, uint32_t nWeight)
+   {
+      uint32_t nHash = 2166136261u;
+
+      if (pfWeight)
+      {
+         const uint8_t* pb = reinterpret_cast<const uint8_t*> (pfWeight);
+         const size_t   nByte = static_cast<size_t> (nWeight) * sizeof (float);
+
+         for (size_t nI = 0; nI < nByte; nI++)
+         {
+            nHash ^= pb[nI];
+            nHash *= 16777619u;
+         }
+      }
+
+      return nHash;
+   }
+
+   SCENE_STATE::MESH_GEOMETRY_KEY Mesh_GeometryKey (const SCENE_STATE& S, const MESH_DATA& Mesh_Data)
    {
       SCENE_STATE::MESH_GEOMETRY_KEY Key;
       Key.pfPosition    = Mesh_Data.pfPosition;
@@ -1300,16 +1377,26 @@ namespace
       Key.puJoint       = Mesh_Data.puJoint;
       Key.pfWeight      = Mesh_Data.pfWeight;
       Key.puIndex       = Mesh_Data.puIndex;
+      Key.pfMorphPosition = Mesh_Data.pfMorphPosition;
       Key.uCount_Vertex = Mesh_Data.uCount_Vertex;
       Key.uCount_Index  = Mesh_Data.uCount_Index;
+      Key.uCount_Morph  = Mesh_Data.uCount_Morph;
       Key.eTopology     = Mesh_Data.eTopology;
+      // CPU fallback bakes weights into unique vertex buffers, so two avatars
+      // with different faces cannot share one uploaded mesh.
+      if (!S.bMorphGpu  &&  Mesh_Data.uCount_Morph > 0)
+      {
+         Key.pBakeOwner      = Mesh_Data.pInstanceOwner;
+         Key.nBakeDrawIx     = Mesh_Data.nDrawIx;
+         Key.nBakeWeightHash = Morph_WeightHash (Mesh_Data.pfMorphWeight, Mesh_Data.uCount_Morph);
+      }
       return Key;
    }
 
-   SCENE_STATE::MESH_GROUP_KEY Mesh_GroupKey (const MESH_DATA& Mesh_Data)
+   SCENE_STATE::MESH_GROUP_KEY Mesh_GroupKey (const SCENE_STATE& S, const MESH_DATA& Mesh_Data)
    {
       SCENE_STATE::MESH_GROUP_KEY Key;
-      Key.Geometry    = Mesh_GeometryKey (Mesh_Data);
+      Key.Geometry    = Mesh_GeometryKey (S, Mesh_Data);
       Key.pbTexture   = Mesh_Data.pbTexturePixels;
       Key.pbEmissive  = Mesh_Data.pbEmissivePixels;
       Key.pbMetallicRoughness = Mesh_Data.mapMetallicRoughness.pbPixels;
@@ -1353,7 +1440,8 @@ namespace
       if (Mesh_Data.pInstanceOwner
        &&  Mesh_Data.nSkin >= 0
        &&  Mesh_Data.pfBoneMatrix
-       &&  Mesh_Data.uCount_Bone > 0)
+       &&  Mesh_Data.uCount_Bone > 0
+       &&  Mesh_Data.uCount_Morph == 0)
          bBatch = true;
 
       return bBatch;
@@ -1409,7 +1497,7 @@ namespace
    {
       MESH_INSTANCE_KEY Key;
 
-      if (Mesh_Entry.pInstanceOwner  &&  Mesh_Entry.nSkin >= 0)
+      if (Mesh_Entry.pSkinGroup)
          Key = Mesh_InstanceKey (Mesh_Entry.pInstanceOwner, 0, Mesh_Entry.nSkin);
       else
          Key = Mesh_InstanceKey (Mesh_Entry.pInstanceOwner, Mesh_Entry.nDrawIx, -1);
@@ -1417,12 +1505,21 @@ namespace
       return Key;
    }
 
+   void Morph_AddPacked (std::vector<float>& aBase, const float* pfDelta, uint32_t nVertex, uint32_t nStride, float dWeight)
+   {
+      if (pfDelta  &&  dWeight != 0.0f  &&  aBase.size () == static_cast<size_t> (nVertex) * nStride)
+      {
+         for (uint32_t nI = 0; nI < nVertex * nStride; nI++)
+            aBase[nI] += dWeight * pfDelta[nI];
+      }
+   }
+
    bool GeometryGpu_Acquire (ANARIDevice pDevice, SCENE_STATE& S, const MESH_DATA& Mesh_Data, SCENE_STATE::MESH_GEOMETRY_GPU*& pOut)
    {
       bool bResult = false;
       pOut = nullptr;
 
-      SCENE_STATE::MESH_GEOMETRY_KEY Key = Mesh_GeometryKey (Mesh_Data);
+      SCENE_STATE::MESH_GEOMETRY_KEY Key = Mesh_GeometryKey (S, Mesh_Data);
       auto it = S.mapGeometry.find (Key);
       if (it != S.mapGeometry.end ())
       {
@@ -1432,51 +1529,113 @@ namespace
       }
       else
       {
-         uint64_t nCount_Vertex = Mesh_Data.uCount_Vertex;
-         const bool bLine = Mesh_Data.eTopology == DEP::GLTF_PRIMITIVE::kLINES;
+         MESH_DATA Draw = Mesh_Data;
+         std::vector<float> aBakePosition;
+         std::vector<float> aBakeNormal;
+         std::vector<float> aBakeTangent;
+         std::vector<float> aBakeTexCoord;
+         std::vector<float> aBakeTexCoord1;
+         std::vector<float> aBakeColor;
+         const bool bGpuMorph = S.bMorphGpu  &&  Mesh_Data.uCount_Morph > 0  &&  Mesh_Data.pfMorphPosition;
+
+         if (!bGpuMorph  &&  Mesh_Data.uCount_Morph > 0  &&  Mesh_Data.pfPosition)
+         {
+            const uint32_t nVertex = Mesh_Data.uCount_Vertex;
+            aBakePosition.assign (Mesh_Data.pfPosition, Mesh_Data.pfPosition + static_cast<size_t> (nVertex) * 3);
+            if (Mesh_Data.pfNormal)
+               aBakeNormal.assign (Mesh_Data.pfNormal, Mesh_Data.pfNormal + static_cast<size_t> (nVertex) * 3);
+            if (Mesh_Data.pfTangent)
+               aBakeTangent.assign (Mesh_Data.pfTangent, Mesh_Data.pfTangent + static_cast<size_t> (nVertex) * 4);
+            if (Mesh_Data.pfTexCoord)
+               aBakeTexCoord.assign (Mesh_Data.pfTexCoord, Mesh_Data.pfTexCoord + static_cast<size_t> (nVertex) * 2);
+            if (Mesh_Data.pfTexCoord1)
+               aBakeTexCoord1.assign (Mesh_Data.pfTexCoord1, Mesh_Data.pfTexCoord1 + static_cast<size_t> (nVertex) * 2);
+            if (Mesh_Data.pfColor)
+               aBakeColor.assign (Mesh_Data.pfColor, Mesh_Data.pfColor + static_cast<size_t> (nVertex) * 4);
+
+            for (uint32_t nT = 0; nT < Mesh_Data.uCount_Morph; nT++)
+            {
+               const float dWeight = (Mesh_Data.pfMorphWeight) ? Mesh_Data.pfMorphWeight[nT] : 0.0f;
+               if (Mesh_Data.pfMorphPosition)
+                  Morph_AddPacked (aBakePosition, Mesh_Data.pfMorphPosition + static_cast<size_t> (nT) * nVertex * 3, nVertex, 3, dWeight);
+               if (Mesh_Data.pfMorphNormal)
+                  Morph_AddPacked (aBakeNormal, Mesh_Data.pfMorphNormal + static_cast<size_t> (nT) * nVertex * 3, nVertex, 3, dWeight);
+               if (Mesh_Data.pfMorphTangent  &&  aBakeTangent.size () == static_cast<size_t> (nVertex) * 4)
+               {
+                  const float* pfDelta = Mesh_Data.pfMorphTangent + static_cast<size_t> (nT) * nVertex * 3;
+                  for (uint32_t nV = 0; nV < nVertex; nV++)
+                  {
+                     aBakeTangent[nV * 4 + 0] += dWeight * pfDelta[nV * 3 + 0];
+                     aBakeTangent[nV * 4 + 1] += dWeight * pfDelta[nV * 3 + 1];
+                     aBakeTangent[nV * 4 + 2] += dWeight * pfDelta[nV * 3 + 2];
+                  }
+               }
+               if (Mesh_Data.pfMorphTexCoord)
+                  Morph_AddPacked (aBakeTexCoord, Mesh_Data.pfMorphTexCoord + static_cast<size_t> (nT) * nVertex * 2, nVertex, 2, dWeight);
+               if (Mesh_Data.pfMorphTexCoord1)
+                  Morph_AddPacked (aBakeTexCoord1, Mesh_Data.pfMorphTexCoord1 + static_cast<size_t> (nT) * nVertex * 2, nVertex, 2, dWeight);
+               if (Mesh_Data.pfMorphColor)
+                  Morph_AddPacked (aBakeColor, Mesh_Data.pfMorphColor + static_cast<size_t> (nT) * nVertex * 4, nVertex, 4, dWeight);
+            }
+
+            Draw.pfPosition = aBakePosition.data ();
+            if (!aBakeNormal.empty ())
+               Draw.pfNormal = aBakeNormal.data ();
+            if (!aBakeTangent.empty ())
+               Draw.pfTangent = aBakeTangent.data ();
+            if (!aBakeTexCoord.empty ())
+               Draw.pfTexCoord = aBakeTexCoord.data ();
+            if (!aBakeTexCoord1.empty ())
+               Draw.pfTexCoord1 = aBakeTexCoord1.data ();
+            if (!aBakeColor.empty ())
+               Draw.pfColor = aBakeColor.data ();
+         }
+
+         uint64_t nCount_Vertex = Draw.uCount_Vertex;
+         const bool bLine = Draw.eTopology == DEP::GLTF_PRIMITIVE::kLINES;
          SCENE_STATE::MESH_GEOMETRY_GPU Gpu;
 
-         Gpu.pPositionArray = NewArray1D_Copy (pDevice, Mesh_Data.pfPosition, ANARI_FLOAT32_VEC3, nCount_Vertex);
+         Gpu.pPositionArray = NewArray1D_Copy (pDevice, Draw.pfPosition, ANARI_FLOAT32_VEC3, nCount_Vertex);
          Gpu.pGeometry      = anariNewGeometry (pDevice, bLine ? "line" : "triangle");
          anariSetParameter (pDevice, Gpu.pGeometry, "vertex.position", ANARI_ARRAY1D, &Gpu.pPositionArray);
 
-         if (bLine  &&  Mesh_Data.pfColor)
+         if (bLine  &&  Draw.pfColor)
          {
-            Gpu.pColorArray = NewArray1D_Copy (pDevice, Mesh_Data.pfColor, ANARI_FLOAT32_VEC4, nCount_Vertex);
+            Gpu.pColorArray = NewArray1D_Copy (pDevice, Draw.pfColor, ANARI_FLOAT32_VEC4, nCount_Vertex);
             anariSetParameter (pDevice, Gpu.pGeometry, "vertex.color", ANARI_ARRAY1D, &Gpu.pColorArray);
          }
 
-         if (!bLine  &&  Mesh_Data.pfNormal)
+         if (!bLine  &&  Draw.pfNormal)
          {
-            Gpu.pNormalArray = NewArray1D_Copy (pDevice, Mesh_Data.pfNormal, ANARI_FLOAT32_VEC3, nCount_Vertex);
+            Gpu.pNormalArray = NewArray1D_Copy (pDevice, Draw.pfNormal, ANARI_FLOAT32_VEC3, nCount_Vertex);
             anariSetParameter (pDevice, Gpu.pGeometry, "vertex.normal", ANARI_ARRAY1D, &Gpu.pNormalArray);
          }
 
-         if (Mesh_Data.pfTexCoord)
+         if (Draw.pfTexCoord)
          {
-            Gpu.pUvArray = NewArray1D_Copy (pDevice, Mesh_Data.pfTexCoord, ANARI_FLOAT32_VEC2, nCount_Vertex);
+            Gpu.pUvArray = NewArray1D_Copy (pDevice, Draw.pfTexCoord, ANARI_FLOAT32_VEC2, nCount_Vertex);
             anariSetParameter (pDevice, Gpu.pGeometry, "vertex.attribute0", ANARI_ARRAY1D, &Gpu.pUvArray);
          }
 
-         if (Mesh_Data.pfTexCoord1)
+         if (Draw.pfTexCoord1)
          {
-            Gpu.pUv1Array = NewArray1D_Copy (pDevice, Mesh_Data.pfTexCoord1, ANARI_FLOAT32_VEC2, nCount_Vertex);
+            Gpu.pUv1Array = NewArray1D_Copy (pDevice, Draw.pfTexCoord1, ANARI_FLOAT32_VEC2, nCount_Vertex);
             anariSetParameter (pDevice, Gpu.pGeometry, "vertex.attribute1", ANARI_ARRAY1D, &Gpu.pUv1Array);
          }
 
-         if (Mesh_Data.pfTangent)
+         if (Draw.pfTangent)
          {
-            Gpu.pTangentArray = NewArray1D_Copy (pDevice, Mesh_Data.pfTangent, ANARI_FLOAT32_VEC4, nCount_Vertex);
+            Gpu.pTangentArray = NewArray1D_Copy (pDevice, Draw.pfTangent, ANARI_FLOAT32_VEC4, nCount_Vertex);
             anariSetParameter (pDevice, Gpu.pGeometry, "vertex.tangent", ANARI_ARRAY1D, &Gpu.pTangentArray);
          }
 
-         if (!bLine  &&  Mesh_Data.puJoint  &&  Mesh_Data.pfWeight)
+         if (!bLine  &&  Draw.puJoint  &&  Draw.pfWeight)
          {
             std::vector<uint32_t> aJoint32 (static_cast<size_t> (nCount_Vertex) * 4);
             for (size_t nI = 0; nI < aJoint32.size (); nI++)
-               aJoint32[nI] = Mesh_Data.puJoint[nI];
+               aJoint32[nI] = Draw.puJoint[nI];
             Gpu.pJointArray  = NewArray1D_Copy (pDevice, aJoint32.data (), ANARI_UINT32_VEC4, nCount_Vertex);
-            Gpu.pWeightArray = NewArray1D_Copy (pDevice, Mesh_Data.pfWeight, ANARI_FLOAT32_VEC4, nCount_Vertex);
+            Gpu.pWeightArray = NewArray1D_Copy (pDevice, Draw.pfWeight, ANARI_FLOAT32_VEC4, nCount_Vertex);
             if (Gpu.pJointArray  &&  Gpu.pWeightArray)
             {
                anariSetParameter (pDevice, Gpu.pGeometry, "vertex.joint",  ANARI_ARRAY1D, &Gpu.pJointArray);
@@ -1484,13 +1643,36 @@ namespace
             }
          }
 
-         if (Mesh_Data.puIndex  &&  Mesh_Data.uCount_Index >= (bLine ? 2u : 3u))
+         if (Draw.puIndex  &&  Draw.uCount_Index >= (bLine ? 2u : 3u))
          {
             if (bLine)
-               Gpu.pIndexArray = NewArray1D_Copy (pDevice, Mesh_Data.puIndex, ANARI_UINT32_VEC2, Mesh_Data.uCount_Index / 2);
+               Gpu.pIndexArray = NewArray1D_Copy (pDevice, Draw.puIndex, ANARI_UINT32_VEC2, Draw.uCount_Index / 2);
             else
-               Gpu.pIndexArray = NewArray1D_Copy (pDevice, Mesh_Data.puIndex, ANARI_UINT32_VEC3, Mesh_Data.uCount_Index / 3);
+               Gpu.pIndexArray = NewArray1D_Copy (pDevice, Draw.puIndex, ANARI_UINT32_VEC3, Draw.uCount_Index / 3);
             anariSetParameter (pDevice, Gpu.pGeometry, "primitive.index", ANARI_ARRAY1D, &Gpu.pIndexArray);
+         }
+
+         if (bGpuMorph)
+         {
+            const uint64_t nMorphVert = static_cast<uint64_t> (Draw.uCount_Morph) * nCount_Vertex;
+            Gpu.pMorphPositionArray = NewArray1D_Copy (pDevice, Draw.pfMorphPosition, ANARI_FLOAT32_VEC3, nMorphVert);
+            if (Gpu.pMorphPositionArray)
+            {
+               anariSetParameter (pDevice, Gpu.pGeometry, "morph.position", ANARI_ARRAY1D, &Gpu.pMorphPositionArray);
+               anariSetParameter (pDevice, Gpu.pGeometry, "morph.count", ANARI_UINT32, &Draw.uCount_Morph);
+            }
+            if (Draw.pfMorphNormal)
+            {
+               Gpu.pMorphNormalArray = NewArray1D_Copy (pDevice, Draw.pfMorphNormal, ANARI_FLOAT32_VEC3, nMorphVert);
+               if (Gpu.pMorphNormalArray)
+                  anariSetParameter (pDevice, Gpu.pGeometry, "morph.normal", ANARI_ARRAY1D, &Gpu.pMorphNormalArray);
+            }
+            if (Draw.pfMorphTangent)
+            {
+               Gpu.pMorphTangentArray = NewArray1D_Copy (pDevice, Draw.pfMorphTangent, ANARI_FLOAT32_VEC3, nMorphVert);
+               if (Gpu.pMorphTangentArray)
+                  anariSetParameter (pDevice, Gpu.pGeometry, "morph.tangent", ANARI_ARRAY1D, &Gpu.pMorphTangentArray);
+            }
          }
 
          anariCommitParameters (pDevice, Gpu.pGeometry);
@@ -1504,6 +1686,9 @@ namespace
          }
          else
          {
+            Retire (S, Gpu.pMorphTangentArray);
+            Retire (S, Gpu.pMorphNormalArray);
+            Retire (S, Gpu.pMorphPositionArray);
             Retire (S, Gpu.pIndexArray);
             Retire (S, Gpu.pUv1Array);
             Retire (S, Gpu.pTangentArray);
@@ -1528,6 +1713,9 @@ namespace
          it->second.nRef--;
          if (it->second.nRef <= 0)
          {
+            Retire (S, it->second.pMorphTangentArray);
+            Retire (S, it->second.pMorphNormalArray);
+            Retire (S, it->second.pMorphPositionArray);
             Retire (S, it->second.pIndexArray);
             Retire (S, it->second.pUv1Array);
             Retire (S, it->second.pTangentArray);
@@ -1548,7 +1736,7 @@ namespace
       bool bResult = false;
       pOut = nullptr;
 
-      SCENE_STATE::MESH_GROUP_KEY Key = Mesh_GroupKey (Mesh_Data);
+      SCENE_STATE::MESH_GROUP_KEY Key = Mesh_GroupKey (S, Mesh_Data);
       auto it = S.mapGroup.find (Key);
       if (it != S.mapGroup.end ())
       {
@@ -1746,6 +1934,79 @@ namespace
       }
    }
 
+   bool MorphGpu_Acquire (ANARIDevice pDevice, SCENE_STATE& S, const MESH_DATA& Mesh_Data, SCENE_STATE::MESH_MORPH_GPU*& pOut)
+   {
+      bool bResult = false;
+      pOut = nullptr;
+
+      if (S.bMorphGpu  &&  Mesh_Data.pInstanceOwner  &&  Mesh_Data.uCount_Morph > 0  &&  Mesh_Data.pfMorphWeight)
+      {
+         uint32_t nWeight = Mesh_Data.uCount_Morph;
+         if (nWeight > 256)
+            nWeight = 256;
+
+         SCENE_STATE::MESH_MORPH_KEY Key;
+         Key.pOwner  = Mesh_Data.pInstanceOwner;
+         Key.nDrawIx = Mesh_Data.nDrawIx;
+
+         auto it = S.mapMorph.find (Key);
+         if (it != S.mapMorph.end ())
+         {
+            it->second.nRef++;
+            pOut = &it->second;
+            bResult = true;
+         }
+         else
+         {
+            SCENE_STATE::MESH_MORPH_GPU Gpu;
+            Gpu.pMorphArray = NewArray1D_Copy (pDevice, Mesh_Data.pfMorphWeight, ANARI_FLOAT32, nWeight);
+            if (Gpu.pMorphArray)
+            {
+               Gpu.uCount_Morph = nWeight;
+               Gpu.aMorphComm.assign (Mesh_Data.pfMorphWeight, Mesh_Data.pfMorphWeight + nWeight);
+               Gpu.nRef = 1;
+               auto Inserted = S.mapMorph.emplace (Key, std::move (Gpu));
+               pOut = &Inserted.first->second;
+               bResult = true;
+            }
+         }
+      }
+
+      return bResult;
+   }
+
+   void MorphGpu_Release (SCENE_STATE& S, const void* pOwner, uint32_t nDrawIx)
+   {
+      SCENE_STATE::MESH_MORPH_KEY Key;
+      Key.pOwner  = pOwner;
+      Key.nDrawIx = nDrawIx;
+
+      auto it = S.mapMorph.find (Key);
+      if (it != S.mapMorph.end ())
+      {
+         it->second.nRef--;
+         if (it->second.nRef <= 0)
+         {
+            Retire (S, it->second.pMorphArray);
+            S.mapMorph.erase (it);
+         }
+      }
+   }
+
+   void MeshEntry_BindMorph (ANARIDevice pDevice, SCENE_STATE& S, SCENE_STATE::MESH_ENTRY& Mesh_Entry, const MESH_DATA& Mesh_Data)
+   {
+      if (S.bMorphGpu  &&  Mesh_Data.uCount_Morph > 0  &&  Mesh_Data.pfMorphWeight)
+      {
+         SCENE_STATE::MESH_MORPH_GPU* pMorph = nullptr;
+         if (MorphGpu_Acquire (pDevice, S, Mesh_Data, pMorph)  &&  pMorph)
+         {
+            Mesh_Entry.pMorphArray  = pMorph->pMorphArray;
+            Mesh_Entry.uCount_Morph = pMorph->uCount_Morph;
+            anariSetParameter (pDevice, Mesh_Entry.pInstance, "morph.weight", ANARI_ARRAY1D, &Mesh_Entry.pMorphArray);
+         }
+      }
+   }
+
    void MeshEntry_ReleaseSurfaces (SCENE_STATE& S, SCENE_STATE::MESH_ENTRY& Mesh_Entry)
    {
       if (!Mesh_Entry.aSurfaceKey.empty ())
@@ -1826,7 +2087,7 @@ namespace
       for (const MESH_DATA* pDraw : aDraw)
       {
          SCENE_STATE::MESH_GROUP_GPU* pGroup = nullptr;
-         SCENE_STATE::MESH_GROUP_KEY  Key    = Mesh_GroupKey (*pDraw);
+         SCENE_STATE::MESH_GROUP_KEY  Key    = Mesh_GroupKey (S, *pDraw);
 
          if (Mesh_SkinSurfaceHas (Mesh_Entry, Key))
             continue;
@@ -1926,6 +2187,8 @@ namespace
          BoneGpu_Release (S, Mesh_Entry.pInstanceOwner, Mesh_Entry.nSkin);
       else
          Retire (S, Mesh_Entry.pBoneArray);
+      if (Mesh_Entry.pInstanceOwner  &&  Mesh_Entry.pMorphArray)
+         MorphGpu_Release (S, Mesh_Entry.pInstanceOwner, Mesh_Entry.nDrawIx);
       Retire (S, Mesh_Entry.pInstance);
       Mesh_Entry = SCENE_STATE::MESH_ENTRY ();
    }
@@ -1939,7 +2202,7 @@ namespace
 
       if (GroupGpu_Acquire (pDevice, S, Mesh_Data, pGroup)  &&  pGroup)
       {
-         Mesh_Entry.GroupKey  = Mesh_GroupKey (Mesh_Data);
+         Mesh_Entry.GroupKey  = Mesh_GroupKey (S, Mesh_Data);
          Mesh_Entry.pInstance = anariNewInstance (pDevice, "transform");
          if (Mesh_Entry.pInstance)
          {
@@ -1970,6 +2233,7 @@ namespace
                   }
                }
             }
+            MeshEntry_BindMorph (pDevice, S, Mesh_Entry, Mesh_Data);
             anariCommitParameters (pDevice, Mesh_Entry.pInstance);
             Mesh_Entry.mComm = Mesh_Data.mWorld;
             if (Mesh_Entry.nSkin < 0)
@@ -2255,18 +2519,18 @@ namespace
       }
    }
 
-   size_t Mesh_ClusterUniqueGroups (const MESH_CLUSTER& Cluster)
+   size_t Mesh_ClusterUniqueGroups (const SCENE_STATE& S, const MESH_CLUSTER& Cluster)
    {
       size_t nUnique = 0;
 
       for (size_t i = 0; i < Cluster.aDraw.size (); i++)
       {
-         SCENE_STATE::MESH_GROUP_KEY Key    = Mesh_GroupKey (*Cluster.aDraw[i]);
+         SCENE_STATE::MESH_GROUP_KEY Key    = Mesh_GroupKey (S, *Cluster.aDraw[i]);
          bool                        bFirst = true;
 
          for (size_t j = 0; j < i; j++)
          {
-            if (Mesh_GroupKey (*Cluster.aDraw[j]) == Key)
+            if (Mesh_GroupKey (S, *Cluster.aDraw[j]) == Key)
                bFirst = false;
          }
 
@@ -2277,7 +2541,7 @@ namespace
       return nUnique;
    }
 
-   bool Mesh_SkinClusterReady (const SCENE_STATE::MESH_ENTRY& Mesh_Entry, const MESH_CLUSTER& Cluster)
+   bool Mesh_SkinClusterReady (const SCENE_STATE& S, const SCENE_STATE::MESH_ENTRY& Mesh_Entry, const MESH_CLUSTER& Cluster)
    {
       bool bReady = true;
 
@@ -2286,11 +2550,11 @@ namespace
 
       for (const MESH_DATA* pDraw : Cluster.aDraw)
       {
-         if (!Mesh_SkinSurfaceHas (Mesh_Entry, Mesh_GroupKey (*pDraw)))
+         if (!Mesh_SkinSurfaceHas (Mesh_Entry, Mesh_GroupKey (S, *pDraw)))
             bReady = false;
       }
 
-      if (Mesh_ClusterUniqueGroups (Cluster) != Mesh_Entry.aSurfaceKey.size ())
+      if (Mesh_ClusterUniqueGroups (S, Cluster) != Mesh_Entry.aSurfaceKey.size ())
          bReady = false;
 
       uint32_t nBone = 0;
@@ -2471,10 +2735,10 @@ namespace
    bool Mesh_CanAdmit (const SCENE_STATE& S, const MESH_DATA& Mesh_Data, size_t nCreate_Geometry, size_t nCreate_Instance, size_t nCreate_Texture, uint32_t nCreate_Triangles, const MESH_ADMIT_BUDGET& Budget, bool& bNewGeometry, bool& bNeedsTexture)
    {
       bool     bAdmit         = false;
-      bool     bNewGroup      = S.mapGroup.find (Mesh_GroupKey (Mesh_Data)) == S.mapGroup.end ();
+      bool     bNewGroup      = S.mapGroup.find (Mesh_GroupKey (S, Mesh_Data)) == S.mapGroup.end ();
       uint32_t nThisTriangles = Mesh_TriangleCount (Mesh_Data);
 
-      bNewGeometry  = S.mapGeometry.find (Mesh_GeometryKey (Mesh_Data)) == S.mapGeometry.end ();
+      bNewGeometry  = S.mapGeometry.find (Mesh_GeometryKey (S, Mesh_Data)) == S.mapGeometry.end ();
       bNeedsTexture = bNewGroup  &&  Mesh_NeedsTextureUpload (S, Mesh_Data);
 
       if (bNeedsTexture  &&  nCreate_Texture >= Budget.nMaxTexture)
@@ -2505,7 +2769,7 @@ namespace
       {
          if (Mesh_IsDrawable (Mesh_Data))
          {
-            SCENE_STATE::MESH_GEOMETRY_KEY Key = Mesh_GeometryKey (Mesh_Data);
+            SCENE_STATE::MESH_GEOMETRY_KEY Key = Mesh_GeometryKey (S, Mesh_Data);
 
             if (S.mapGeometry.find (Key) == S.mapGeometry.end ())
                setPending.insert (Key);
@@ -2617,14 +2881,14 @@ namespace
                   bSync = true;
                else if (Cluster.Key.nSkin >= 0)
                {
-                  if (!Mesh_SkinClusterReady (S.aMesh_Entry[it->second], Cluster))
+                  if (!Mesh_SkinClusterReady (S, S.aMesh_Entry[it->second], Cluster))
                      bSync = true;
                }
                else
                {
                   const MESH_DATA& Mesh_Data = *Cluster.aDraw[0];
                   const SCENE_STATE::MESH_ENTRY& Mesh_Entry = S.aMesh_Entry[it->second];
-                  if (!(Mesh_Entry.GroupKey == Mesh_GroupKey (Mesh_Data))
+                  if (!(Mesh_Entry.GroupKey == Mesh_GroupKey (S, Mesh_Data))
                    ||  Mesh_Entry.uCount_Bone != (Mesh_Data.uCount_Bone > 255 ? 255 : Mesh_Data.uCount_Bone))
                      bSync = true;
                }
@@ -2655,13 +2919,13 @@ namespace
       return bSync;
    }
 
-   bool Mesh_SkinListHasKey (const std::vector<const MESH_DATA*>& aDraw, const SCENE_STATE::MESH_GROUP_KEY& Key)
+   bool Mesh_SkinListHasKey (const SCENE_STATE& S, const std::vector<const MESH_DATA*>& aDraw, const SCENE_STATE::MESH_GROUP_KEY& Key)
    {
       bool bHas = false;
 
       for (const MESH_DATA* pDraw : aDraw)
       {
-         if (Mesh_GroupKey (*pDraw) == Key)
+         if (Mesh_GroupKey (S, *pDraw) == Key)
             bHas = true;
       }
 
@@ -2674,25 +2938,25 @@ namespace
 
       for (const MESH_DATA* pDraw : Cluster.aDraw)
       {
-         SCENE_STATE::MESH_GROUP_KEY Key   = Mesh_GroupKey (*pDraw);
+         SCENE_STATE::MESH_GROUP_KEY Key   = Mesh_GroupKey (S, *pDraw);
          bool                        bHave = false;
 
          if (pExisting)
             bHave = Mesh_SkinSurfaceHas (*pExisting, Key);
-         if (!bHave  &&  !Mesh_SkinListHasKey (aAdd, Key)  &&  S.mapGroup.find (Key) != S.mapGroup.end ())
+         if (!bHave  &&  !Mesh_SkinListHasKey (S, aAdd, Key)  &&  S.mapGroup.find (Key) != S.mapGroup.end ())
             aAdd.push_back (pDraw);
       }
 
       for (const MESH_DATA* pDraw : Cluster.aDraw)
       {
-         SCENE_STATE::MESH_GROUP_KEY Key           = Mesh_GroupKey (*pDraw);
+         SCENE_STATE::MESH_GROUP_KEY Key           = Mesh_GroupKey (S, *pDraw);
          bool                        bHave         = false;
          bool                        bNewGeometry  = false;
          bool                        bNeedsTexture = false;
 
          if (pExisting)
             bHave = Mesh_SkinSurfaceHas (*pExisting, Key);
-         if (!bHave  &&  !Mesh_SkinListHasKey (aAdd, Key)  &&  Mesh_CanAdmit (S, *pDraw, nCreate_Geometry, nCreate_Instance, nCreate_Texture, nCreate_Triangles, Budget, bNewGeometry, bNeedsTexture))
+         if (!bHave  &&  !Mesh_SkinListHasKey (S, aAdd, Key)  &&  Mesh_CanAdmit (S, *pDraw, nCreate_Geometry, nCreate_Instance, nCreate_Texture, nCreate_Triangles, Budget, bNewGeometry, bNeedsTexture))
          {
             aAdd.push_back (pDraw);
             if (bNewGeometry  ||  bNeedsTexture)
@@ -2765,11 +3029,11 @@ namespace
             {
                bool   bNeedInstanceSlot = true;
                bool   bUploading        = false;
-               size_t nUnique           = Mesh_ClusterUniqueGroups (Cluster);
+               size_t nUnique           = Mesh_ClusterUniqueGroups (S, Cluster);
 
                for (const MESH_DATA* pDraw : aAdd)
                {
-                  if (S.mapGeometry.find (Mesh_GeometryKey (*pDraw)) == S.mapGeometry.end ())
+                  if (S.mapGeometry.find (Mesh_GeometryKey (S, *pDraw)) == S.mapGeometry.end ())
                   {
                      bNeedInstanceSlot = false;
                      bUploading        = true;
@@ -2801,7 +3065,7 @@ namespace
                aUsed[static_cast<size_t> (nFound)] = 1;
                RENDERER::ANARI::SCENE_STATE::MESH_ENTRY Mesh_Entry = S.aMesh_Entry[static_cast<size_t> (nFound)];
 
-               if (!(Mesh_Entry.GroupKey == Mesh_GroupKey (Mesh_Data)))
+               if (!(Mesh_Entry.GroupKey == Mesh_GroupKey (S, Mesh_Data)))
                {
                   bool bNewGeometry  = false;
                   bool bNeedsTexture = false;
@@ -3965,6 +4229,9 @@ void RENDERER::ANARI::ReleaseScene ()
 
    for (auto& Pair : S.mapGeometry)
    {
+      Retire (S, Pair.second.pMorphTangentArray);
+      Retire (S, Pair.second.pMorphNormalArray);
+      Retire (S, Pair.second.pMorphPositionArray);
       Retire (S, Pair.second.pIndexArray);
       Retire (S, Pair.second.pUv1Array);
       Retire (S, Pair.second.pTangentArray);
@@ -3980,6 +4247,10 @@ void RENDERER::ANARI::ReleaseScene ()
    for (auto& Pair : S.mapBone)
       Retire (S, Pair.second.pBoneArray);
    S.mapBone.clear ();
+
+   for (auto& Pair : S.mapMorph)
+      Retire (S, Pair.second.pMorphArray);
+   S.mapMorph.clear ();
 
    for (auto& Pair : S.mapTexture)
    {
@@ -4318,6 +4589,54 @@ void RENDERER::ANARI::UpdateScene (const std::vector<BOX_DATA>& aBox_Data, const
          anariUnsetParameter (m_pDevice, Mesh_Entry.pInstance, "bone.matrix");
          anariSetParameter (m_pDevice, Mesh_Entry.pInstance, "bone.matrix", ANARI_ARRAY1D, &Mesh_Entry.pBoneArray);
          anariCommitParameters (m_pDevice, Mesh_Entry.pInstance);
+      }
+   }
+
+   // Per-frame morph refresh: re-seat morph.weight when a draw's face weights
+   // changed. Geometry stays put; Halogen calls setMorphWeights.
+   if (S.bMorphGpu)
+   {
+      std::unordered_set<SCENE_STATE::MESH_MORPH_KEY, SCENE_STATE::MESH_MORPH_KEY_HASH> setMorphDirty;
+
+      for (const MESH_DATA& Mesh_Data : aMesh_Data)
+      {
+         if (!Mesh_Data.pInstanceOwner  ||  Mesh_Data.uCount_Morph == 0  ||  !Mesh_Data.pfMorphWeight)
+            continue;
+
+         SCENE_STATE::MESH_MORPH_KEY Key;
+         Key.pOwner  = Mesh_Data.pInstanceOwner;
+         Key.nDrawIx = Mesh_Data.nDrawIx;
+         auto it = S.mapMorph.find (Key);
+         if (it != S.mapMorph.end ())
+         {
+            const size_t nFloat = it->second.uCount_Morph;
+            if (it->second.aMorphComm.size () != nFloat
+             ||  std::memcmp (it->second.aMorphComm.data (), Mesh_Data.pfMorphWeight, nFloat * sizeof (float)) != 0)
+            {
+               void* pDest = anariMapArray (m_pDevice, it->second.pMorphArray);
+               if (pDest)
+                  std::memcpy (pDest, Mesh_Data.pfMorphWeight, nFloat * sizeof (float));
+               anariUnmapArray (m_pDevice, it->second.pMorphArray);
+               it->second.aMorphComm.assign (Mesh_Data.pfMorphWeight, Mesh_Data.pfMorphWeight + nFloat);
+               setMorphDirty.insert (Key);
+            }
+         }
+      }
+
+      for (SCENE_STATE::MESH_ENTRY& Mesh_Entry : S.aMesh_Entry)
+      {
+         if (!Mesh_Entry.pInstance  ||  !Mesh_Entry.pMorphArray  ||  !Mesh_Entry.pInstanceOwner)
+            continue;
+
+         SCENE_STATE::MESH_MORPH_KEY Key;
+         Key.pOwner  = Mesh_Entry.pInstanceOwner;
+         Key.nDrawIx = Mesh_Entry.nDrawIx;
+         if (setMorphDirty.find (Key) != setMorphDirty.end ())
+         {
+            anariUnsetParameter (m_pDevice, Mesh_Entry.pInstance, "morph.weight");
+            anariSetParameter (m_pDevice, Mesh_Entry.pInstance, "morph.weight", ANARI_ARRAY1D, &Mesh_Entry.pMorphArray);
+            anariCommitParameters (m_pDevice, Mesh_Entry.pInstance);
+         }
       }
    }
 

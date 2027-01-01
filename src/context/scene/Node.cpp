@@ -388,10 +388,25 @@ public:
       {
          m_qwSerial_Model = qwSerial_Model;
          m_aBonePalette.clear ();
+         m_aMorphWeight.clear ();
+         m_aMorphName.clear ();
          m_aNode_Pose.clear ();
          m_aMeshWorld.clear ();
          if (m_pModel)
+         {
             m_aBonePalette = m_pModel->aBonePalette;
+            m_aMorphWeight.resize (m_pModel->aMesh.size ());
+            m_aMorphName.resize (m_pModel->aMesh.size ());
+            size_t nMorph = 0;
+            for (size_t nDraw = 0; nDraw < m_pModel->aMesh.size (); nDraw++)
+            {
+               const MESH_DATA& draw = m_pModel->aMesh[nDraw];
+               if (draw.pfMorphWeight  &&  draw.uCount_Morph > 0)
+                  m_aMorphWeight[nDraw].assign (draw.pfMorphWeight, draw.pfMorphWeight + draw.uCount_Morph);
+               if (draw.uCount_Morph > 0  &&  nMorph < m_pModel->aMorphDraw.size ())
+                  m_aMorphName[nDraw] = m_pModel->aMorphDraw[nMorph++].aTargetName;
+            }
+         }
          m_nClip_Anim  = 0;
       }
 
@@ -511,6 +526,62 @@ public:
          m_aBonePalette[nSkin].assign (pfMatrix, pfMatrix + static_cast<size_t> (nCount) * 16);
       else
          m_aBonePalette[nSkin].clear ();
+   }
+
+   const float* MorphWeight (uint32_t nDrawIx, uint32_t& nWeight) const
+   {
+      const float* pfWeight = nullptr;
+      nWeight = 0;
+
+      if (nDrawIx < m_aMorphWeight.size ()  &&  !m_aMorphWeight[nDrawIx].empty ())
+      {
+         pfWeight = m_aMorphWeight[nDrawIx].data ();
+         nWeight  = static_cast<uint32_t> (m_aMorphWeight[nDrawIx].size ());
+      }
+
+      return pfWeight;
+   }
+
+   void MorphWeight (uint32_t nDrawIx, const float* pfWeight, uint32_t nWeight)
+   {
+      if (nDrawIx >= m_aMorphWeight.size ())
+         m_aMorphWeight.resize (static_cast<size_t> (nDrawIx) + 1);
+
+      uint32_t nCount = nWeight;
+      if (nCount > 256)
+         nCount = 256;
+
+      if (pfWeight  &&  nCount > 0)
+         m_aMorphWeight[nDrawIx].assign (pfWeight, pfWeight + nCount);
+      else
+         m_aMorphWeight[nDrawIx].clear ();
+   }
+
+   const char* MorphName (uint32_t nDrawIx, uint32_t nTarget) const
+   {
+      const char* szName = "";
+
+      if (nDrawIx < m_aMorphName.size ()  &&  nTarget < m_aMorphName[nDrawIx].size ())
+         szName = m_aMorphName[nDrawIx][nTarget].c_str ();
+
+      return szName;
+   }
+
+   int MorphTarget_Find (uint32_t nDrawIx, const std::string& sName) const
+   {
+      int nTarget = -1;
+
+      if (!sName.empty ()  &&  nDrawIx < m_aMorphName.size ())
+      {
+         const std::vector<std::string>& aName = m_aMorphName[nDrawIx];
+         for (size_t nI = 0; nI < aName.size ()  &&  nTarget < 0; nI++)
+         {
+            if (aName[nI] == sName)
+               nTarget = static_cast<int> (nI);
+         }
+      }
+
+      return nTarget;
    }
 
    void Animation_Tick ()
@@ -732,6 +803,8 @@ public:
    uint64_t                            m_qwSerial_Model;
    uint64_t                            m_qwSerial_Retarget;
    std::vector<std::vector<float>>     m_aBonePalette;
+   std::vector<std::vector<float>>     m_aMorphWeight;
+   std::vector<std::vector<std::string>> m_aMorphName;
    std::vector<DEP::GLTF_NODE>         m_aNode_Pose;
    std::vector<FMATRIX44>              m_aMeshWorld;
    std::unordered_map<std::string, std::string> m_umpResource_Supplementary;
@@ -966,6 +1039,26 @@ const float* NODE::BonePalette (uint32_t nSkin, uint32_t& nBone) const
 void NODE::BonePalette (uint32_t nSkin, const float* pfMatrix, uint32_t nBone)
 {
    m_pImpl->BonePalette (nSkin, pfMatrix, nBone);
+}
+
+const float* NODE::MorphWeight (uint32_t nDrawIx, uint32_t& nWeight) const
+{
+   return m_pImpl->MorphWeight (nDrawIx, nWeight);
+}
+
+void NODE::MorphWeight (uint32_t nDrawIx, const float* pfWeight, uint32_t nWeight)
+{
+   m_pImpl->MorphWeight (nDrawIx, pfWeight, nWeight);
+}
+
+const char* NODE::MorphName (uint32_t nDrawIx, uint32_t nTarget) const
+{
+   return m_pImpl->MorphName (nDrawIx, nTarget);
+}
+
+int NODE::MorphTarget_Find (uint32_t nDrawIx, const std::string& sName) const
+{
+   return m_pImpl->MorphTarget_Find (nDrawIx, sName);
 }
 
 bool NODE::MeshWorld (uint32_t nDrawIx, DMATRIX44& mWorld) const

@@ -324,6 +324,9 @@ for (int i = 0; i < pParent->Node_Count (); ++i)
 | `Resource_Supplementary(sKey)` | Extra resource URL from fabric `Resource.aSupplementary` (empty if that key was not authored); setter records one pair |
 | `Cut()` | Fabric `Cut` block stored on the node (`bCut` false when none); setter records one |
 | `BonePalette(nSkin, nBone)` | Per-instance bone palette (16 floats/bone, column-major). Copied from the shared model at bind so two nodes can pose independently. Setter drives GPU skinning without rewriting rest-pose vertices. |
+| `MorphWeight(nDrawIx, nWeight)` | Per-draw morph weights, copied from the shared model at bind so two nodes can pose a face independently. Setter drives GPU morphing without rewriting rest-pose vertices. |
+| `MorphName(nDrawIx, nTarget)` | Morph target name from the file (`extras.targetNames`), or empty when that draw has no such name. |
+| `MorphTarget_Find(nDrawIx, sName)` | Index of the named morph target on that draw, or -1 when the name is missing. |
 | `MeshWorld(nDrawIx, mWorld)` | Per-instance rigid draw world (column-major, same space as `MESH_DATA::mWorld`). Filled by `Animation_Tick` so two nodes sharing a model can tick independently. False when that draw has not been posed yet. |
 | `Animation_Tick()` | Loop clip 0 of the bound model, or the bound retargeted VRMA clip, into the node's palettes and rigid worlds using a persistent node-tree workspace. No-op when the model has no clip. The compositor skips this while unique GPU meshes are still uploading. |
 

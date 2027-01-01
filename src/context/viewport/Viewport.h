@@ -154,6 +154,14 @@ namespace SNEEZE
       const uint16_t*                                       puJoint         = nullptr;   // 4 indices per vertex, or null
       const float*                                          pfWeight        = nullptr;   // 4 weights per vertex, or null
       const float*                                          pfBoneMatrix    = nullptr;   // 16 floats per bone, or null
+      const float*                                          pfMorphPosition = nullptr;   // target-major xyz deltas, or null
+      const float*                                          pfMorphNormal   = nullptr;   // target-major xyz deltas, or null
+      const float*                                          pfMorphTangent  = nullptr;   // target-major xyz deltas, or null
+      const float*                                          pfMorphTexCoord = nullptr;   // target-major uv deltas, CPU fallback
+      const float*                                          pfMorphTexCoord1 = nullptr;
+      const float*                                          pfMorphColor    = nullptr;   // target-major rgba deltas, CPU fallback
+      const float*                                          pfMorphWeight   = nullptr;   // one weight per target, or null
+      uint32_t                                              uCount_Morph    = 0;
       uint32_t                                              uCount_Vertex   = 0;
       uint32_t                                              uCount_Index    = 0;         // total indices (multiple of 3, or of 2 for lines)
       DEP::GLTF_PRIMITIVE::eTOPOLOGY                        eTopology       = DEP::GLTF_PRIMITIVE::kTRIANGLES;
@@ -298,7 +306,25 @@ namespace SNEEZE
          std::unique_ptr<DEP::GLTF_PRIMITIVE> pPrim;
       };
 
-      std::vector<MORPH_BAKE>                               aMorphBake;
+      std::vector<MORPH_BAKE>                               aMorphBake;  // CPU fallback only
+
+      // Packed rest morphs for one draw. aMesh borrows these streams. Weights
+      // start as the node or mesh defaults; the NODE copies them so two
+      // instances can change independently.
+      struct MORPH_DRAW
+      {
+         std::vector<float>       aPosition;
+         std::vector<float>       aNormal;
+         std::vector<float>       aTangent;
+         std::vector<float>       aTexCoord;
+         std::vector<float>       aTexCoord1;
+         std::vector<float>       aColor;
+         std::vector<float>       aWeight;
+         std::vector<std::string> aTargetName;
+         uint32_t                 nTarget = 0;
+      };
+
+      std::vector<MORPH_DRAW>                               aMorphDraw;
 
       // A glTF 2.1 external asset instantiated under one node. sUrl is resolved
       // by the compositor. mInstance places the child's already-converted

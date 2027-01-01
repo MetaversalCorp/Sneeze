@@ -28,6 +28,7 @@
 #include <cstddef>
 #include <cstring>
 #include <memory>
+#include <string_view>
 #include <variant>
 
 using namespace SNEEZE::DEP;
@@ -804,6 +805,16 @@ namespace
          Stream_Split (out.aWeight, nVertex, 4, aIndex);
          out.aJoint = std::move (aJoint);
 
+         for (GLTF_PRIMITIVE::MORPH& morph : out.aMorph)
+         {
+            Stream_Split (morph.aPosition, nVertex, 3, aIndex);
+            Stream_Split (morph.aNormal, nVertex, 3, aIndex);
+            Stream_Split (morph.aTangent, nVertex, 3, aIndex);
+            Stream_Split (morph.aTexCoord, nVertex, 2, aIndex);
+            Stream_Split (morph.aTexCoord1, nVertex, 2, aIndex);
+            Stream_Split (morph.aColor, nVertex, 4, aIndex);
+         }
+
          out.aNormal.assign (out.aPosition.size (), 0.0f);
          for (size_t nTri = 0; nTri + 2 < aIndex.size (); nTri += 3)
          {
@@ -895,13 +906,8 @@ namespace
             Morph_Read (asset, prim, out, adapter);
             if (out.aNormal.size () != out.aPosition.size ())
             {
-               if (out.aMorph.empty ())
-                  Flat_Normals (out);
-               else
-               {
-                  out.aNormal.clear ();
-                  out.bFlatNormal = true;
-               }
+               Flat_Normals (out);
+               out.bFlatNormal = false;
             }
             Bound_FromPosition (out);
          }
@@ -2824,43 +2830,62 @@ void GLTF::Morph_Bake (const GLTF_PRIMITIVE& prim, const std::vector<float>& aWe
    Bound_FromPosition (out);
 }
 
-static bool Weight_Any (const std::vector<float>& aWeight)
+// extras.targetNames names each morph target. Mesh extras apply to every
+// primitive; a primitive's own extras override them.
+static void Morph_Names_Read (const nlohmann::json& jExtras, std::vector<std::string>& aName)
 {
-   bool bAny = false;
+   aName.clear ();
 
-   for (float dWeight : aWeight)
-      bAny = bAny  ||  dWeight != 0.0f;
-
-   return bAny;
+   if (jExtras.is_object ()  &&  jExtras.contains ("targetNames")  &&  jExtras["targetNames"].is_array ())
+   {
+      for (const nlohmann::json& jName : jExtras["targetNames"])
+      {
+         if (jName.is_string ())
+            aName.push_back (jName.get<std::string> ());
+         else
+            aName.push_back (std::string ());
+      }
+   }
 }
 
-// Targets no node draws with a nonzero weight change nothing, so they are
-// dropped and the primitive behaves like any other (it merges and shares
-// streams). Most avatars ship dozens of blend shapes, all at rest.
-static void Morph_Prune (GLTF_MODEL& model)
+static void Morph_Names_Map (const uint8_t* pData, size_t nLen, GLTF_MODEL& model)
 {
-   for (size_t nMesh = 0; nMesh < model.aMesh.size (); nMesh++)
+   const bool bGlb   = pData  &&  nLen >= 20  &&  pData[0] == 'g'  &&  pData[1] == 'l'  &&  pData[2] == 'T'  &&  pData[3] == 'F';
+   size_t     nStart = bGlb ? 20 : 0;
+   size_t     nEnd   = nLen;
+
+   if (bGlb)
+      nEnd = std::min (nLen, 20 + static_cast<size_t> (U32LE_Read (pData + 12)));
+
+   if (pData  &&  nStart < nEnd  &&  std::string_view (reinterpret_cast<const char*> (pData + nStart), nEnd - nStart).find ("\"targetNames\"") != std::string_view::npos)
    {
-      GLTF_MESH& mesh  = model.aMesh[nMesh];
-      bool       bLive = false;
+      nlohmann::json j = nlohmann::json::parse (pData + nStart, pData + nEnd, nullptr, false);
 
-      for (const GLTF_NODE& node : model.aNode)
+      if (j.is_object ()  &&  j.contains ("meshes")  &&  j["meshes"].is_array ())
       {
-         if (node.nMesh == static_cast<int> (nMesh))
-            bLive = bLive  ||  Weight_Any (node.aWeight.empty () ? mesh.aWeight : node.aWeight);
-      }
+         const nlohmann::json& aMesh = j["meshes"];
 
-      for (GLTF_PRIMITIVE& prim : mesh.aPrimitive)
-      {
-         if (!bLive  &&  !prim.aMorph.empty ())
+         for (size_t nMesh = 0; nMesh < aMesh.size ()  &&  nMesh < model.aMesh.size (); nMesh++)
          {
-            prim.aMorph.clear ();
-            if (prim.bFlatNormal)
+            GLTF_MESH& mesh = model.aMesh[nMesh];
+
+            if (aMesh[nMesh].is_object ()  &&  aMesh[nMesh].contains ("extras"))
+               Morph_Names_Read (aMesh[nMesh]["extras"], mesh.aTargetName);
+
+            if (aMesh[nMesh].is_object ()  &&  aMesh[nMesh].contains ("primitives")  &&  aMesh[nMesh]["primitives"].is_array ())
             {
-               Flat_Normals (prim);
-               Bound_FromPosition (prim);
+               const nlohmann::json& aPrim = aMesh[nMesh]["primitives"];
+
+               for (size_t nPrim = 0; nPrim < aPrim.size ()  &&  nPrim < mesh.aPrimitive.size (); nPrim++)
+               {
+                  GLTF_PRIMITIVE& prim = mesh.aPrimitive[nPrim];
+
+                  if (aPrim[nPrim].is_object ()  &&  aPrim[nPrim].contains ("extras"))
+                     Morph_Names_Read (aPrim[nPrim]["extras"], prim.aTargetName);
+                  if (prim.aTargetName.empty ())
+                     prim.aTargetName = mesh.aTargetName;
+               }
             }
-            prim.bFlatNormal = false;
          }
       }
    }
@@ -3209,7 +3234,7 @@ bool GLTF::Load (const uint8_t* pData, size_t nLen, GLTF_MODEL& model, std::stri
                            model.aNode[nI].aWeight = aNodeWeight[nI];
                      }
                      Visibility_Map (pLoad, nLoad, model);
-                     Morph_Prune (model);
+                     Morph_Names_Map (pLoad, nLoad, model);
                      Cameras_Map (asset, model);
                      Skins_Map (asset, model, adapter);
                      Animations_Map (asset, model, adapter);

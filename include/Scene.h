@@ -132,6 +132,16 @@ namespace SNEEZE
       const float*             BonePalette (uint32_t nSkin, uint32_t& nBone) const;
       void                     BonePalette (uint32_t nSkin, const float* pfMatrix, uint32_t nBone);
 
+      // Per-draw morph weights, copied from the shared model at bind so two
+      // nodes can pose a face independently. A weight change drives GPU
+      // morphing without rewriting rest-pose vertices. MorphName and
+      // MorphTarget_Find read extras.targetNames; a missing name returns
+      // empty / -1.
+      const float*             MorphWeight (uint32_t nDrawIx, uint32_t& nWeight) const;
+      void                     MorphWeight (uint32_t nDrawIx, const float* pfWeight, uint32_t nWeight);
+      const char*              MorphName (uint32_t nDrawIx, uint32_t nTarget) const;
+      int                      MorphTarget_Find (uint32_t nDrawIx, const std::string& sName) const;
+
       // Per-instance rigid draw worlds (column-major, same space as MESH_DATA::mWorld).
       // Filled by Animation_Tick so two nodes sharing a cached model can pose
       // independently without rewriting the shared aMesh rest transforms.

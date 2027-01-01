@@ -145,6 +145,7 @@ namespace SNEEZE
       HUD::DISPLAY* m_pHud_Display;
       bool          m_bHud_Attached;
       bool          m_bOverlay;   // the device can draw a second world over a frame's first
+      bool          m_bMorph;     // the device can apply morph weights on the GPU
 
       void ReleaseScene      ();
       void Hud_Update        ();

@@ -6195,6 +6195,15 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
             }
          }
 
+         if (mesh.uCount_Morph > 0)
+         {
+            const NODE* pOwner = static_cast<const NODE*> (mb.pInstanceOwner);
+            uint32_t nWeight = 0;
+            const float* pfMorph = pOwner ? pOwner->MorphWeight (mb.nDrawIx, nWeight) : nullptr;
+            if (pfMorph  &&  nWeight == mesh.uCount_Morph)
+               mesh.pfMorphWeight = pfMorph;
+         }
+
          DPOINT3 dp3C  = { mb.mWorld.adElement[12], mb.mWorld.adElement[13], mb.mWorld.adElement[14] };
          DPOINT3 dp3Cp = Submit_Relative (dp3Submit, dp3C);
 

@@ -2294,7 +2294,7 @@ static void TestSceneCameraMorph ()
       "\"asset\":{\"version\":\"2.0\"},"
       "\"scene\":0,\"scenes\":[{\"nodes\":[0]}],"
       "\"nodes\":[{\"mesh\":0,\"weights\":[1]}],"
-      "\"meshes\":[{\"weights\":[0.5],\"primitives\":[{\"attributes\":{\"POSITION\":0,\"TEXCOORD_0\":1,\"COLOR_0\":2},\"targets\":[{\"POSITION\":3,\"TEXCOORD_0\":4,\"COLOR_0\":5}]}]}],"
+      "\"meshes\":[{\"weights\":[0.5],\"extras\":{\"targetNames\":[\"jawOpen\"]},\"primitives\":[{\"attributes\":{\"POSITION\":0,\"TEXCOORD_0\":1,\"COLOR_0\":2},\"targets\":[{\"POSITION\":3,\"TEXCOORD_0\":4,\"COLOR_0\":5}]}]}],"
       "\"accessors\":["
       "{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},"
       "{\"bufferView\":1,\"componentType\":5126,\"count\":3,\"type\":\"VEC2\"},"
@@ -2316,6 +2316,7 @@ static void TestSceneCameraMorph ()
    std::vector<uint8_t> aGlb = Glb_Pack (szMorph, aBin);
    bOk = SNEEZE::DEP::GLTF::Load (aGlb.data (), aGlb.size (), model, sError);
    Check (bOk  &&  model.aNode.size () == 1  &&  model.aNode[0].aWeight.size () == 1  &&  model.aNode[0].aWeight[0] == 1.0f, "A node's morph weights are kept");
+   Check (bOk  &&  model.aMesh.size () == 1  &&  model.aMesh[0].aPrimitive.size () == 1  &&  model.aMesh[0].aPrimitive[0].aTargetName.size () == 1  &&  model.aMesh[0].aPrimitive[0].aTargetName[0] == "jawOpen", "extras.targetNames is kept on the primitive");
 
    SNEEZE::GLTF_RENDER_MODEL render;
    DMATRIX44 matIdentity = DMATRIX44::Identity ();
@@ -2323,10 +2324,13 @@ static void TestSceneCameraMorph ()
    Check (bBuilt  &&  render.aMesh.size () == 1  &&  render.aMesh[0].uCount_Vertex == 3, "The morphed node builds one draw");
    if (bBuilt  &&  render.aMesh.size () == 1  &&  render.aMesh[0].pfPosition  &&  render.aMesh[0].pfTexCoord  &&  render.aMesh[0].pfColor)
    {
-      Check (render.aMesh[0].pfPosition[2] == 1.0f  &&  render.aMesh[0].pfPosition[5] == 1.0f, "The node's weight overrides the mesh weight");
-      Check (render.aMesh[0].pfTexCoord[1] == 0.5f  &&  render.aMesh[0].pfTexCoord[3] == 0.5f, "TEXCOORD_0 deltas are applied");
-      Check (render.aMesh[0].pfColor[2] == 1.0f  &&  render.aMesh[0].pfColor[3] == 1.0f, "COLOR_0 deltas are applied and the alpha is kept");
-      Check (render.aMesh[0].pfNormal != nullptr  &&  render.aMesh[0].pfNormal[2] == 1.0f, "Flat normals are generated from the morphed positions");
+      Check (render.aMesh[0].pfPosition[2] == 0.0f  &&  render.aMesh[0].pfPosition[5] == 0.0f, "The rest mesh stays at rest");
+      Check (render.aMesh[0].uCount_Morph == 1  &&  render.aMesh[0].pfMorphWeight  &&  render.aMesh[0].pfMorphWeight[0] == 1.0f, "The node's weight overrides the mesh weight");
+      Check (render.aMesh[0].pfMorphPosition  &&  render.aMesh[0].pfMorphPosition[2] == 1.0f, "Position deltas stay on the draw");
+      Check (render.aMorphDraw.size () == 1  &&  render.aMorphDraw[0].aTargetName.size () == 1  &&  render.aMorphDraw[0].aTargetName[0] == "jawOpen", "The draw keeps the morph target name");
+      Check (render.aMesh[0].pfTexCoord[1] == 0.0f  &&  render.aMesh[0].pfTexCoord[3] == 0.0f, "TEXCOORD_0 stays at rest");
+      Check (render.aMesh[0].pfColor[2] == 0.0f  &&  render.aMesh[0].pfColor[3] == 1.0f, "COLOR_0 stays at rest and the alpha is kept");
+      Check (render.aMesh[0].pfNormal != nullptr  &&  render.aMesh[0].pfNormal[2] == 1.0f, "Flat normals are generated from the rest positions");
    }
    else
       Check (false, "The draw carries position, texcoord, color and a flat normal");
@@ -2342,7 +2346,7 @@ static void TestSceneCameraMorph ()
    sRest.replace (sRest.find ("\"weights\":[0.5]"), std::strlen ("\"weights\":[0.5]"), "\"weights\":[0]");
    std::vector<uint8_t> aRest = Glb_Pack (sRest.c_str (), aBin);
    bOk = SNEEZE::DEP::GLTF::Load (aRest.data (), aRest.size (), model, sError);
-   Check (bOk  &&  model.aMesh.size () == 1  &&  model.aMesh[0].aPrimitive.size () == 1  &&  model.aMesh[0].aPrimitive[0].aMorph.empty ()  &&  !model.aMesh[0].aPrimitive[0].bFlatNormal  &&  !model.aMesh[0].aPrimitive[0].aNormal.empty (), "Targets at rest everywhere are dropped and flat normals made at load");
+   Check (bOk  &&  model.aMesh.size () == 1  &&  model.aMesh[0].aPrimitive.size () == 1  &&  model.aMesh[0].aPrimitive[0].aMorph.size () == 1  &&  !model.aMesh[0].aPrimitive[0].bFlatNormal  &&  !model.aMesh[0].aPrimitive[0].aNormal.empty (), "Targets at rest everywhere are kept and flat normals made at load");
 }
 
 static const char* s_szTriangleAccessor =

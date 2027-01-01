@@ -15,6 +15,7 @@
 #include "Viewport.h"
 #include <Image.h>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <unordered_map>
 #include <utility>
@@ -572,35 +573,7 @@ namespace
 
       for (size_t nPrim = 0; nPrim < mesh.aPrimitive.size (); nPrim++)
       {
-         const DEP::GLTF_PRIMITIVE* pPrim = &mesh.aPrimitive[nPrim];
-
-         if (!pPrim->aMorph.empty ())
-         {
-            GLTF_RENDER_MODEL::MORPH_BAKE* pBake = nullptr;
-
-            for (GLTF_RENDER_MODEL::MORPH_BAKE& bake : out.aMorphBake)
-            {
-               if (bake.nMesh == nMesh  &&  bake.nPrim == static_cast<int> (nPrim)  &&  bake.aWeight == aWeight)
-                  pBake = &bake;
-            }
-
-            if (pBake == nullptr)
-            {
-               GLTF_RENDER_MODEL::MORPH_BAKE bake;
-
-               bake.nMesh   = nMesh;
-               bake.nPrim   = static_cast<int> (nPrim);
-               bake.aWeight = aWeight;
-               bake.pPrim   = std::make_unique<DEP::GLTF_PRIMITIVE> ();
-               DEP::GLTF::Morph_Bake (*pPrim, aWeight, *bake.pPrim);
-               out.aMorphBake.push_back (std::move (bake));
-               pBake = &out.aMorphBake.back ();
-            }
-
-            pPrim = pBake->pPrim.get ();
-         }
-
-         const DEP::GLTF_PRIMITIVE& prim = *pPrim;
+         const DEP::GLTF_PRIMITIVE& prim = mesh.aPrimitive[nPrim];
 
          if (prim.aPosition.empty ())
             continue;
@@ -655,6 +628,85 @@ namespace
          {
             data.puIndex      = prim.aIndex.data ();
             data.uCount_Index = static_cast<uint32_t> (prim.aIndex.size ());
+         }
+
+         if (!prim.aMorph.empty ()  &&  data.uCount_Vertex > 0)
+         {
+            GLTF_RENDER_MODEL::MORPH_DRAW morph;
+            const uint32_t nVertex = data.uCount_Vertex;
+            const uint32_t nTarget = static_cast<uint32_t> (prim.aMorph.size ());
+            bool bNormal  = false;
+            bool bTangent = false;
+            bool bUv      = false;
+            bool bUv1     = false;
+            bool bColor   = false;
+
+            morph.nTarget = nTarget;
+            morph.aTargetName = prim.aTargetName;
+            morph.aWeight = aWeight;
+            morph.aWeight.resize (nTarget, 0.0f);
+            morph.aPosition.assign (static_cast<size_t> (nTarget) * nVertex * 3, 0.0f);
+
+            for (uint32_t nT = 0; nT < nTarget; nT++)
+            {
+               const DEP::GLTF_PRIMITIVE::MORPH& src = prim.aMorph[nT];
+               if (src.aPosition.size () == static_cast<size_t> (nVertex) * 3)
+                  std::memcpy (morph.aPosition.data () + static_cast<size_t> (nT) * nVertex * 3, src.aPosition.data (), static_cast<size_t> (nVertex) * 3 * sizeof (float));
+               bNormal  = bNormal   ||  src.aNormal.size () == static_cast<size_t> (nVertex) * 3;
+               bTangent = bTangent  ||  src.aTangent.size () == static_cast<size_t> (nVertex) * 3;
+               bUv      = bUv       ||  src.aTexCoord.size () == static_cast<size_t> (nVertex) * 2;
+               bUv1     = bUv1      ||  src.aTexCoord1.size () == static_cast<size_t> (nVertex) * 2;
+               bColor   = bColor    ||  src.aColor.size () == static_cast<size_t> (nVertex) * 4;
+            }
+
+            if (bNormal)
+            {
+               morph.aNormal.assign (static_cast<size_t> (nTarget) * nVertex * 3, 0.0f);
+               for (uint32_t nT = 0; nT < nTarget; nT++)
+               {
+                  if (prim.aMorph[nT].aNormal.size () == static_cast<size_t> (nVertex) * 3)
+                     std::memcpy (morph.aNormal.data () + static_cast<size_t> (nT) * nVertex * 3, prim.aMorph[nT].aNormal.data (), static_cast<size_t> (nVertex) * 3 * sizeof (float));
+               }
+            }
+            if (bTangent)
+            {
+               morph.aTangent.assign (static_cast<size_t> (nTarget) * nVertex * 3, 0.0f);
+               for (uint32_t nT = 0; nT < nTarget; nT++)
+               {
+                  if (prim.aMorph[nT].aTangent.size () == static_cast<size_t> (nVertex) * 3)
+                     std::memcpy (morph.aTangent.data () + static_cast<size_t> (nT) * nVertex * 3, prim.aMorph[nT].aTangent.data (), static_cast<size_t> (nVertex) * 3 * sizeof (float));
+               }
+            }
+            if (bUv)
+            {
+               morph.aTexCoord.assign (static_cast<size_t> (nTarget) * nVertex * 2, 0.0f);
+               for (uint32_t nT = 0; nT < nTarget; nT++)
+               {
+                  if (prim.aMorph[nT].aTexCoord.size () == static_cast<size_t> (nVertex) * 2)
+                     std::memcpy (morph.aTexCoord.data () + static_cast<size_t> (nT) * nVertex * 2, prim.aMorph[nT].aTexCoord.data (), static_cast<size_t> (nVertex) * 2 * sizeof (float));
+               }
+            }
+            if (bUv1)
+            {
+               morph.aTexCoord1.assign (static_cast<size_t> (nTarget) * nVertex * 2, 0.0f);
+               for (uint32_t nT = 0; nT < nTarget; nT++)
+               {
+                  if (prim.aMorph[nT].aTexCoord1.size () == static_cast<size_t> (nVertex) * 2)
+                     std::memcpy (morph.aTexCoord1.data () + static_cast<size_t> (nT) * nVertex * 2, prim.aMorph[nT].aTexCoord1.data (), static_cast<size_t> (nVertex) * 2 * sizeof (float));
+               }
+            }
+            if (bColor)
+            {
+               morph.aColor.assign (static_cast<size_t> (nTarget) * nVertex * 4, 0.0f);
+               for (uint32_t nT = 0; nT < nTarget; nT++)
+               {
+                  if (prim.aMorph[nT].aColor.size () == static_cast<size_t> (nVertex) * 4)
+                     std::memcpy (morph.aColor.data () + static_cast<size_t> (nT) * nVertex * 4, prim.aMorph[nT].aColor.data (), static_cast<size_t> (nVertex) * 4 * sizeof (float));
+               }
+            }
+
+            out.aMorphDraw.push_back (std::move (morph));
+            data.uCount_Morph = nTarget;
          }
 
          if (prim.nMaterial >= 0  &&  prim.nMaterial < static_cast<int> (out.model.aMaterial.size ()))
@@ -735,6 +787,7 @@ namespace
       bool bOk = false;
 
       if (a.nSkin >= 0  &&  a.nSkin == b.nSkin
+       &&  a.uCount_Morph == 0  &&  b.uCount_Morph == 0
        &&  a.puJoint  &&  b.puJoint
        &&  a.pfWeight  &&  b.pfWeight
        &&  a.uCount_Vertex > 0  &&  b.uCount_Vertex > 0
@@ -1772,6 +1825,26 @@ bool SNEEZE::Gltf_Render_Model_Build (DEP::GLTF_MODEL model, const DMATRIX44& ma
    std::vector<std::vector<uint8_t>> ().swap (out.model.aFileBytes);
 
    Mesh_MergeSkinnedDraws (out);
+
+   {
+      size_t nMorph = 0;
+      for (MESH_DATA& data : out.aMesh)
+      {
+         if (data.uCount_Morph > 0  &&  nMorph < out.aMorphDraw.size ())
+         {
+            const GLTF_RENDER_MODEL::MORPH_DRAW& morph = out.aMorphDraw[nMorph++];
+            data.pfMorphPosition  = morph.aPosition.empty ()  ? nullptr : morph.aPosition.data ();
+            data.pfMorphNormal    = morph.aNormal.empty ()    ? nullptr : morph.aNormal.data ();
+            data.pfMorphTangent   = morph.aTangent.empty ()   ? nullptr : morph.aTangent.data ();
+            data.pfMorphTexCoord  = morph.aTexCoord.empty ()  ? nullptr : morph.aTexCoord.data ();
+            data.pfMorphTexCoord1 = morph.aTexCoord1.empty () ? nullptr : morph.aTexCoord1.data ();
+            data.pfMorphColor     = morph.aColor.empty ()     ? nullptr : morph.aColor.data ();
+            data.pfMorphWeight    = morph.aWeight.empty ()    ? nullptr : morph.aWeight.data ();
+            data.uCount_Morph     = morph.nTarget;
+         }
+      }
+   }
+
    Bounds_Compute (out);
 
    return !bFail  &&  (!out.aMesh.empty ()  ||  !out.aExternal.empty ());

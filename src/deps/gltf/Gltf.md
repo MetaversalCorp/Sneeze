@@ -62,14 +62,17 @@ to the view. Each `GLTF_NODE` keeps authored rest TRS
 `transform`. Geometry is converted to flat, renderer-ready
 streams. Triangles, triangle strips and fans (the last two become a triangle
 list, winding kept) and the three line modes are mapped; points are skipped.
-A mesh's morph targets are stored as deltas. They are applied when the model
-is built into draws, at the node's weights when it has any and at the mesh's
-default weights otherwise, to position, normal, tangent xyz, texcoord and
-color. A mesh no node draws with a nonzero weight loses its targets at load
-(an avatar's blend shapes at rest), so it merges and shares streams like any
-other. Morph weight animation is not loaded. A triangle primitive with no
-`NORMAL` gets flat normals, as glTF requires, generated after those weights
-(which splits its vertices per triangle). Tangents are not generated.
+A mesh's morph targets are stored as deltas, including when every weight is
+zero, so a later face change can still move them. `extras.targetNames` is
+kept on the mesh and on each primitive. They are applied on the GPU when the
+device advertises `HALOGEN_GEOMETRY_MORPHING`, at the node's weights when it
+has any and at the mesh's default weights otherwise. `Morph_Bake` still
+applies position, normal, tangent xyz, texcoord and color on the CPU for a
+device without that extension. A primitive that still has targets is not
+merged with another. Morph weight animation is not loaded. A triangle
+primitive with no `NORMAL` gets flat normals, as glTF requires, generated at
+load (which splits its vertices and its morph deltas per triangle). Tangents
+are not generated.
 Image bytes are kept **encoded** (the renderer
 decodes albedo, emissive, metallic-roughness, normal, and occlusion maps to RGBA8 via `SNEEZE::IMAGE::Decode` (maps larger
 than 1024 on a side are then box-filtered down), so the loader

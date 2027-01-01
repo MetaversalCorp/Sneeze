@@ -343,10 +343,13 @@ draws keep their rest `mWorld` (Y-up convert only). `mConvert` is the
 placement times Rx(+90) used at build. The node tree used while posing is a
 caller-owned workspace: children are copied when its size disagrees with the
 model, then only TRS is reset each tick. The 4-argument overloads allocate a
-scratch tree (tests). Morph weights are not posed. A pose change writes a new
-palette and/or rigid worlds (`NODE::BonePalette` / `NODE::MeshWorld` /
+scratch tree (tests). A morphed draw keeps the rest streams and packed
+target-major deltas; default or node weights sit on the draw, and the NODE
+copies them (`NODE::MorphWeight`) so two instances can change a face
+independently. A pose change writes a new palette, morph weights, and/or
+rigid worlds (`NODE::BonePalette` / `NODE::MorphWeight` / `NODE::MeshWorld` /
 `NODE::Animation_Tick`) and the compositor overlays those onto the submitted
-`MESH_DATA`; vertex buffers are not rewritten. Within-mesh merge runs on the CPU model **before**
+`MESH_DATA`; vertex buffers are not rewritten for a weight or palette change. Within-mesh merge runs on the CPU model **before**
 emit so two nodes that instance the same rigid mesh still share vertex
 pointers. After emit, skinned same-material primitives from different meshes
 are concatenated (they already share joint space) so a VRM split into many
@@ -419,7 +422,12 @@ skinned creates and sizes the engine command arena for crowds
 (`minCommandBufferSizeMB` 32, `driverHandleArenaSizeMB` 64). A transform-only
 instance commit does not re-upload palettes. `UpdateScene` memcmp's each unique
 palette, maps that array once, then unset/sets `bone.matrix` on the one
-instance per skeleton so Halogen calls `setBones`. Placement uses the same
+instance per skeleton so Halogen calls `setBones`. Morphed draws keep their
+own instance and a `morph.weight` array keyed by `pInstanceOwner` and draw
+index; a weight change maps that array and commits the instance so Halogen
+calls `setMorphWeights`. Without `HALOGEN_GEOMETRY_MORPHING` the renderer
+bakes the rest mesh on the CPU at first upload; that bake is per instance
+and is rebuilt when those weights change. Placement uses the same
 instance commit (`setTransform`). Neither path rebinds the world's instance
 array. Base-color textures are
 uploaded once per unique CPU pixel pointer (`mapTexture`) and held by the shared

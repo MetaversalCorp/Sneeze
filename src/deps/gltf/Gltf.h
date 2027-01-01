@@ -34,11 +34,12 @@ namespace SNEEZE
       // line list (index pairs): Filament has no line loop, and a 1px line has
       // no join, so the closed edge is just one more segment. Points and
       // Draco-compressed lines, strips and fans are not loaded.
-      // Morph targets are stored as deltas and applied when the model is built
-      // into draws, at the node's weights or, when it has none, the mesh's
-      // default weights. The sum covers position, normal, tangent xyz,
-      // texcoord and color. The weights are not animated. Targets no node
-      // draws with a nonzero weight are dropped at load.
+      // Morph targets are stored as deltas, including when every weight is
+      // zero. The renderer applies them on the GPU when the device can, or
+      // Morph_Bake applies them on the CPU. The sum covers position, normal,
+      // tangent xyz, texcoord and color. Morph weight animation is not loaded.
+      // aTargetName is extras.targetNames, one name per target, empty when
+      // the file names none.
       // Vertex streams are flat and renderer-ready: positions/normals are
       // x,y,z triples, texcoords are u,v pairs, COLOR_0 is rgba, indices are
       // 32-bit. aBoundMin/Max is the position AABB (model space) when bBound
@@ -85,7 +86,8 @@ namespace SNEEZE
             std::vector<float> aColor;
          };
 
-         std::vector<MORPH> aMorph;
+         std::vector<MORPH>       aMorph;
+         std::vector<std::string> aTargetName;  // extras.targetNames, or empty
       };
 
       // Metallic-roughness PBR factors plus texture references (base color,
@@ -187,6 +189,7 @@ namespace SNEEZE
       {
          std::vector<GLTF_PRIMITIVE> aPrimitive;
          std::vector<float>          aWeight;     // default morph weights; a node may override them
+         std::vector<std::string>    aTargetName; // extras.targetNames, copied onto each primitive that has none
       };
 
       // A node in the glTF hierarchy. transform is the node's local transform
