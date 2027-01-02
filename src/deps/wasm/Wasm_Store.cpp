@@ -242,6 +242,58 @@ void WASM_STORE::Notify_Viewport_Pointer (uint64_t twFabricIx, const std::string
       pInstance->Notify_Guest (aPacket.data (), aPacket.size ());
 }
 
+void WASM_STORE::Notify_Search (uint16_t wMethod, uint64_t twFabricIx, uint64_t twQueryIx, uint64_t eStage, const std::string& sText, const std::string& sData)
+{
+   std::vector<uint64_t> aqwField = { twFabricIx };
+
+   if (wMethod == kSNEEZE_ABI_METHOD_SEARCH_QUERY)
+      aqwField.insert (aqwField.end (), { twQueryIx, eStage, sText.size () });
+   else if (wMethod == kSNEEZE_ABI_METHOD_SEARCH_ACTION)
+      aqwField.insert (aqwField.end (), { sText.size (), sData.size () });
+   else
+      aqwField.push_back (twQueryIx);
+
+   Notify_Text (kSNEEZE_ABI_TYPE_SEARCH, wMethod, aqwField, sText + sData);
+}
+
+void WASM_STORE::Notify_Copresence (uint16_t wMethod, uint64_t twFabricIx, uint64_t qwA, uint64_t qwB, const std::string& sId, const std::string& sJson)
+{
+   std::vector<uint64_t> aqwField = { twFabricIx };
+
+   if (wMethod == kSNEEZE_ABI_METHOD_COPRESENCE_EVENT)
+      aqwField.insert (aqwField.end (), { sId.size (), sJson.size () });
+   else if (wMethod == kSNEEZE_ABI_METHOD_COPRESENCE_SOUND_RESULT)
+      aqwField.insert (aqwField.end (), { qwA, qwB });
+   else
+      aqwField.push_back (qwA);
+
+   Notify_Text (kSNEEZE_ABI_TYPE_COPRESENCE, wMethod, aqwField, sId + sJson);
+}
+
+// A packet of u64 fields with text after them, to every instance.
+void WASM_STORE::Notify_Text (uint16_t wType, uint16_t wMethod, const std::vector<uint64_t>& aqwField, const std::string& sTail)
+{
+   std::lock_guard<std::mutex> guard (m_mutex);
+
+   size_t nField = aqwField.size () * sizeof (uint64_t);
+
+   SNEEZE_ABI_PACKET_HEADER header;
+   header.wType   = wType;
+   header.wMethod = wMethod;
+   header.dwSize  = static_cast<uint32_t> (nField + sTail.size ());
+
+   std::vector<uint8_t> aPacket (sizeof (header) + header.dwSize);
+
+   memcpy (aPacket.data (),                   &header,          sizeof (header));
+   memcpy (aPacket.data () + sizeof (header), aqwField.data (), nField);
+
+   if (!sTail.empty ())
+      memcpy (aPacket.data () + sizeof (header) + nField, sTail.data (), sTail.size ());
+
+   for (auto* pInstance : m_apInstances)
+      pInstance->Notify_Guest (aPacket.data (), aPacket.size ());
+}
+
 WASM_INSTANCE* WASM_STORE::Instance_Find (const std::string& sUrl, const std::string& sHash) const
 {
    std::lock_guard<std::mutex> guard (m_mutex);

@@ -212,6 +212,14 @@ namespace SNEEZE
          // Same store-lock contract as Notify_Timer.
          void           Notify_Viewport_Pointer (uint64_t twFabricIx, const std::string& sId);
 
+         // One of the SEARCH notifications (QUERY, CANCEL, or ACTION). What
+         // each uses is in sneeze_abi.h. Same store-lock contract.
+         void           Notify_Search (uint16_t wMethod, uint64_t twFabricIx, uint64_t twQueryIx, uint64_t eStage, const std::string& sText, const std::string& sData);
+
+         // One of the COPRESENCE notifications (FOCUS, EVENT, or SOUND_RESULT).
+         // Same store-lock contract.
+         void           Notify_Copresence (uint16_t wMethod, uint64_t twFabricIx, uint64_t qwA, uint64_t qwB, const std::string& sId, const std::string& sJson);
+
          // --- Linker and host data ---
 
          bool                  Linker_Initialize ();
@@ -221,6 +229,7 @@ namespace SNEEZE
          void*                 HostData () const       { return m_pHostData; }
 
       private:
+         void                  Notify_Text   (uint16_t wType, uint16_t wMethod, const std::vector<uint64_t>& aqwField, const std::string& sTail);
          bool                  Func_Register (const char* sModule, const char* sName, wasmtime_func_callback_t fnCallback, const wasm_valkind_t* aParams, size_t nParams, const wasm_valkind_t* aResults, size_t nResults);
          bool                  Wasi_Initialize ();
 
@@ -368,6 +377,8 @@ namespace SNEEZE
             kEVENT_NETWORK = 0,
             kEVENT_VIEWPORT_KEY,
             kEVENT_VIEWPORT_POINTER,
+            kEVENT_SEARCH,
+            kEVENT_COPRESENCE,
          };
 
          struct EVENT
@@ -380,6 +391,7 @@ namespace SNEEZE
             uint64_t                                        qwB        = 0;
             int                                             eEvent     = kEVENT_NETWORK;
             std::string                                     sText;
+            std::string                                     sData;
          };
 
          // What a guest can read back off a completed request. Assembled under
@@ -491,6 +503,8 @@ namespace SNEEZE
          void     Viewport_Key        (WASM_STORE* pStore, uint64_t twFabricIx, uint64_t nCode);
 #endif
          void     Viewport_Pointer    (WASM_STORE* pStore, uint64_t twFabricIx, const std::string& sId);
+         void     Search              (WASM_STORE* pStore, uint64_t twFabricIx, uint16_t wMethod, uint64_t twQueryIx, uint64_t eStage, const std::string& sText, const std::string& sData);
+         void     Copresence          (WASM_STORE* pStore, uint64_t twFabricIx, uint16_t wMethod, uint64_t qwA, uint64_t qwB, const std::string& sId, const std::string& sJson);
 
          // --- Teardown ---
 

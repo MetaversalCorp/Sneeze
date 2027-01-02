@@ -35,6 +35,7 @@ msf.IsChainExpired ();
 
 // Inspect payload
 msf.Container ();            // container name
+msf.Application_Name ();     // what the fabric calls itself, for people
 msf.Service_Names ();         // vector<string> (the declared service names)
 msf.Service_Has ("Map");      // bool
 msf.Service ("Map");         // nlohmann::json (the named service's whole object)
@@ -73,6 +74,26 @@ msf.Cert_Add (sCaPem);
 
 std::string sJws = msf.Sign (sPrivateKeyPem, "RS256");
 ```
+
+## Application
+
+`Application` is an optional block in the payload in which a fabric says what it is:
+
+```json
+"Application": { "sName": "Solar System", "sIcon": "icon.png", "sLogo": "logo.png" }
+```
+
+| Method | Key | Meaning |
+|--------|-----|---------|
+| `Application_Name ()` | `sName` | The name shown to people. It can change. |
+| `Application_Icon ()` | `sIcon` | The URL of a square icon, shown beside the name, resolved against the fabric's own. Empty when a fabric from the network names a local file. |
+| `Application_Logo ()` | `sLogo` | The URL of a logo of any shape, resolved the same way. It has the name in it, so it is shown in place of the icon and the name where there is room for it. |
+
+Every key is optional. One that is missing, or is not text, is empty. A fabric
+with a logo is shown by its logo, one with an icon by its icon and name, and one
+with neither by its name. None of them
+says which fabric it is: that is the owner's fingerprint and the container, which
+fabrics that serve one purpose share.
 
 ## Services
 

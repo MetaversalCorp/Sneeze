@@ -143,6 +143,18 @@ are the permanent registry from `sneeze_abi.h`:
   local file are refused. **SOCKET** (methods 30-59) is a browser-shaped WebSocket:
   `Socket_Open`, `Send_Text`/`Send_Binary`, `Recv`, `Close`, `Free`, plus the four
   `SOCKET_OPENED`/`RECEIVED`/`FAILED`/`CLOSED` reverse notifies.
+- **SEARCH** (`wType` 13) - how a fabric answers the browser's search box.
+  `Register` (with the placeholder for the empty box, its only argument: the name and icon
+  shown are the MSF's `Application`) and `Unregister`, then `Result` and `Done`,
+  which answer the query they name. `Result` carries one group as JSON; a malformed
+  one is refused with a warning in the System Console, and one for a query that is
+  over is refused quietly. `SEARCH_QUERY`/`CANCEL`/`ACTION` are the reverse
+  notifies. See "Search" in `Scene.md`.
+- **COPRESENCE** (`wType` 14) - a fabric that brings people together. `Register`
+  takes its whole part of the quick menu as JSON, `Value` sets some of the controls
+  in it, `Sound` says how everyone else is heard, and `Unregister` ends it. JSON that is not right is refused with a warning
+  in the System Console. `COPRESENCE_FOCUS`/`EVENT`/`SOUND_RESULT` are the reverse notifies. See
+  "Co-presence" in `Scene.md`.
 
 **VIEWPORT** (`wType` 5) camera reads and writes are implemented.
 `Position_Get` / `Rotation_Get` return the live eye in world metres and the
@@ -269,7 +281,9 @@ into the entry by `Request_Complete` on the FETCH agent, where the asset lock is
 legitimately held and the data is known to be there. Every guest read afterwards
 is a plain table read. XHR works the same way — `responseText` is a materialized
 value, not a live view of a disk file. `WASM_NETWORK` never owns a `FILE`: the
-`CACHE` does, and keeps it after close so the inspector can still read it.
+`CACHE` does, and keeps it after close so the inspector can still read it. A `GET`
+is answered from the cache only for as long as the server allowed, and an error
+never is (`Network.md`, "How Long a Cached Reply Lasts").
 
 **Sockets carry a receive queue.** A socket reports many times over its life, so
 each `SOCKET_ENTRY` holds a `std::vector<MESSAGE>` the guest drains with `Recv`.
@@ -304,6 +318,11 @@ flight, so
 is removed first, so a callback from a socket being detached finds nothing to
 enqueue.
 
+**Search and co-presence travel the same way.** `Search` queues a query, a
+cancellation, or an action for a fabric's store as one more kind of event, and
+`Copresence` a change of focus or of a control, so the compositor never enters a
+guest. `WASM_STORE::Notify_Search` and `Notify_Copresence` deliver them.
+
 **Testing.** The `--network` suite (`tests/NetworkTest.cpp`) covers the guest layer
 directly against live endpoints: handle validation and store scoping, GET, POST,
 non-2xx, abort, the size cap, and store teardown for requests; and for sockets, a
@@ -322,7 +341,7 @@ the query-first `Recv` and the `Close`-then-`Free` split.
 | `Wasm_Runtime.cpp` | WASM_RUNTIME implementation (owns the timer and network services) |
 | `Wasm_Timers.cpp` | WASM_TIMERS — timer queue, Arm/Clear, Claim/Complete, store-close drain |
 | `Wasm_Network.cpp` | WASM_NETWORK — request + socket + Socket.IO handle tables, event queue, Claim/Complete, teardown |
-| `Wasm_Store.cpp` | WASM_STORE implementation (incl. `Notify_Timer`, `Notify_Network`) |
+| `Wasm_Store.cpp` | WASM_STORE implementation (incl. `Notify_Timer`, `Notify_Network`, `Notify_Search`, `Notify_Copresence`) |
 | `Wasm_Instance.cpp` | WASM_INSTANCE implementation (incl. `Notify_Guest`) |
 | `Chrono.h/.cpp` | Host wall/monotonic clocks + civil logic backing CHRONO/PERFORMANCE |
 | `HostFunctions.h` | The `Call` entry point + `ReadWasmString` declarations |

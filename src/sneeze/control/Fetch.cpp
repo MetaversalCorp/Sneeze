@@ -163,6 +163,10 @@ static size_t HeaderCallback (char* pData, size_t nSize, size_t nMembers, void* 
       sLine.pop_back ();
    }
 
+   // A status line begins a new reply. What came before it was a redirect's.
+   if (sLine.compare (0, 5, "HTTP/") == 0)
+      pmHeaders->clear ();
+
    const auto pos = sLine.find (':');
    if (pos != std::string::npos)
    {
@@ -187,6 +191,14 @@ static size_t HeaderCallback (char* pData, size_t nSize, size_t nMembers, void* 
    }
 
    return bytes;
+}
+
+static int64_t Header_Date (const std::unordered_map<std::string, std::string>& umsHeader, const std::string& sName)
+{
+   auto   it    = umsHeader.find (sName);
+   time_t tDate = (it != umsHeader.end ()) ? curl_getdate (it->second.c_str (), nullptr) : -1;
+
+   return (tDate != -1) ? static_cast<int64_t> (tDate) * 1000 : 0;
 }
 
 // Default transfer budget when the caller does not set one.
@@ -587,6 +599,8 @@ void AGENT::FETCH::Execute (JOB_FETCH* pJob_Fetch)
                if (nCode == CURLE_OK  ||  write.bOverflow)
                   curl_easy_getinfo (pCurl, CURLINFO_RESPONSE_CODE, &nHttpCode);
                result.nHttpStatus = nHttpCode;
+               result.utExpires   = Header_Date (result.mapRspHeaders, "expires");
+               result.utDate      = Header_Date (result.mapRspHeaders, "date");
 
                // XHR treats any answered request as complete, so a caller that
                // asked for that keeps a non-2xx body and status.

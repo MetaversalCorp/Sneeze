@@ -558,6 +558,7 @@ public:
    float                                 m_fTrailLength  = 1.0f / 3.0f;
    int64_t                               m_ttBase        = 0;
    std::chrono::steady_clock::time_point m_tpBase;
+   std::atomic<bool>                     m_bCompass { false };
 
    int64_t Time_Locked () const
    {
@@ -821,6 +822,9 @@ float VIEWPORT::TrailLength () const
 
    return m_pImpl->m_fTrailLength;
 }
+
+void VIEWPORT::Compass (bool bCompass) { m_pImpl->m_bCompass = bCompass; }
+bool VIEWPORT::Compass () const        { return m_pImpl->m_bCompass; }
 
 void VIEWPORT::Time_Reset ()
 {

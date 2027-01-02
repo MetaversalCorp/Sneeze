@@ -67,7 +67,9 @@ last one is the XHR rule - with it set, any HTTP response counts as a completed
 request, so a 404 keeps its status and body instead of being treated as a failed
 fetch. `FETCH_RESULT` gained a matching `sError`, which carries the
 transport-level failure text and is empty whenever the transport itself
-succeeded, whatever the HTTP status.
+succeeded, whatever the HTTP status. It also carries the reply's `Expires` and
+`Date` headers as numbers (`utExpires`, `utDate`), so only the fetch agent needs
+curl to read them.
 
 `JOB_COMPOSITOR` has a state machine: kSTATE_CREATE -> kSTATE_RENDER ->
 kSTATE_PRESENT -> kSTATE_DESTROY. `Cancel()` blocks until the compositor
@@ -162,9 +164,11 @@ JOB_COMPOSITOR and dispatches by state:
 
 - **Execute_Create** (agent 0 only) — calls `Viewport::Renderer_Initialize()`
 - **Execute_Render** (any agent) — consumes input, updates camera, builds scene,
-  runs the viewport's HUD (`HUD::Update`, which never waits for the RmlUi
-  lock) and hands it to the renderer while `ENGINE::CONFIG::bHud` is on
-  (`src/hud/Hud.md`), calls renderer BeginFrame/EndFrame
+  says which of the fabrics registered for search or co-presence hold the eye,
+  passes the HUD's events for them to the scene, and what they have to show to the
+  HUD (`Scene.md`, "Search" and "Co-presence"), runs the viewport's HUD (`HUD::Update`, which never waits for the RmlUi
+  lock) and hands it to the renderer when that returns that there is something
+  to draw (`src/hud/Hud.md`), calls renderer BeginFrame/EndFrame
 - **Execute_Present** (any agent) — readback framebuffer, calls `OnFrameReady`,
   runs `Diagnostics()`
 - **Execute_Destroy** (agent 0 only) — calls `Viewport::Renderer_Shutdown()`, or
@@ -682,6 +686,17 @@ camera's move would change them by `GUIDE_ERROR_PX = 0.5` on screen
 (`Guide_Error`), judged at the guides' nearest distance to the camera
 (`Guide_Near`: the eye's distance to the nearest line or ring), and otherwise
 re-emitted from the cache, placed relative to the camera.
+
+**Compass.** With `VIEWPORT::Compass`, which is each tab's own, `Compass_Build` adds a level ring
+ahead of the eye and below it, so it turns as the camera does. Its center keeps its
+place on screen, where the ring, when it is a full circle, is as far from the bottom
+of the view as the HUD's top buttons are from the top (`HUD::Inset`). A red needle points north, and ticks mark the other three
+points. Inside a body north is toward its +Z pole along the ground; elsewhere, and
+where the pole is straight up or down, it is the up frame's +Y. It is made of
+curves (`COMPASS_WIDTH_PX = 2`), and its place and size are shares of half the
+view's height, so the zoom does not change them. Its distance is 1 m, or
+`COMPASS_PRECISION` of the eye's distance from the submit origin when that is more,
+since its points are submitted as floats.
 
 **Labels.** With `ENGINE::CONFIG::bLabels_Body`, each body shows its name in
 Inter Light (`LABEL_FONT_PX = 13`) over a 1 px tick (`LABEL_TICK_PX = 12`

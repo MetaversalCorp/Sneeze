@@ -231,7 +231,7 @@ The three modes:
 
 After the script finishes, the static library lives in `builds/<platform>/install/<config>/lib/` and test executables in `builds/<platform>/install/<config>/bin/`. Substitute the slug and config that matches your run.
 
-All subsystem tests are compiled into a **single `SneezeTest` executable**. Run it with no arguments for every suite, or pass a suite flag to run one. `--help` lists the suites. The current suite flags are `--wasm`, `--chrono`, `--spv`, `--xr`, `--net`, `--ui`, `--capture`, `--compute`, `--vox`, `--jws`, `--network`, `--storage`, `--console`, `--gltf`, `--tileset`, `--url`, and `--camera`; `--wasm` and `--chrono` exist only in a build with WASM, and `--xr` only in one with XR.
+All subsystem tests are compiled into a **single `SneezeTest` executable**. Run it with no arguments for every suite, or pass a suite flag to run one. `--help` lists the suites. The current suite flags are `--wasm`, `--chrono`, `--spv`, `--xr`, `--net`, `--ui`, `--capture`, `--compute`, `--vox`, `--jws`, `--network`, `--cache`, `--storage`, `--console`, `--gltf`, `--tileset`, `--url`, `--local`, `--search`, `--copresence`, and `--camera`; `--wasm` and `--chrono` exist only in a build with WASM, and `--xr` only in one with XR.
 
 **Windows (Release):**
 ```powershell
@@ -569,7 +569,7 @@ A **ref** is a git tag (immutable), a raw commit SHA (immutable), or a branch na
 | FreeType | `VER-2-13-3` (tag) | [freetype/freetype](https://github.com/freetype/freetype) | Font rasterization (dep of RmlUi) |
 | fastgltf | `v0.9.0` (tag) | [spnda/fastgltf](https://github.com/spnda/fastgltf) | glTF / GLB model parser |
 | libwebp | `v1.5.0` (tag) | [webmproject/libwebp](https://github.com/webmproject/libwebp) | WebP image decoder (clone and install dir are named `webp`) |
-| SneezeSDK | `v0.3.0` (tag) | [MetaversalCorp/SneezeSDK](https://github.com/MetaversalCorp/SneezeSDK) | WebAssembly guest SDK C headers (header-only; copied into the install prefix) |
+| SneezeSDK | `2c3bfa9...` (commit) | [MetaversalCorp/SneezeSDK](https://github.com/MetaversalCorp/SneezeSDK) | WebAssembly guest SDK C headers (header-only; copied into the install prefix) |
 | asio | `asio-1-30-2` (tag) | [chriskohlhoff/asio](https://github.com/chriskohlhoff/asio) | Header-only standalone (non-Boost) networking (used directly by `NETWORK`'s SOCKET, and by socket.io / RMAP) |
 | websocketpp | `0.8.2` (tag) | [zaphoyd/websocketpp](https://github.com/zaphoyd/websocketpp) | Header-only WebSocket client layered on asio (used directly by `NETWORK`'s SOCKET, and by socket.io / RMAP) |
 | socket.io-client-cpp | `3b7be7e…` (commit) | [socketio/socket.io-client-cpp](https://github.com/socketio/socket.io-client-cpp) | Socket.IO client (`sioclient_tls`, TLS via BoringSSL; consumed by RMAP) |

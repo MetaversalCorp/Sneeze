@@ -150,6 +150,9 @@
     <ClCompile Include="..\src\context\scene\CameraFrame.cpp" />
     <ClCompile Include="..\src\context\scene\RmcObject.cpp" />
     <ClCompile Include="..\src\context\scene\MapSvc.cpp" />
+    <ClCompile Include="..\src\context\scene\Search.cpp" />
+    <ClCompile Include="..\src\context\scene\Copresence.cpp" />
+    <ClCompile Include="..\src\context\scene\Panel.cpp" />
     <ClCompile Include="..\src\context\scene\AccessControl.cpp" />
     <!-- console -->
     <ClCompile Include="..\src\sneeze\console\Console.cpp" />
@@ -476,6 +479,9 @@
     <ClInclude Include="..\src\sneeze\control\Control.h" />
     <ClInclude Include="..\src\context\scene\RmcObject.h" />
     <ClInclude Include="..\src\context\scene\MapSvc.h" />
+    <ClInclude Include="..\src\context\scene\Search.h" />
+    <ClInclude Include="..\src\context\scene\Copresence.h" />
+    <ClInclude Include="..\src\context\scene\Panel.h" />
     <ClInclude Include="..\src\context\scene\AccessControl.h" />
     <ClInclude Include="..\src\context\viewport\Viewport.h" />
     <ClInclude Include="..\src\context\viewport\AnariRenderer.h" />

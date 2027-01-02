@@ -982,17 +982,13 @@ static void TestConfig ()
    std::string    sPath_Session = s_pSneeze->Path_Session ();
 
    s_pSneeze->GetConfig (Config);
-   Check (!Config.bHud  &&  Config.bLabels_Body  &&  Config.fMoveScale == 1.0f  &&  !Config.Default.bZoom, "Built-in values when nothing is saved");
+   Check (Config.bHud  &&  Config.bLabels_Body  &&  Config.fMoveScale == 1.0f  &&  Config.Hud.fZoom == 1.0f  &&  Config.Hud.bShow_Drawer, "Built-in values when nothing is saved");
 
-   Config.bHud             = true;
+   Config.bHud             = false;
    Config.fMoveScale       = 2.5f;
-   Config.Default.bZoom    = true;
-   Config.Default.fZoom    = 0.7f;
-   Config.Default.bSpread  = true;
-   Config.Default.fSpread  = 0.5f;
-   s_pSneeze->SetConfig (Config);
-
-   Config.Default.bSpread  = false;
+   Config.Hud.fZoom        = 1.5f;
+   Config.Hud.sDialog      = "left";
+   Config.Hud.bShow_Drawer = false;
    s_pSneeze->SetConfig (Config);
 
    delete s_pSneeze;
@@ -1006,9 +1002,8 @@ static void TestConfig ()
    Config = ENGINE::CONFIG ();
    s_pSneeze->GetConfig (Config);
 
-   Check (Config.bHud  &&  Config.fMoveScale == 2.5f, "Settings read back");
-   Check (Config.Default.bZoom  &&  Config.Default.fZoom == 0.7f, "Saved default read back");
-   Check (!Config.Default.bSpread, "Cleared default stays cleared");
+   Check (!Config.bHud  &&  Config.fMoveScale == 2.5f, "Settings read back");
+   Check (Config.Hud.fZoom == 1.5f  &&  Config.Hud.sDialog == "left"  &&  !Config.Hud.bShow_Drawer, "HUD choices read back");
 }
 
 // ---------------------------------------------------------------------------

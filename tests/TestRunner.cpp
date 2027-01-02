@@ -37,6 +37,7 @@ extern int RunComputeTests (int nArgc, char** aArgv);
 extern int RunVoxTests     (int nArgc, char** aArgv);
 extern int RunJwsTests     (int nArgc, char** aArgv);
 extern int RunNetworkTests (int nArgc, char** aArgv);
+extern int RunCacheTests   (int nArgc, char** aArgv);
 extern int RunStorageTests (int nArgc, char** aArgv);
 extern int RunConsoleTests (int nArgc, char** aArgv);
 extern int RunGltfTests    (int nArgc, char** aArgv);
@@ -44,6 +45,8 @@ extern int RunTilesetTests (int nArgc, char** aArgv);
 extern int RunUrlTests     (int nArgc, char** aArgv);
 extern int RunLocalTests   (int nArgc, char** aArgv);
 extern int RunCameraFrameTests (int nArgc, char** aArgv);
+extern int RunSearchTests  (int nArgc, char** aArgv);
+extern int RunCopresenceTests (int nArgc, char** aArgv);
 
 // ---------------------------------------------------------------------------
 // Suite table
@@ -73,6 +76,7 @@ static const SUITE g_aSuites[] =
    { "--vox",     "Vox",     RunVoxTests     },
    { "--jws",     "Jws",     RunJwsTests     },
    { "--network", "Network", RunNetworkTests },
+   { "--cache",   "Cache",   RunCacheTests   },
    { "--storage", "Storage", RunStorageTests },
    { "--console", "Console", RunConsoleTests },
    { "--gltf",    "Gltf",    RunGltfTests    },
@@ -80,6 +84,8 @@ static const SUITE g_aSuites[] =
    { "--url",     "Url",     RunUrlTests     },
    { "--local",   "Local",   RunLocalTests   },
    { "--camera",  "Camera",  RunCameraFrameTests },
+   { "--search",  "Search",  RunSearchTests  },
+   { "--copresence", "Copresence", RunCopresenceTests },
 };
 
 static const int g_nSuiteCount = sizeof (g_aSuites) / sizeof (g_aSuites[0]);

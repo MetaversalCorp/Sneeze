@@ -418,6 +418,54 @@ public:
       }
    }
 
+   // -----------------------------------------------------------------------
+   // Search
+   // -----------------------------------------------------------------------
+
+   SEARCH_STATE Search_State () const
+   {
+      std::lock_guard<std::recursive_mutex> lock (m_mxFabric);
+
+      return m_Search;
+   }
+
+   void Search_Register (const std::string& sPlaceholder)
+   {
+      std::lock_guard<std::recursive_mutex> lock (m_mxFabric);
+
+      m_Search.bRegistered  = true;
+      m_Search.sPlaceholder = sPlaceholder;
+   }
+
+   void Search_Unregister ()
+   {
+      std::lock_guard<std::recursive_mutex> lock (m_mxFabric);
+
+      m_Search = SEARCH_STATE ();
+   }
+
+   void Search_Pick (bool bPick)
+   {
+      std::lock_guard<std::recursive_mutex> lock (m_mxFabric);
+
+      m_Search.bPick = bPick  &&  m_Search.bRegistered;
+   }
+
+   bool IsInside () const
+   {
+      std::lock_guard<std::recursive_mutex> lock (m_mxFabric);
+
+      return m_bInside;
+   }
+
+   void Inside (bool bInside)
+   {
+      std::lock_guard<std::recursive_mutex> lock (m_mxFabric);
+
+      m_bInside      = bInside;
+      m_Search.bPick = m_Search.bPick  &&  bInside;
+   }
+
 public:
    SCENE*                                              m_pScene;
    FABRIC*                                             m_pFabric;
@@ -434,6 +482,8 @@ public:
    std::atomic<size_t>                                 m_nWasm_Pending;    // fetches not yet completed
    std::vector<std::pair<std::string, std::string>>    m_aModule;
    mutable std::recursive_mutex                        m_mxFabric;
+   SEARCH_STATE                                        m_Search;           // guarded by m_mxFabric
+   bool                                                m_bInside = false;  // guarded by m_mxFabric
    int64_t                                             m_dntxPerfOrigin;
    int64_t                                             m_ntPerfOrigin;
 };
@@ -474,6 +524,20 @@ std::string        FABRIC::Resolve                   (const std::string& sRefere
 bool               FABRIC::IsLocal                   ()                              const { return m_pImpl->m_pLocal_Scope != nullptr; }
 int64_t            FABRIC::Performance_Origin_Steady ()                              const { return m_pImpl->m_dntxPerfOrigin; }
 int64_t            FABRIC::Performance_Origin_Wall   ()                              const { return m_pImpl->m_ntPerfOrigin; }
+
+FABRIC::SEARCH_STATE FABRIC::Search_State                 () const { return m_pImpl->Search_State (); }
+void                 FABRIC::Search_Register   (const std::string& sPlaceholder) { m_pImpl->Search_Register (sPlaceholder); }
+void                 FABRIC::Search_Unregister                         () { m_pImpl->Search_Unregister (); }
+void                 FABRIC::Search_Pick                     (bool bPick) { m_pImpl->Search_Pick (bPick); }
+bool                 FABRIC::IsInside                     () const { return m_pImpl->IsInside (); }
+void                 FABRIC::Inside                        (bool bInside) { m_pImpl->Inside (bInside); }
+
+std::string FABRIC::Name () const
+{
+   std::string sResult = Msf () ? Msf ()->Application_Name () : std::string ();
+
+   return sResult.empty () ? Container ()->Identity ()->DisplayName () : sResult;
+}
 
 // -----------------------------------------------------------------------
 // Mutators

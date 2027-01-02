@@ -35,6 +35,55 @@ using namespace SNEEZE;
 #define META_KEY_RSP_HEADERS      "aRspHeaders"
 #define META_KEY_VERB             "eVerb"
 #define META_KEY_REQUEST_BYTES    "nRequestBytes"
+#define META_KEY_FRESH_UNTIL      "sFreshUntil"
+
+#define FRESH_SECONDS_MAX         (10LL * 365 * 86400)
+
+// ---------------------------------------------------------------------------
+// Fresh_Until -- how long the server lets a reply be used again, as the moment
+// that ends. Cache-Control decides, then Expires. A reply with neither is not
+// fresh at all.
+// ---------------------------------------------------------------------------
+
+static std::string Header_Value (const std::unordered_map<std::string, std::string>& umsHeader, const std::string& sName)
+{
+   auto it = umsHeader.find (sName);
+
+   return (it != umsHeader.end ()) ? it->second : std::string ();
+}
+
+static std::string Fresh_Until (const FETCH_RESULT& Fetch_Result)
+{
+   int64_t            utNow    = ECLIPS3::Ut_Now ();
+   int64_t            nSecond  = 0;
+   bool               bKeep    = true;
+   bool               bMaxAge  = false;
+   std::string        sPart;
+   std::istringstream Control (Header_Value (Fetch_Result.mapRspHeaders, "cache-control"));
+
+   while (std::getline (Control, sPart, ','))
+   {
+      sPart.erase (std::remove_if (sPart.begin (), sPart.end (), [] (unsigned char c) { return c == ' '  ||  c == '\t'  ||  c == '"'; }), sPart.end ());
+      std::transform (sPart.begin (), sPart.end (), sPart.begin (), [] (unsigned char c) { return static_cast<char> (std::tolower (c)); });
+
+      if (sPart.compare (0, 8, "no-store") == 0  ||  sPart.compare (0, 8, "no-cache") == 0)
+         bKeep = false;
+      else if (sPart.compare (0, 8, "max-age=") == 0)
+      {
+         bMaxAge = true;
+         nSecond = std::strtoll (sPart.c_str () + 8, nullptr, 10);
+      }
+   }
+
+   if (bMaxAge)
+      nSecond = std::min<int64_t> (nSecond, FRESH_SECONDS_MAX) - std::max<int64_t> (std::strtoll (Header_Value (Fetch_Result.mapRspHeaders, "age").c_str (), nullptr, 10), 0);
+   else if (Fetch_Result.utExpires != 0)
+      nSecond = Fetch_Result.utExpires / 1000 - (Fetch_Result.utDate != 0 ? Fetch_Result.utDate : utNow) / 1000;
+
+   nSecond = bKeep ? std::clamp<int64_t> (nSecond, 0, FRESH_SECONDS_MAX) : 0;
+
+   return ECLIPS3::Iso_From_Ut (utNow + nSecond * 1000);
+}
 
 // ---------------------------------------------------------------------------
 // ASSET_FETCH -- local job class bridging the control-layer fetch pool
@@ -169,6 +218,10 @@ public:
                m_eVerb              = static_cast<eREQUEST_VERB> (jMeta.value (META_KEY_VERB, static_cast<int> (kREQUEST_VERB_GET)));
                m_nRequestBytes      = jMeta.value (META_KEY_REQUEST_BYTES, static_cast<uint64_t> (0));
 
+               // A sidecar without it was written before replies expired, and
+               // counts as expired.
+               m_sFreshUntil        = jMeta.value (META_KEY_FRESH_UNTIL, "");
+
                if (jMeta.contains (META_KEY_REQ_HEADERS))
                {
                   for (auto& [sKey, sVal] : jMeta[META_KEY_REQ_HEADERS].items ())
@@ -205,6 +258,7 @@ public:
       jMeta[META_KEY_RESET]            = m_bReset;
       jMeta[META_KEY_VERB]             = static_cast<int> (m_eVerb);
       jMeta[META_KEY_REQUEST_BYTES]    = m_nRequestBytes;
+      jMeta[META_KEY_FRESH_UNTIL]      = m_sFreshUntil;
 
       nlohmann::json jRspHeaders = nlohmann::json::object ();
       for (auto& [sKey, sVal] : m_umsRspHeaders)
@@ -319,6 +373,7 @@ public:
       m_nSizeBytes = 0;
       m_sCreatedAt.clear ();
       m_sLastAccessedAt.clear ();
+      m_sFreshUntil.clear ();
       m_nAccessCount = 0;
       m_nHttpStatus = 0;
       m_dFetchQueuedTime = 0.0;
@@ -488,6 +543,16 @@ public:
       return m_nCount_Open;
    }
 
+   // Whether what is cached may answer this caller. An error answers only the
+   // request that got it. Bytes that match a hash never go stale.
+   bool IsReusable (FILE* pFile) const
+   {
+      bool bError = (m_nHttpStatus != 0  &&  (m_nHttpStatus < 200  ||  m_nHttpStatus >= 300));
+      bool bFresh = !pFile->Request ().bExpire  ||  !pFile->OpenHash ().empty ()  ||  m_sFreshUntil > NowIso8601 ();
+
+      return !bError  &&  bFresh;
+   }
+
    bool Attach (FILE* pFile, bool bFetch_Allowed, const std::string& sStaleAt)
    {
       std::lock_guard<std::recursive_mutex> guard (m_mxAsset);
@@ -503,7 +568,9 @@ public:
 
          std::string sHash         = pFile->OpenHash ();
          bool        bCacheEnabled = pFile->CacheEnabled ();
-         bool        bStale        = m_bState == kASSET_STATE_READY  &&  m_sCreatedAt < sStaleAt;
+
+         // A caller that may not fetch is looking at what arrived, expired or not.
+         bool        bStale        = m_bState == kASSET_STATE_READY  &&  (m_sCreatedAt < sStaleAt  ||  (bFetch_Allowed  &&  !IsReusable (pFile)));
 
          bool bFetch  = false;
          bool bReady  = false;
@@ -513,7 +580,7 @@ public:
 
          if (bState == kASSET_STATE_READY  &&  bStale)
          {
-            // Cached but stale per reset - discard and re-fetch
+            // Cached but stale per reset, expired, or an error - discard and re-fetch
             Meta_Reset ();
             bFetch = true;
          }
@@ -716,6 +783,7 @@ public:
                m_nSizeBytes      = Fetch_Result.nSizeBytes;
                m_sCreatedAt      = NowIso8601 ();
                m_sLastAccessedAt = m_sCreatedAt;
+               m_sFreshUntil     = Fresh_Until (Fetch_Result);
 
                bState = kASSET_STATE_READY;
             }
@@ -727,7 +795,12 @@ public:
 
          // Copy and pin before any listener runs. A callback may close the
          // cache, and the deferred Close below runs after this lock drops.
-         apPin = m_apFile;
+         // A file closed on an earlier fetch keeps the reply it got.
+         for (auto* pFile : m_apFile)
+         {
+            if (!pFile->IsPending_Close ()  ||  pFile->AssetIx () == 0  ||  pFile->AssetIx () == m_nAssetIx)
+               apPin.push_back (pFile);
+         }
 
          for (auto* pFile : apPin)
             pFile->Retain ();
@@ -895,6 +968,7 @@ public:
    uint64_t                      m_nSizeBytes;
    std::string                   m_sCreatedAt;
    std::string                   m_sLastAccessedAt;
+   std::string                   m_sFreshUntil;
    uint32_t                      m_nAccessCount;
    uint32_t                      m_nAssetIx;
 

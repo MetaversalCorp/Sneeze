@@ -516,6 +516,9 @@ namespace SNEEZE
       //              the current simulated time, so the scene never jumps.
       //   TrailLength share of a full orbit each orbit trail covers, in
       //              [TRAIL_LENGTH_MIN, TRAIL_LENGTH_MAX]; 0 draws no trails.
+      //
+      // Compass, a compass in the scene, ahead of and below the eye, is the host's
+      // alone: no fabric says, and it is off until the host turns it on.
 
       static constexpr float AMBIENT_MIN      = 0.0f;
       static constexpr float AMBIENT_MAX      = 1.0f;
@@ -536,6 +539,8 @@ namespace SNEEZE
       float   TimeScale   () const;
       void    TrailLength (float fTrailLength);
       float   TrailLength () const;
+      void    Compass     (bool bCompass);
+      bool    Compass     () const;
 
       // Simulation clock in ticks (1/64 s of TT since J2000.0). Time_Reset
       // sets it to the wall clock and Time (ttNow) to a given instant; Time ()

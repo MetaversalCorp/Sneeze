@@ -17,6 +17,8 @@
 #include "Chrono.h"
 #include "Viewport.h"
 #include "scene/RmcObject.h"
+#include "scene/Search.h"
+#include "scene/Copresence.h"
 
 #include <sneeze_abi.h>
 
@@ -2242,6 +2244,158 @@ static int64_t Dispatch_Viewport (void* pWasm_Store, wasmtime_caller_t* pCaller,
 }
 
 // ---------------------------------------------------------------------------
+// SEARCH dispatch - a fabric registers to answer the browser's search box, and
+// gives its results for the query in hand.
+//
+//   REGISTER   : (u64 twFabricIx, i32 nPlaceholderOffset, i32 nPlaceholderLen)  -> 0/1
+//   UNREGISTER : (u64 twFabricIx)                                               -> 0/1
+//   RESULT     : (u64 twFabricIx, u64 twQueryIx, i32 nJsonOffset, i32 nJsonLen) -> 0/1
+//   DONE       : (u64 twFabricIx, u64 twQueryIx)                                -> 0/1
+// ---------------------------------------------------------------------------
+
+static int64_t Dispatch_Search (void* pWasm_Store, wasmtime_caller_t* pCaller, uint16_t wMethod, PAYLOAD payload)
+{
+   int64_t  nResult    = 0;
+   uint64_t twFabricIx = payload.U64 ();
+   FABRIC*  pFabric    = Fabric_Own (pWasm_Store, twFabricIx);
+
+   if (pFabric)
+   {
+      switch (wMethod)
+      {
+         case kSNEEZE_ABI_METHOD_SEARCH_REGISTER:
+         {
+            int32_t nPlaceholderOff = payload.I32 ();
+            int32_t nPlaceholderLen = payload.I32 ();
+
+            if (payload.Exact ())
+            {
+               pFabric->Search_Register (ReadWasmString (pCaller, nPlaceholderOff, nPlaceholderLen));
+               nResult = 1;
+            }
+         } break;
+
+         case kSNEEZE_ABI_METHOD_SEARCH_UNREGISTER:
+         {
+            if (payload.Exact ())
+            {
+               pFabric->Search_Unregister ();
+               nResult = 1;
+            }
+         } break;
+
+         case kSNEEZE_ABI_METHOD_SEARCH_RESULT:
+         {
+            uint64_t twQueryIx = payload.U64 ();
+            int32_t  nJsonOff  = payload.I32 ();
+            int32_t  nJsonLen  = payload.I32 ();
+
+            if (payload.Exact ())
+            {
+               std::string sError;
+
+               if (nJsonLen > SEARCH::RESULT_MAX)
+                  sError = "it is over " + std::to_string (SEARCH::RESULT_MAX) + " bytes";
+               else
+                  nResult = Scene (pWasm_Store)->Search ()->Result (twFabricIx, twQueryIx, ReadWasmString (pCaller, nJsonOff, nJsonLen), sError) ? 1 : 0;
+
+               if (!sError.empty ())
+                  Stream (pWasm_Store)->Warn ("Search.Result was refused: " + sError + ".");
+            }
+         } break;
+
+         case kSNEEZE_ABI_METHOD_SEARCH_DONE:
+         {
+            uint64_t twQueryIx = payload.U64 ();
+
+            if (payload.Exact ())
+               nResult = Scene (pWasm_Store)->Search ()->Done (twFabricIx, twQueryIx) ? 1 : 0;
+         } break;
+
+         default:
+            break;
+      }
+   }
+
+   return nResult;
+}
+
+// ---------------------------------------------------------------------------
+// COPRESENCE dispatch - a fabric that brings people together registers, with what
+// it puts in the browser's quick menu.
+//
+//   REGISTER   : (u64 twFabricIx, i32 nJsonOffset, i32 nJsonLen) -> 0/1
+//   UNREGISTER : (u64 twFabricIx)                                -> 0/1
+//   VALUE      : (u64 twFabricIx, i32 nJsonOffset, i32 nJsonLen) -> 0/1
+//   SOUND      : (u64 twFabricIx, i32 nJsonOffset, i32 nJsonLen) -> u64 twSoundIx, or 0
+// ---------------------------------------------------------------------------
+
+static int64_t Dispatch_Copresence (void* pWasm_Store, wasmtime_caller_t* pCaller, uint16_t wMethod, PAYLOAD payload)
+{
+   int64_t  nResult    = 0;
+   uint64_t twFabricIx = payload.U64 ();
+   FABRIC*  pFabric    = Fabric_Own (pWasm_Store, twFabricIx);
+
+   if (pFabric)
+   {
+      COPRESENCE* pCopresence = Scene (pWasm_Store)->Copresence ();
+
+      switch (wMethod)
+      {
+         case kSNEEZE_ABI_METHOD_COPRESENCE_REGISTER:
+         case kSNEEZE_ABI_METHOD_COPRESENCE_VALUE:
+         case kSNEEZE_ABI_METHOD_COPRESENCE_SOUND:
+         {
+            int32_t nJsonOff = payload.I32 ();
+            int32_t nJsonLen = payload.I32 ();
+
+            if (payload.Exact ())
+            {
+               const char* szMethod = "Register";
+               std::string sError;
+
+               if (nJsonLen > COPRESENCE::LAYOUT_MAX)
+                  sError = "it is over " + std::to_string (COPRESENCE::LAYOUT_MAX) + " bytes";
+               else
+               {
+                  std::string sJson = ReadWasmString (pCaller, nJsonOff, nJsonLen);
+
+                  if (wMethod == kSNEEZE_ABI_METHOD_COPRESENCE_REGISTER)
+                     nResult = pCopresence->Register (twFabricIx, pFabric->Name (), sJson, sError) ? 1 : 0;
+                  else if (wMethod == kSNEEZE_ABI_METHOD_COPRESENCE_VALUE)
+                     nResult = pCopresence->Value (twFabricIx, sJson, sError) ? 1 : 0;
+                  else
+                     nResult = static_cast<int64_t> (pCopresence->Sound (twFabricIx, sJson, sError));
+               }
+
+               if (wMethod == kSNEEZE_ABI_METHOD_COPRESENCE_VALUE)
+                  szMethod = "Value";
+               else if (wMethod == kSNEEZE_ABI_METHOD_COPRESENCE_SOUND)
+                  szMethod = "Sound";
+
+               if (!sError.empty ())
+                  Stream (pWasm_Store)->Warn (std::string ("Copresence.") + szMethod + " was refused: " + sError + ".");
+            }
+         } break;
+
+         case kSNEEZE_ABI_METHOD_COPRESENCE_UNREGISTER:
+         {
+            if (payload.Exact ())
+            {
+               pCopresence->Unregister (twFabricIx);
+               nResult = 1;
+            }
+         } break;
+
+         default:
+            break;
+      }
+   }
+
+   return nResult;
+}
+
+// ---------------------------------------------------------------------------
 // Call - the single guest -> host entry point (import module "Sneeze").
 //
 // Reads the 8-byte SNEEZE_ABI_PACKET_HEADER at (offset, size), then the payload,
@@ -2296,6 +2450,8 @@ wasm_trap_t* Call (void* pWasm_Store, wasmtime_caller_t* pCaller, const wasmtime
                   case kSNEEZE_ABI_TYPE_TIMER:       nResult = Dispatch_Timer       (pWasm_Store, pCaller, wMethod, payload); break;
                   case kSNEEZE_ABI_TYPE_SERVICES:    nResult = Dispatch_Services    (pWasm_Store, pCaller, wMethod, payload); break;
                   case kSNEEZE_ABI_TYPE_NETWORK:     nResult = Dispatch_Network     (pWasm_Store, pCaller, wMethod, payload); break;
+                  case kSNEEZE_ABI_TYPE_SEARCH:      nResult = Dispatch_Search      (pWasm_Store, pCaller, wMethod, payload); break;
+                  case kSNEEZE_ABI_TYPE_COPRESENCE:  nResult = Dispatch_Copresence  (pWasm_Store, pCaller, wMethod, payload); break;
                   default:                                                                                                     break;
                }
             }

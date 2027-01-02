@@ -58,6 +58,14 @@ bool AGENT::NETWORK::Tick ()
             event.pStore->Notify_Viewport_Pointer (event.twFabricIx, event.sText);
             break;
 
+         case DEP::WASM_NETWORK::kEVENT_SEARCH:
+            event.pStore->Notify_Search (event.wMethod, event.twFabricIx, event.twHandle, event.qwA, event.sText, event.sData);
+            break;
+
+         case DEP::WASM_NETWORK::kEVENT_COPRESENCE:
+            event.pStore->Notify_Copresence (event.wMethod, event.twFabricIx, event.qwA, event.qwB, event.sText, event.sData);
+            break;
+
          default:
             event.pStore->Notify_Network (event.wMethod, event.twFabricIx, event.twHandle, event.qwA, event.qwB);
             break;

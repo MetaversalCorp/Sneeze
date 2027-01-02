@@ -17,7 +17,10 @@
 
 #include "Typing.h"
 
+#include <nlohmann/json.hpp>
+
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace SNEEZE
@@ -28,6 +31,20 @@ namespace SNEEZE
    {
       struct UI_PICTURE;
    }
+
+   // ------------------------------------------------------------------------
+   // IHUD -- the host's side of a HUD.
+   // ------------------------------------------------------------------------
+
+   class IHUD
+   {
+   public:
+      virtual ~IHUD () = default;
+
+      // There is something for HUD::Event_Take. Called on the compositor thread,
+      // so the host only wakes its own thread here.
+      virtual void OnHudEvent () = 0;
+   };
 
    // ------------------------------------------------------------------------
    // HUD -- what a tab shows over its scene.
@@ -57,13 +74,54 @@ namespace SNEEZE
       static constexpr float EXTENT_MIN = 0.2f;
       static constexpr float EXTENT_MAX = 1.0f;
 
-      explicit HUD (ENGINE* pEngine);
+      // Something the user did to what the host put in the HUD: the element's
+      // name, and its new value when it has one.
+      struct EVENT
+      {
+         std::string    sId;
+         nlohmann::json jValue;
+      };
+
+      explicit HUD (ENGINE* pEngine, IHUD* pHost = nullptr);
       ~HUD ();
 
       HUD & operator=(HUD const  & rhs)   = delete;
       HUD & operator=(HUD       && rhs)   = delete;
       HUD            (HUD const  & other) = delete;
       HUD            (HUD       && other) = delete;
+
+      // --- The host's content ---
+      //
+      // Content gives one piece of what the HUD shows, by name: a window
+      // ("window.<name>"), or the times in the quick menu ("time"), in place of
+      // what it had, or, added to what it had, the values controls show ("value")
+      // and the parts of the drawer ("drawer"). Two more are the compositor's:
+      // what a search has found ("search"), and the fabric that brings people
+      // together here ("copresence"). It is taken up on the next Update. Hud.md
+      // has what each of them holds.
+      void Content (const std::string& sName, const nlohmann::json& jContent);
+
+      // The oldest event not yet taken. False when there is none.
+      bool Event_Take (EVENT& Event);
+
+      // Opens a window by name ("details" in the drawer, and not as a window), or
+      // the drawer with the URL ready to be typed over. While the HUD is off, that
+      // alone is shown, until it is closed.
+      void Window_Open  (const std::string& sWindow);
+      void Address_Open ();
+
+      // Brings out the main menu, or puts it away, as its button does. Nothing
+      // while the HUD is off.
+      void Menu_Toggle  ();
+
+      // What the user did in the search box and in what a fabric put here, oldest
+      // first. It is for the scene's fabrics, and the compositor's to take, so the
+      // host never sees it.
+      bool Scene_Take (EVENT& Event);
+
+      // --- The user's settings ---
+      //
+      // Kept in ENGINE::CONFIG, so they are the same in every tab.
 
       // The size of everything 2D, on top of the display's own scale.
       void  Zoom (float fZoom);
@@ -105,8 +163,16 @@ namespace SNEEZE
       // --- Compositor thread ---
 
       // Each frame, for a window of this size in pixels. bShow false hides the
-      // HUD, which then takes no input.
-      void Update (bool bShow, int nWidth, int nHeight, float fDisplayScale);
+      // HUD, which then takes no input, except for what the host has opened in
+      // it. True when there is something to draw.
+      bool Update (bool bShow, int nWidth, int nHeight, float fDisplayScale);
+
+      // How far what the HUD has along an edge is from the window's top or bottom,
+      // pixels, whether or not the HUD is on.
+      float Inset (int nHeight, float fDisplayScale) const;
+
+      // Whether the made-up content is shown.
+      bool IsSample () const;
 
       // The last picture published, or null before the first.
       std::shared_ptr<const DEP::UI_PICTURE> Picture () const;

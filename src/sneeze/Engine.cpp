@@ -480,16 +480,22 @@ public:
       Config_Read ("guides.body",           m_Config.bGuides_Body);
       Config_Read ("guides.orbit",          m_Config.bGuides_Orbit);
       Config_Read ("labels.body",           m_Config.bLabels_Body);
-      Config_Read ("hud.enabled",           m_Config.bHud);
+      Config_Read ("hud.on",                m_Config.bHud);
       Config_Read ("movement.scale",        m_Config.fMoveScale);
 
-      USER_DEFAULT& Default = m_Config.Default;
+      HUD_CHOICE& Hud = m_Config.Hud;
 
-      Default.bAmbient     = Config_Read ("defaults.ambient",      Default.fAmbient);
-      Default.bZoom        = Config_Read ("defaults.zoom",         Default.fZoom);
-      Default.bSpread      = Config_Read ("defaults.spread",       Default.fSpread);
-      Default.bTimeScale   = Config_Read ("defaults.timescale",    Default.fTimeScale);
-      Default.bTrailLength = Config_Read ("defaults.trail_length", Default.fTrailLength);
+      Config_Read ("hud.zoom",              Hud.fZoom);
+      Config_Read ("hud.width",             Hud.fExtentX);
+      Config_Read ("hud.height",            Hud.fExtentY);
+      Config_Read ("hud.column",            Hud.bColumn);
+      Config_Read ("hud.dialog",            Hud.sDialog);
+      Config_Read ("hud.show.search",       Hud.bShow_Search);
+      Config_Read ("hud.show.quick",        Hud.bShow_Quick);
+      Config_Read ("hud.show.drawer",       Hud.bShow_Drawer);
+      Config_Read ("hud.show.taskbar",      Hud.bShow_Taskbar);
+      Config_Read ("hud.show.notices",      Hud.bShow_Notices);
+      Config_Read ("hud.sample",            Hud.bSample);
    }
 
    void Config_Close ()
@@ -525,20 +531,21 @@ public:
       return bResult;
    }
 
+   bool Config_Read (const std::string& sPath, std::string& sValue)
+   {
+      nlohmann::json jValue  = m_pSilo->Get (kSILO_SCOPE_PERMANENT_USER, sPath);
+      bool           bResult = jValue.is_string ();
+
+      if (bResult)
+         sValue = jValue.get<std::string> ();
+
+      return bResult;
+   }
+
    void Config_Write (const std::string& sPath, const nlohmann::json& jValue)
    {
       if (m_pSilo->Get (kSILO_SCOPE_PERMANENT_USER, sPath) != jValue)
          m_pSilo->Set (kSILO_SCOPE_PERMANENT_USER, sPath, jValue);
-   }
-
-   // A default that is not set has no key at all.
-
-   void Config_Write_Default (const std::string& sPath, bool bValue, float fValue)
-   {
-      if (bValue)
-         Config_Write (sPath, fValue);
-      else if (m_pSilo->Has (kSILO_SCOPE_PERMANENT_USER, sPath))
-         m_pSilo->Remove (kSILO_SCOPE_PERMANENT_USER, sPath);
    }
 
    // The compositor reads the config every frame, so nothing is written to disk
@@ -556,19 +563,25 @@ public:
 
       if (m_pSilo)
       {
-         const USER_DEFAULT& Default = Config.Default;
+         const HUD_CHOICE& Hud = Config.Hud;
 
          Config_Write ("guides.body",    Config.bGuides_Body);
          Config_Write ("guides.orbit",   Config.bGuides_Orbit);
          Config_Write ("labels.body",    Config.bLabels_Body);
-         Config_Write ("hud.enabled",    Config.bHud);
+         Config_Write ("hud.on",         Config.bHud);
          Config_Write ("movement.scale", Config.fMoveScale);
 
-         Config_Write_Default ("defaults.ambient",      Default.bAmbient,     Default.fAmbient);
-         Config_Write_Default ("defaults.zoom",         Default.bZoom,        Default.fZoom);
-         Config_Write_Default ("defaults.spread",       Default.bSpread,      Default.fSpread);
-         Config_Write_Default ("defaults.timescale",    Default.bTimeScale,   Default.fTimeScale);
-         Config_Write_Default ("defaults.trail_length", Default.bTrailLength, Default.fTrailLength);
+         Config_Write ("hud.zoom",         Hud.fZoom);
+         Config_Write ("hud.width",        Hud.fExtentX);
+         Config_Write ("hud.height",       Hud.fExtentY);
+         Config_Write ("hud.column",       Hud.bColumn);
+         Config_Write ("hud.dialog",       Hud.sDialog);
+         Config_Write ("hud.show.search",  Hud.bShow_Search);
+         Config_Write ("hud.show.quick",   Hud.bShow_Quick);
+         Config_Write ("hud.show.drawer",  Hud.bShow_Drawer);
+         Config_Write ("hud.show.taskbar", Hud.bShow_Taskbar);
+         Config_Write ("hud.show.notices", Hud.bShow_Notices);
+         Config_Write ("hud.sample",       Hud.bSample);
       }
    }
 

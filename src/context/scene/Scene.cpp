@@ -14,7 +14,11 @@
 
 #include "RmcObject.h"
 #include "CameraFrame.h"
+#include "Search.h"
+#include "Copresence.h"
 #include "context/viewport/Viewport.h"
+
+#include <sneeze_abi.h>
 
 using namespace SNEEZE;
 using namespace ECLIPS3;
@@ -345,22 +349,18 @@ public:
 
    static float Presentation_Value (bool bFabric, float fFabric, bool bUser, float fUser, float fBuiltIn)
    {
-      return bFabric ? fFabric : (bUser ? fUser : fBuiltIn);
+      return bUser ? fUser : (bFabric ? fFabric : fBuiltIn);
    }
 
    // Seeds the tab's viewport with its ambient intensity, zoom, spread, time
    // scale and trail length, seats the scene's ambient and directional
    // lights, and restarts its clock at the fabric's start time, else the wall
-   // clock. Each value comes from the primary fabric (m_Presentation), else
-   // the user's saved default (ENGINE::CONFIG::Default), else the built-in
-   // SCENE_DEFAULT_*.
-   void Presentation_Apply ()
+   // clock. Each value is the user's own for this primary (User), else the
+   // primary fabric's (m_Presentation), else the built-in SCENE_DEFAULT_*.
+   void Presentation_Apply (const USER_DEFAULT& User)
    {
-      ENGINE::CONFIG Config;
       PRESENTATION   Presentation;
       VIEWPORT*      pViewport = m_pContext->Viewport ();
-
-      m_pContext->Engine ()->GetConfig (Config);
 
       {
          std::lock_guard<std::recursive_mutex> guard (m_mxScene);
@@ -368,11 +368,11 @@ public:
          Presentation = m_Presentation;
       }
 
-      pViewport->Ambient     (Presentation_Value (Presentation.bAmbient,     Presentation.fAmbient,     Config.Default.bAmbient,     Config.Default.fAmbient,     SCENE_DEFAULT_AMBIENT));
-      pViewport->Zoom        (Presentation_Value (Presentation.bZoom,        Presentation.fZoom,        Config.Default.bZoom,        Config.Default.fZoom,        SCENE_DEFAULT_ZOOM));
-      pViewport->Spread      (Presentation_Value (Presentation.bSpread,      Presentation.fSpread,      Config.Default.bSpread,      Config.Default.fSpread,      SCENE_DEFAULT_SPREAD));
-      pViewport->TimeScale   (Presentation_Value (Presentation.bTimeScale,   Presentation.fTimeScale,   Config.Default.bTimeScale,   Config.Default.fTimeScale,   SCENE_DEFAULT_TIMESCALE));
-      pViewport->TrailLength (Presentation_Value (Presentation.bTrailLength, Presentation.fTrailLength, Config.Default.bTrailLength, Config.Default.fTrailLength, SCENE_DEFAULT_TRAILLENGTH));
+      pViewport->Ambient     (Presentation_Value (Presentation.bAmbient,     Presentation.fAmbient,     User.bAmbient,     User.fAmbient,     SCENE_DEFAULT_AMBIENT));
+      pViewport->Zoom        (Presentation_Value (Presentation.bZoom,        Presentation.fZoom,        User.bZoom,        User.fZoom,        SCENE_DEFAULT_ZOOM));
+      pViewport->Spread      (Presentation_Value (Presentation.bSpread,      Presentation.fSpread,      User.bSpread,      User.fSpread,      SCENE_DEFAULT_SPREAD));
+      pViewport->TimeScale   (Presentation_Value (Presentation.bTimeScale,   Presentation.fTimeScale,   User.bTimeScale,   User.fTimeScale,   SCENE_DEFAULT_TIMESCALE));
+      pViewport->TrailLength (Presentation_Value (Presentation.bTrailLength, Presentation.fTrailLength, User.bTrailLength, User.fTrailLength, SCENE_DEFAULT_TRAILLENGTH));
 
       Presentation.Scene_Light_Ambient.fIntensity = pViewport->Ambient ();
 
@@ -399,9 +399,14 @@ public:
    // The tab's viewport is re-seeded with the ambient intensity, zoom, spread,
    // time scale and trail length on every load (see Presentation_Apply), and
    // its clock restarts at the wall clock (or the fabric's start time).
-   void Primary_Apply (MSF* pMsf, const std::string& sUrl)
+   void Primary_Apply (FABRIC* pFabric, MSF* pMsf, const std::string& sUrl)
    {
       const nlohmann::json& jPayload = pMsf->Payload ();
+      USER_DEFAULT  User;
+
+      // The host learns which primary this is, and gives what the user has set
+      // for it, before anything is shown.
+      m_pContext->Host ()->OnPrimaryOpened (pFabric, sUrl, User);
 
       PRESENTATION Presentation;               // lights by struct default: white, brightness 0, +X (identity forward)
 
@@ -529,7 +534,7 @@ public:
          m_Presentation = Presentation;
       }
 
-      Presentation_Apply ();
+      Presentation_Apply (User);
 
       // The opening URL's query: Position / Rotation overlay the Primary
       // camera when either was given. The tree walk is not involved.
@@ -604,7 +609,7 @@ public:
 
                // Only the primary fabric drives page-wide presentation (initial camera pose, background colour).
                if (pNode_Attach == m_pNode_Primary)
-                  Primary_Apply (pMsf, sUrl);
+                  Primary_Apply (pFabric, pMsf, sUrl);
             }
             else
             {
@@ -659,9 +664,13 @@ public:
 
       if (pNode_Attach == m_pNode_Primary)
       {
-         const std::string& sUrl = pFile->Url ();
+         const std::string&   sUrl = pFile->Url ();
+         USER_DEFAULT User;
 
-         // normally we would call the Host, but for now, just add a placeholder page to test
+         // The host has no fabric to name, and nothing the user set applies to
+         // the error page.
+         m_pContext->Host ()->OnPrimaryOpened (nullptr, sUrl, User);
+
          FABRIC* pFabric_Error = Fabric_Open (m_pNode_Primary, nullptr, sUrl);
 
          if (pFabric_Error)
@@ -763,6 +772,8 @@ public:
 
       delete pFabric;
 
+      m_Copresence.Unregister (twFabricIx);
+
       m_pContext->Container_Close (pContainer);
 
       delete pMsf;
@@ -783,6 +794,139 @@ public:
          pFabric = it->second;
 
       return pFabric;
+   }
+
+// -----------------------------------------------------------------------
+// What fabrics do for the browser: search, and co-presence
+//
+// The compositor calls these. m_mxScene is held across them, which is what
+// keeps the fabrics and their containers alive, and the lock of SEARCH or
+// COPRESENCE is taken inside it.
+// -----------------------------------------------------------------------
+
+   std::vector<FABRIC*> Fabric_Registered () const
+   {
+      std::lock_guard<std::recursive_mutex> guard (m_mxScene);
+
+      std::vector<FABRIC*> apFabric;
+
+      for (const auto& pair : m_umpFabric)
+      {
+         if (pair.second->Search_State ().bRegistered  ||  m_Copresence.IsRegistered (pair.first))
+            apFabric.push_back (pair.second);
+      }
+
+      return apFabric;
+   }
+
+   // How many fabrics out the primary is, which is at 0.
+   int Fabric_Depth (FABRIC* pFabric) const
+   {
+      FABRIC* pFabric_Primary = m_pScene->Fabric_Primary ();
+      int     nResult         = 0;
+
+      for (FABRIC* pUp = pFabric; pUp  &&  pUp != pFabric_Primary; pUp = pUp->Fabric_Parent ())
+         nResult++;
+
+      return nResult;
+   }
+
+   // Those the user is inside, outermost first. The primary stays picked, and so
+   // does the last one that is.
+   std::vector<SEARCH::PROVIDER> Search_Provider ()
+   {
+      FABRIC*                       pFabric_Primary = m_pScene->Fabric_Primary ();
+      std::vector<SEARCH::PROVIDER> aProvider;
+
+      for (FABRIC* pFabric : Fabric_Registered ())
+      {
+         FABRIC::SEARCH_STATE State = pFabric->Search_State ();
+
+         if (State.bRegistered  &&  pFabric->IsInside ())
+         {
+            SEARCH::PROVIDER Provider;
+
+            Provider.twFabricIx   = pFabric->FabricIx ();
+            Provider.pContainer   = pFabric->Container ();
+            Provider.sName        = pFabric->Name ();
+            Provider.sPlaceholder = State.sPlaceholder;
+            Provider.bPick        = State.bPick  ||  pFabric == pFabric_Primary;
+            Provider.bFixed       = (pFabric == pFabric_Primary);
+            Provider.nDepth       = Fabric_Depth (pFabric);
+
+            aProvider.push_back (std::move (Provider));
+         }
+      }
+
+      std::sort (aProvider.begin (), aProvider.end (), [] (const SEARCH::PROVIDER& A, const SEARCH::PROVIDER& B)
+      {
+         return (A.nDepth != B.nDepth) ? (A.nDepth < B.nDepth) : (A.twFabricIx < B.twFabricIx);
+      });
+
+      auto Is_Picked = [] (const SEARCH::PROVIDER& Provider) { return Provider.bPick; };
+
+      if (!aProvider.empty ()  &&  std::none_of (aProvider.begin (), aProvider.end (), Is_Picked))
+      {
+         aProvider[0].bPick = true;
+         m_umpFabric[aProvider[0].twFabricIx]->Search_Pick (true);
+      }
+
+      if (std::count_if (aProvider.begin (), aProvider.end (), Is_Picked) == 1)
+         std::find_if (aProvider.begin (), aProvider.end (), Is_Picked)->bFixed = true;
+
+      return aProvider;
+   }
+
+   std::vector<COPRESENCE::PROVIDER> Copresence_Provider () const
+   {
+      std::vector<COPRESENCE::PROVIDER> aProvider;
+
+      for (FABRIC* pFabric : Fabric_Registered ())
+         aProvider.push_back ({ pFabric->FabricIx (), pFabric->Container (), Fabric_Depth (pFabric), pFabric->IsInside () });
+
+      return aProvider;
+   }
+
+   void Hud_Event (const std::string& sId, const nlohmann::json& jValue)
+   {
+      std::lock_guard<std::recursive_mutex> guard (m_mxScene);
+
+      if (sId.compare (0, 7, "search.") != 0)
+         m_Copresence.Event (Copresence_Provider (), sId, jValue);
+      else if (sId == "search.ask")
+         m_Search.Ask (jValue.value ("sText", std::string ()), jValue.value ("bEnter", false));
+      else if (sId == "search.open")
+         m_Search.Open (jValue.get<bool> ());
+      else
+      {
+         uint64_t twFabricIx = strtoull (jValue.value ("sFabric", std::string ()).c_str (), nullptr, 10);
+
+         for (const SEARCH::PROVIDER& Provider : Search_Provider ())
+         {
+            if (Provider.twFabricIx != twFabricIx)
+            {
+               // Another one, or the user has left the one that was clicked.
+            }
+            else if (sId == "search.act")
+               Provider.pContainer->Search_Notify (twFabricIx, kSNEEZE_ABI_METHOD_SEARCH_ACTION, 0, 0, jValue.value ("sId", std::string ()), jValue.value ("sData", std::string ()));
+            else if (sId == "search.pick"  &&  !Provider.bFixed)
+               m_umpFabric[twFabricIx]->Search_Pick (!Provider.bPick);
+         }
+      }
+   }
+
+   bool Search_Update (nlohmann::json& jContent)
+   {
+      std::lock_guard<std::recursive_mutex> guard (m_mxScene);
+
+      return m_Search.Update (Search_Provider (), jContent);
+   }
+
+   bool Copresence_Update (nlohmann::json& jContent)
+   {
+      std::lock_guard<std::recursive_mutex> guard (m_mxScene);
+
+      return m_Copresence.Update (Copresence_Provider (), jContent);
    }
 
 // -----------------------------------------------------------------------
@@ -983,6 +1127,9 @@ public:
    SCENE_LIGHT                           m_Scene_Light_Directional;
 
    PRESENTATION                          m_Presentation;          // guarded by m_mxScene
+
+   SEARCH                                m_Search;
+   COPRESENCE                            m_Copresence;
 };
 
 
@@ -1027,6 +1174,13 @@ void    SCENE::OnMsfFailed  (NODE* pNode_Attach, SNEEZE::FILE* pFile)     {     
 // Scene Internal functions
 // -----------------------------------------------------------------------
 
+SEARCH*              SCENE::Search            () const                                               { return &m_pImpl->m_Search; }
+COPRESENCE*          SCENE::Copresence        () const                                               { return &m_pImpl->m_Copresence; }
+std::vector<FABRIC*> SCENE::Fabric_Registered () const                                               { return m_pImpl->Fabric_Registered (); }
+void                 SCENE::Hud_Event         (const std::string& sId, const nlohmann::json& jValue) {        m_pImpl->Hud_Event (sId, jValue); }
+bool                 SCENE::Search_Update     (nlohmann::json& jContent)                             { return m_pImpl->Search_Update (jContent); }
+bool                 SCENE::Copresence_Update (nlohmann::json& jContent)                             { return m_pImpl->Copresence_Update (jContent); }
+
 RGBA     SCENE::Background         () const                                              { return m_pImpl->Background (); }
 void     SCENE::Background         (const RGBA& rgbaBackground)                          {        m_pImpl->Background (rgbaBackground); }
 bool     SCENE::Background_Consume (RGBA& rgbaBackground)                                { return m_pImpl->Background_Consume (rgbaBackground); }
@@ -1037,7 +1191,7 @@ void        SCENE::Directional     (const SCENE_LIGHT& Light)                   
 SCENE_LIGHT SCENE::Ambient         () const                                              { return m_pImpl->Ambient (); }
 SCENE_LIGHT SCENE::Directional     () const                                              { return m_pImpl->Directional (); }
 bool        SCENE::Gltf_Preview     (const uint8_t* pData, size_t nLen)                   { return m_pImpl->Gltf_Preview (pData, nLen); }
-void        SCENE::Presentation_Reset ()                                                  {        m_pImpl->Presentation_Apply (); }
+void        SCENE::Presentation_Reset ()                                                  {        m_pImpl->Presentation_Apply (USER_DEFAULT ()); }
 void        SCENE::Fabric_Spawn    (NODE* pNode_Attach, const std::string& sUrl)         {        m_pImpl->Fabric_Spawn (pNode_Attach, sUrl); }
 FABRIC*     SCENE::Fabric_Close    (FABRIC* pFabric)                                     { return m_pImpl->Fabric_Close (pFabric); }
 FABRIC*     SCENE::Fabric_Find     (uint64_t twFabricIx)                           const { return m_pImpl->Fabric_Find  (twFabricIx); }

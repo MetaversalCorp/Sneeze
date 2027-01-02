@@ -123,6 +123,17 @@ namespace SNEEZE
       void        Successor  (const std::string& sSuccessor);
       std::string Successor  () const;
 
+      // --- Application (what the fabric says about itself; every key is optional) ---
+      //
+      // All are for people, and can change. The icon is square. The logo is of any
+      // shape and has the name in it, so it is shown in place of both. Each is a
+      // URL, already resolved against the fabric's own, and empty when a fabric
+      // from the network names a local file.
+
+      std::string Application_Name () const;
+      std::string Application_Icon () const;
+      std::string Application_Logo () const;
+
       // --- Services (a name-keyed object; each service carries arbitrary fields) ---
 
       void                       Service_Add    (const std::string& sName, const nlohmann::json& service);
@@ -157,7 +168,11 @@ namespace SNEEZE
       std::string ChainError          () const;
 
    private:
+      std::string Application_Text (const char* szKey) const;
+      std::string Application_Url  (const char* szKey) const;
+
       nlohmann::json             m_pJson_Payload;
+      std::string                m_sUrl;
       std::string                m_sAlgorithm;
       std::string                m_sFingerprint;
       std::string                m_sOrganization;

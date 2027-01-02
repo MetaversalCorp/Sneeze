@@ -86,6 +86,10 @@ namespace SNEEZE
       // its body and its status. False (the engine default) treats a non-2xx as
       // a failed fetch and discards what came back.
       bool                                           bAnyStatus     { false };
+
+      // A cached reply is used again only for as long as the server allowed.
+      // False (the engine default) uses it until the cache is cleared.
+      bool                                           bExpire        { false };
    };
 
    class FILE;

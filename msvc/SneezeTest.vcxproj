@@ -134,8 +134,11 @@
     <ClCompile Include="..\tests\ComputeTest.cpp" />
     <ClCompile Include="..\tests\VoxTest.cpp" />
     <ClCompile Include="..\tests\JwsTest.cpp" />
+    <ClCompile Include="..\tests\CacheTest.cpp" />
     <ClCompile Include="..\tests\NetworkTest.cpp" />
     <ClCompile Include="..\tests\StorageTest.cpp" />
+    <ClCompile Include="..\tests\SearchTest.cpp" />
+    <ClCompile Include="..\tests\CopresenceTest.cpp" />
     <ClCompile Include="..\tests\ConsoleTest.cpp" />
     <ClCompile Include="..\tests\GltfTest.cpp" />
     <ClCompile Include="..\tests\TilesetTest.cpp" />

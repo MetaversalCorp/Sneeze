@@ -28,6 +28,7 @@ set (TEST_SOURCES
    VoxTest.cpp
    JwsTest.cpp
    NetworkTest.cpp
+   CacheTest.cpp
    StorageTest.cpp
    ConsoleTest.cpp
    GltfTest.cpp
@@ -35,6 +36,8 @@ set (TEST_SOURCES
    UrlResolveTest.cpp
    LocalFileTest.cpp
    CameraFrameTest.cpp
+   SearchTest.cpp
+   CopresenceTest.cpp
 )
 
 if (SNEEZE_ENABLE_WASM)

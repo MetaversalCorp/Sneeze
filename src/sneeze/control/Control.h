@@ -70,6 +70,10 @@ namespace SNEEZE
       // Empty when the transport itself succeeded, whatever the HTTP status.
       std::string                      sError;
 
+      // The reply's Expires and Date headers, 0 when absent or not a date.
+      int64_t                          utExpires;
+      int64_t                          utDate;
+
       std::unordered_map<std::string, std::string> mapReqHeaders;
       std::unordered_map<std::string, std::string> mapRspHeaders;
    };

@@ -737,6 +737,18 @@ void CONTAINER::Pointer_Notify (uint64_t twFabricIx, const std::string& sId)
       m_pImpl->m_pContext->Engine ()->Wasm_Runtime ()->Network ()->Viewport_Pointer (m_pImpl->m_pWasm_Store, twFabricIx, sId);
 }
 
+void CONTAINER::Search_Notify (uint64_t twFabricIx, uint16_t wMethod, uint64_t twQueryIx, uint64_t eStage, const std::string& sText, const std::string& sData)
+{
+   if (m_pImpl->m_pWasm_Store)
+      m_pImpl->m_pContext->Engine ()->Wasm_Runtime ()->Network ()->Search (m_pImpl->m_pWasm_Store, twFabricIx, wMethod, twQueryIx, eStage, sText, sData);
+}
+
+void CONTAINER::Copresence_Notify (uint64_t twFabricIx, uint16_t wMethod, uint64_t qwA, uint64_t qwB, const std::string& sId, const std::string& sJson)
+{
+   if (m_pImpl->m_pWasm_Store)
+      m_pImpl->m_pContext->Engine ()->Wasm_Runtime ()->Network ()->Copresence (m_pImpl->m_pWasm_Store, twFabricIx, wMethod, qwA, qwB, sId, sJson);
+}
+
 const std::string&    CONTAINER::Path_Permanent_Org () const                     { return  m_pImpl->m_sPath_Permanent_Org; }
 const std::string&    CONTAINER::Path_Temporary_Org () const                     { return  m_pImpl->m_sPath_Temporary_Org; }
 const std::string&    CONTAINER::Path_Permanent_All () const                     { return  m_pImpl->m_sPath_Permanent_All; }

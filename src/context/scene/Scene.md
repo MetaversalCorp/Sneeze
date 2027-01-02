@@ -136,15 +136,14 @@ reads an optional `"Primary"` block from the MSF payload:
   `Primary.Celestial.fTrailLength` (floats) seed the tab's celestial spread,
   time scale and orbit-trail length.
 
-A value the fabric does not author takes the user's saved default
-(`ENGINE::CONFIG::Default`, an `ENGINE::USER_DEFAULT` the engine keeps in its
-own storage and the host app sets with `ENGINE::SetConfig`), and failing that
-the built-in
-default: ambient `SCENE_DEFAULT_AMBIENT = 1.0` (the top of the viewport's
-ambient scale), zoom `SCENE_DEFAULT_ZOOM = 0.35` (about 60 degrees across 1080
-pixels at a display scale of 1), spread and time scale 1, trail length 1/3.
-Each of the five values has its own flag in `USER_DEFAULT`, so a value the
-user never saved uses the built-in default.
+What the user has set for this primary comes first. The scene asks the host for it
+with `ICONTEXT::OnPrimaryOpened`, which fills in a `USER_DEFAULT`; each of the five
+values (ambient, zoom, spread, time scale, and trail length) has its own flag there.
+A value the user has not set is the fabric's, and one the fabric does not author is
+the built-in default: ambient `SCENE_DEFAULT_AMBIENT = 1.0` (the top of the
+viewport's ambient scale), zoom `SCENE_DEFAULT_ZOOM = 0.35` (about 60 degrees
+across 1080 pixels at a display scale of 1), spread and time scale 1, trail length
+1/3.
 - `Primary.Celestial.ttNow` (integer, ticks since J2000.0 TT) or
   `Primary.Celestial.sNow` (ISO-8601 UTC string, e.g. `"2027-01-01T00:00:00Z"`)
   is the instant the simulation clock starts at. `ttNow` wins if both are
@@ -158,12 +157,11 @@ directional authors an ambient of 0), seeds the tab's viewport with the
 resolved ambient intensity, zoom, spread, time scale and trail length, seats
 the lights and restarts its simulation clock at the fabric's start time or the
 wall clock (`Presentation_Apply`; `Viewport.md` "Presentation values"), so
-every load starts from the fabric's values whatever the sliders were left at.
+every load starts from those values whatever the sliders were left at.
 `SCENE::Presentation_Reset ()` runs `Presentation_Apply` again from what was
-recorded, against the user's saved defaults as they are at the call, and
-leaves the camera alone; the host's Settings "Reset my defaults" button clears
-the saved defaults and calls it. The error page records only the
-default zoom it forces.
+recorded, with nothing of the user's, and leaves the camera alone; the host calls it
+when the user resets what was set for this primary, after forgetting it. The error
+page records only the default zoom it forces.
 
 All keys are optional; a fabric with no `"Primary"` block keeps the default
 camera, the black backdrop, the default white ambient, and the default zoom,
@@ -215,6 +213,73 @@ environment (`Container(pEnv)`) and calls `pContainer->Node_*`. The table does
 not itself enforce container ownership, and nothing else checks it yet (see
 Access Control below). SCENE's `Fabric_Root_Create`
 also drives the root fabric's nodes through `m_pFabric_Root->Container()`.
+
+### Search
+
+The browser answers no search itself: the fabrics the user is in do, through their
+modules. `SCENE::Search ()` is the query in hand (`SEARCH`, `Search.h`). `Search.md`
+has the whole design, the reasons for it, and what is still open.
+
+- **Who answers.** A module registers its fabric (SEARCH in `Wasm.md`), and the
+  compositor says each frame whether the eye is inside the bound of each
+  registered fabric's root (`FABRIC::Inside`). It is always inside the
+  primary. A fabric the user has entered can be picked, the primary always is, and
+  walking out unpicks it. `FABRIC::SEARCH_STATE` holds all of it.
+- **Asking.** The HUD's `search.` events come to `Hud_Event`. Typing is sent
+  once it has paused for 150 ms, and Enter at once, to every picked fabric, each
+  time with a new query index. A query is over when another replaces it, and the
+  fabrics still working on it are told (`SEARCH_CANCEL`).
+- **Answering.** A fabric gives any number of groups, up to `GROUP_MAX`, and then
+  says it is done. One that has not after 15 s is taken to be. A group is
+  `{ sType, bPending, Item }`, and an item `{ sTitle, sNote, sText, sIcon, sData, Location, Action }`,
+  an action `{ sId, sLabel, sIcon }`; anything else is dropped. `sType` is
+  `place`, `suggestion`, `answer`, `live`, `general`, or `people`. `sData` is the
+  module's own, handed back with an action. `bPending` says that more of that type
+  is on its way, until a group of that type without it, or the fabric is done.
+- **Showing.** `Search_Update`, once a frame, sends what is due and makes the
+  HUD's `search` content: `sQuery`, `bEnter`, `bAsking`, `Fabric`
+  (`{ sFabric, sName, sPlaceholder, bPick, bFixed }`, outermost first), and `Group`
+  (`{ sFabric, sType, bPending, Item }`), ordered by type and then from the innermost
+  fabric outward. After Enter, what is on its way has a group of its own there,
+  with `bPending` and no items, after any results it adds to. The results before stay for up to a second while the new ones
+  are on their way.
+
+The name shown is the MSF's `Application.sName`, or else the container's
+(`FABRIC::Name`).
+
+### Co-presence
+
+The clock and the compass are the browser's. Bringing people together is a
+fabric's, so a fabric says that it does, as it does for search, and gets part of the
+quick menu for it. `SCENE::Copresence ()` (`COPRESENCE`,
+`Copresence.h`) is those that have.
+
+- **Registering.** A module registers its fabric (COPRESENCE in `Wasm.md`) with a
+  layout: the controls for the quick menu, and the windows they open. `PANEL`
+  (`Panel.h`) copies only what it knows, refuses the whole of one with a mistake
+  in it, and puts `guest.<twFabricIx>.` before each name. Registering again replaces
+  the layout and keeps the values.
+- **Focus.** One fabric has it at a time: of those the user is inside, the
+  outermost, and of several as far out, the one that opened first. Both the one
+  losing it and the one gaining it are told (`COPRESENCE_FOCUS`).
+- **Showing.** `Copresence_Update`, once a frame, settles the focus and makes the
+  HUD's `copresence` content when it has changed: the focused fabric's panel, its
+  name, and the connection's status.
+- **Status.** What holds the connection to the service that carries everyone says how
+  it is (`COPRESENCE::Status`): closed, opening, or open. It is open only once the
+  user has entered, since until then nobody hears them. Nothing in the engine carries
+  voices yet, so it stays closed.
+- **Changes.** The HUD's `guest.` events come to `Hud_Event`, and go to the module
+  as `COPRESENCE_EVENT`, and so does each of its windows opening or closing. The
+  module saves what it wants kept.
+- **Sound.** A module can say how everyone else is heard (`COPRESENCE_SOUND`): numbers
+  by name, which mean what the service carrying the fabric's voices says they do. Only
+  the focused fabric's count (`COPRESENCE::Sound`), and `Sound_Serial` changes when
+  they do. Each has a `twSoundIx`, and once the service has answered, or has failed
+  to, `Sound_Result` has the module told which it was and whether it was taken
+  (`COPRESENCE_SOUND_RESULT`). One replaced before it was sent is never answered. A
+  choice with `bConfirm` is for this: it changes only when the module says.
+  With nothing to carry voices yet, none is answered.
 
 ## FABRIC
 
@@ -761,6 +826,10 @@ CONTAINER uses `m_mxContainer` (recursive_mutex) to protect its node handle
 table (`m_umpNode` / `m_apMap_Object` / `m_twObjectIx_Next`). The guard is held
 during the `Node_Root` / `Node_Open` / `Node_Close` operations.
 
+`SEARCH` has a lock of its own, taken under `m_mxScene` by the compositor and alone
+by a guest's `Result` or `Done`. Under it only the WASM network service's leaf lock
+is taken, to queue a query.
+
 MSF fetches route through the NETWORK fetch pool. The lock ordering contract
 between `m_mxNetwork` and `m_mxAsset` (documented in `Network.md`) governs
 all fetch completion callbacks, including those triggered by SCENE's
@@ -816,6 +885,9 @@ the module passes anywhere in the scene (`SCENE::Fabric_Find`).
 |------|----------|
 | `Scene.cpp` | SCENE + Impl (pimpl, fabric map, root fabric + primary node, MSF_FETCH, Fabric_Spawn/Open/Close/Find, Url/Reload). `Fabric_Root_Create` drives the root node/primary attach node through `m_pFabric_Root->Container()`. |
 | `Fabric.cpp` | FABRIC + Impl (WASM module lifecycle, node linkage, child fabrics; closes its root node via `Container()->Node_Close`) |
+| `Search.h/cpp` | SEARCH: the query in hand, who was asked, and what they answered |
+| `Copresence.h/cpp` | COPRESENCE: the fabrics that bring people together, and which has the focus |
+| `Panel.h/cpp` | PANEL: a fabric's menu and windows, checked, and what they are set to |
 | `Node.cpp` | NODE + Impl (tree ops; records the resolved `Resource_Url` and binds models the compositor hands it, never opening a file; delegates fabric ops to SCENE; closes child nodes via `Container()->Node_Close`) |
 | `../Container.cpp` | CONTAINER + Impl - owns the per-container node handle table and the `Node_Root/Open/Close/Find` + private `Node_Create` operations; `Branch_Add` walks a fabric's node tree (`aChild`) |
 | `RmcObject.h/cpp` | Fabric node (MSF node-tree format) -> RMCOBJECT POD (`MOCelestial_FromJson`), with the type, subtype and panel-choice name tables (`Node_Type`, `Node_Subtype`, `Node_Type_Name`, `Node_Subtype_Name`, `Node_IsBody`, `Node_IsNestable`); optional `Resource.aSupplementary` pairs; optional `Cut` (`Cut_FromJson`) |

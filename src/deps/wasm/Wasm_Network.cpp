@@ -288,6 +288,7 @@ uint64_t WASM_NETWORK::Request_Open (WASM_STORE* pStore, uint64_t twFabricIx, eR
       Entry.Request.eVerb      = eVerb;
       Entry.Request.nSizeMax   = kREQUEST_SIZE_MAX;
       Entry.Request.bAnyStatus = true;
+      Entry.Request.bExpire    = true;
       Entry.sUrl               = sUrl;
       Entry.sHash              = sHash;
       Entry.eState             = kSNEEZE_ABI_REQUEST_STATE_IDLE;
@@ -1573,6 +1574,46 @@ void WASM_NETWORK::Viewport_Pointer (WASM_STORE* pStore, uint64_t twFabricIx, co
       event.pStore     = pStore;
       event.twFabricIx = twFabricIx;
       event.sText      = sId;
+
+      m_aEvent.push_back (std::move (event));
+   }
+}
+
+void WASM_NETWORK::Search (WASM_STORE* pStore, uint64_t twFabricIx, uint16_t wMethod, uint64_t twQueryIx, uint64_t eStage, const std::string& sText, const std::string& sData)
+{
+   if (pStore)
+   {
+      std::lock_guard<std::mutex> guard (m_mxNetwork);
+
+      EVENT event;
+      event.eEvent     = kEVENT_SEARCH;
+      event.wMethod    = wMethod;
+      event.pStore     = pStore;
+      event.twFabricIx = twFabricIx;
+      event.twHandle   = twQueryIx;
+      event.qwA        = eStage;
+      event.sText      = sText;
+      event.sData      = sData;
+
+      m_aEvent.push_back (std::move (event));
+   }
+}
+
+void WASM_NETWORK::Copresence (WASM_STORE* pStore, uint64_t twFabricIx, uint16_t wMethod, uint64_t qwA, uint64_t qwB, const std::string& sId, const std::string& sJson)
+{
+   if (pStore)
+   {
+      std::lock_guard<std::mutex> guard (m_mxNetwork);
+
+      EVENT event;
+      event.eEvent     = kEVENT_COPRESENCE;
+      event.wMethod    = wMethod;
+      event.pStore     = pStore;
+      event.twFabricIx = twFabricIx;
+      event.qwA        = qwA;
+      event.qwB        = qwB;
+      event.sText      = sId;
+      event.sData      = sJson;
 
       m_aEvent.push_back (std::move (event));
    }

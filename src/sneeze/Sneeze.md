@@ -57,10 +57,13 @@ services in order:
 ### Settings
 
 `ENGINE::CONFIG` holds what the engine remembers for the user: the developer
-guides and labels, the HUD switch, the movement speed, and the saved
-presentation defaults (`USER_DEFAULT`). The engine reads it from its own storage
-in `Initialize ()`; the host application passes nothing in. `GetConfig` copies it
-out, and `SetConfig` applies it and saves whatever changed.
+guides and labels, the HUD switch and what the user has chosen for the
+HUD (`HUD_CHOICE`, see `src/hud/Hud.md`), and the movement speed. The engine reads
+it from its own storage in `Initialize ()`; the host application passes nothing in.
+`GetConfig` copies it out, and `SetConfig` applies it and saves whatever changed.
+
+What the user has set for one primary fabric is the host's to keep. The engine asks
+for it with `ICONTEXT::OnPrimaryOpened`, below.
 
 It is kept in a silo with no container (see `Storage.md`), in
 `sAppDataPath/Sneeze/Engine/<user>/Storage/user.json`, where `<user>` is
@@ -71,9 +74,13 @@ what belongs to the device; nothing is kept there yet.
 |---|---|---|
 | `guides.body`, `guides.orbit` | `bGuides_Body`, `bGuides_Orbit` | false |
 | `labels.body` | `bLabels_Body` | true |
-| `hud.enabled` | `bHud` | false |
 | `movement.scale` | `fMoveScale` | 1 |
-| `defaults.ambient`, `.zoom`, `.spread`, `.timescale`, `.trail_length` | `Default` | not saved |
+| `hud.on` | `bHud` | true |
+| `hud.zoom`, `.width`, `.height` | `Hud.fZoom`, `.fExtentX`, `.fExtentY` | 1 |
+| `hud.column` | `Hud.bColumn` | false |
+| `hud.dialog` | `Hud.sDialog` | `"auto"` |
+| `hud.show.search`, `.quick`, `.drawer`, `.taskbar`, `.notices` | `Hud.bShow_Search` and so on | true |
+| `hud.sample` | `Hud.bSample` | false |
 
 ### Context Lifecycle
 
@@ -120,7 +127,17 @@ public:
 
 ## ICONTEXT
 
-Per-context host interface for inspector callbacks. Optional virtual callbacks
+Per-context host interface.
+
+`OnPrimaryOpened (FABRIC*, sUrl, USER_DEFAULT& User)` is called once for each
+primary fabric, when it has loaded and before any of it is shown, on a network
+thread. The host reads from the fabric's `MSF` what it is called and who it is from,
+and fills in `User` with what the user has set for it: ambient, zoom, spread, time
+scale, and trail length, each with a flag. Those come before what the fabric authors
+(`src/context/scene/Scene.md`). The fabric is null when it could not be loaded. The
+host copies what it needs and calls nothing that waits.
+
+The rest are for an inspector: optional virtual callbacks
 (default no-op) for NETWORK file, STORAGE silo, CONSOLE entry, and CONTAINER
 lifecycle notifications. `OnContainerCreated(CONTAINER*)` /
 `OnContainerDeleted(CONTAINER*)` fire when a container's resources open and

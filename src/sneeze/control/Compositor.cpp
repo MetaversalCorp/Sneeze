@@ -389,6 +389,22 @@ static constexpr int      LABEL_RASTER_BUDGET  = 8;
 static constexpr double   LABEL_ANGLE_MAX      = 1.5;     // radians above the view axis past which a disk's top has no place on screen
 static constexpr int      LABEL_TANGENT_PASSES = 3;       // refinements of a disk's top on an ellipsoid (see Labels_Build)
 
+// The compass (Compass_Build). Its size is a share of half the view's height at
+// its distance, so the zoom does not change it on screen. Seen as a full circle it
+// stands as far from the bottom as what the HUD has along an edge, or
+// COMPASS_MARGIN_PX with no HUD.
+// The distance is never less than COMPASS_PRECISION of the eye's from the
+// submit origin, below which the curves' points would be too coarse in float.
+static constexpr uint64_t COMPASS_KEY          = 1ull << 61;
+static constexpr double COMPASS_DISTANCE_M     = 1.0;
+static constexpr double COMPASS_PRECISION      = 1.0e-3;
+static constexpr double COMPASS_RADIUS         = 0.06;
+static constexpr double COMPASS_MARGIN_PX      = 16.0;    // times the display scale
+static constexpr double COMPASS_WIDTH_PX       = 2.0;
+static constexpr int    COMPASS_SEGMENTS       = 64;
+static const RGB        COMPASS_RING           = { 0.55f, 0.60f, 0.66f };
+static const RGB        COMPASS_NORTH          = { 0.90f, 0.16f, 0.10f };
+
 // A star is drawn only once its surface's texture has arrived, and is then never
 // hidden: its sphere is drawn at least STAR_MIN_PX across, so it shrinks with
 // distance down to a small dot and holds there. Being seen is not being a light
@@ -1625,6 +1641,22 @@ static DPOINT3 Spread_Point (NODE* pSomRoot, int64_t ttNow, double dSpread, cons
    Spread_Point_Container (pSomRoot, DMATRIX44::Identity (), DMATRIX44::Identity (), ttNow, dSpread, dp3Point, mTrue_Container, mSpread_Container, dContainer);
 
    return mSpread_Container * (mTrue_Container.Inverse () * dp3Point);
+}
+
+// A node's world transform: every ancestor's local TRS from the SOM root down to
+// it, for a node the walk may not have gathered a frame for (see FRAME_BUILD).
+static DMATRIX44 Node_World (NODE* pNode, int64_t ttNow, double dSpread)
+{
+   DMATRIX44 mWorld  = Node_LocalTRS (pNode, ttNow, dSpread);
+   NODE*     pParent = pNode->Parent ();
+
+   while (pParent)
+   {
+      mWorld  = Node_LocalTRS (pParent, ttNow, dSpread) * mWorld;
+      pParent = pParent->Parent ();
+   }
+
+   return mWorld;
 }
 
 // Strips scale and translation from a world transform, leaving the pure
@@ -4129,6 +4161,65 @@ static NODE* Body_Surface (NODE* pBody)
    return pSurface;
 }
 
+// Whether the eye is in a node's bound, which one it is in already keeps a
+// little beyond its edge. A surface is its body's: the atmosphere is part of
+// the place. dp3Eye is in world metres.
+static bool Bound_Holds (NODE* pNode, const DPOINT3& dp3Eye, int64_t ttNow, double dSpread, bool bInside)
+{
+   NODE* pBound  = (Node_CelestialType (pNode) == RMAP::MAP::MAP_OBJECT_CELESTIAL::MAP_OBJECT_TYPE_CELESTIAL_SURFACE  &&  pNode->Parent ()) ? pNode->Parent () : pNode;
+   bool  bResult = false;
+
+   RMAP::MAP::MAP_OBJECT*    pObj = pBound->Map_Object ();
+   RMAP::MAP::MAP_OBJECT_POD Pod;
+
+   pObj->GetPOD (Pod);
+
+   const double* d3Max = Pod.Bound.d3Max;
+
+   if (d3Max[0] > 0.0)
+   {
+      DMATRIX44 mBound = Node_World (pBound, ttNow, dSpread);
+      DPOINT3   dp3At  = mBound.Inverse () * dp3Eye;
+      double    dSlack = bInside ? 1.05 : 1.0;
+
+      if (Bound_IsSemiAxes (pObj, Pod))
+      {
+         DDIAGONAL3 dd3Axes = Bound_Semi_Axes (d3Max);
+         double     dX      = dp3At.dX / dd3Axes.dX;
+         double     dY      = dp3At.dY / dd3Axes.dY;
+         double     dZ      = dp3At.dZ / dd3Axes.dZ;
+
+         bResult = (dX * dX + dY * dY + dZ * dZ <= dSlack * dSlack);
+      }
+      else
+      {
+         double dMargin = (dSlack - 1.0) * d3Max[2];
+
+         bResult = std::abs (dp3At.dX) <= 0.5 * dSlack * d3Max[0]  &&  std::abs (dp3At.dY) <= 0.5 * dSlack * d3Max[1]  &&  dp3At.dZ >= -dMargin  &&  dp3At.dZ <= d3Max[2] + dMargin;
+      }
+   }
+
+   return bResult;
+}
+
+// Which of the fabrics that do something for the browser the user is inside. The
+// primary always counts. Caller holds the live lock.
+static void Fabric_Inside (SCENE* pScene, const DPOINT3& dp3Eye, int64_t ttNow, double dSpread)
+{
+   for (FABRIC* pFabric : pScene->Fabric_Registered ())
+   {
+      bool  bWas    = pFabric->IsInside ();
+      bool  bInside = (pFabric == pScene->Fabric_Primary ());
+      NODE* apNode[2] = { pFabric->Node_Attach (), pFabric->Node_Root () };
+
+      for (NODE* pNode : apNode)
+         bInside = bInside  ||  (pNode  &&  pNode->Map_Object ()  &&  Bound_Holds (pNode, dp3Eye, ttNow, dSpread, bWas));
+
+      if (bInside != bWas)
+         pFabric->Inside (bInside);
+   }
+}
+
 static void View_Root_Radii (VIEWPORT::VIEW& View, const std::vector<FRAME_BUILD>& aFrameBuild, const FRAME_BUILD* pRoot)
 {
    double      dSurfaceRadius = 0.0;                      // surface (the surface child's Radius ())
@@ -5195,6 +5286,69 @@ static bool View_Geodetic (const VIEWPORT::VIEW& View, const DVECTOR3& dv3Body, 
    return bResult;
 }
 
+// A level ring that stays in the same place in the view and turns under it: a
+// red needle toward north, and a tick at each of the other three
+// points. Inside a body north is toward its pole, along the ground; elsewhere,
+// and where the pole is straight up or down, it is the up frame's +Y. dBottom is
+// where its lowest point is on screen: 0 is the middle of the view, 1 the bottom.
+static void Compass_Build (const VIEWPORT::VIEW& View, bool bBody, const CAMERA_DATA& Camera, const DPOINT3& dp3Eye, const DPOINT3& dp3Submit, double dPixelPerRad, double dBottom, std::vector<CURVE_DATA>& aCurve_Data)
+{
+   DVECTOR3 dv3Up    = View.m_dm33Frame.Column (2);
+   DVECTOR3 dv3North = View.m_dm33Frame.Column (1);
+
+   if (bBody  &&  View.m_qwRootBody != 0)
+   {
+      DVECTOR3 dv3Pole  = View.m_dm33RootSurface.Column (2);
+      DVECTOR3 dv3Level = dv3Pole - dv3Up * dv3Pole.Dot (dv3Up);
+
+      if (dv3Level.Length () > 1.0e-3)
+         dv3North = dv3Level.Unit ();
+   }
+
+   DVECTOR3 dv3East    = dv3North.Cross (dv3Up);
+   DVECTOR3 dv3Forward = Vec3_Unit (Camera.dv3Direction, { 1.0, 0.0, 0.0 });
+   DVECTOR3 dv3Screen  = Camera_ScreenUp (Camera.dv3Direction, Camera.dv3Up);
+   double   dDistance  = std::max (COMPASS_DISTANCE_M, dp3Eye.Distance (dp3Submit) * COMPASS_PRECISION);
+   double   dHalf      = dDistance * std::tan (0.5 * static_cast<double> (Camera.fFovY));
+   double   dRadius    = dHalf * COMPASS_RADIUS;
+   double   dDrop      = dBottom - COMPASS_RADIUS;
+   uint64_t qwSlot     = 0;
+
+   std::vector<std::pair<double, double>> aRing;
+
+   for (int n = 0; n <= COMPASS_SEGMENTS; n++)
+      aRing.push_back ({ std::sin (TWO_PI * n / COMPASS_SEGMENTS), std::cos (TWO_PI * n / COMPASS_SEGMENTS) });
+
+   // The center keeps its place on screen, so the ring turns about it. Seen from
+   // straight above, a full circle, its lowest point is at dBottom.
+   DPOINT3 dp3Center = dp3Eye + dv3Forward * dDistance - dv3Screen * (dHalf * dDrop);
+
+   // Points are in the ring's plane, east and north, as shares of its radius.
+   auto fnPush = [&] (const std::vector<std::pair<double, double>>& aPoint, const RGB& rgbColor)
+   {
+      CURVE_DATA Curve_Data;
+      Curve_Data.qwKey    = COMPASS_KEY | qwSlot++;
+      Curve_Data.rgbColor = rgbColor;
+
+      for (const std::pair<double, double>& Point : aPoint)
+      {
+         CURVE_POINT Curve_Point;
+         Curve_Point.dp3Position = Submit_Relative (dp3Submit, dp3Center + dv3East * (Point.first * dRadius) + dv3North * (Point.second * dRadius));
+         Curve_Point.fRadius     = static_cast<float> (0.5 * COMPASS_WIDTH_PX * dDistance / dPixelPerRad);
+         Curve_Data.aPoints.push_back (Curve_Point);
+      }
+
+      aCurve_Data.push_back (std::move (Curve_Data));
+   };
+
+   fnPush (aRing, COMPASS_RING);
+   fnPush ({ {  0.80,  0.00 }, {  1.00,  0.00 } }, COMPASS_RING);
+   fnPush ({ { -0.80,  0.00 }, { -1.00,  0.00 } }, COMPASS_RING);
+   fnPush ({ {  0.00, -0.80 }, {  0.00, -1.00 } }, COMPASS_RING);
+   fnPush ({ {  0.00,  0.00 }, {  0.00,  1.00 } }, COMPASS_NORTH);
+   fnPush ({ { -0.14,  0.70 }, {  0.00,  1.00 }, {  0.14,  0.70 } }, COMPASS_NORTH);
+}
+
 // Place the free-fly eye on an absolute pose (true world metres, quaternion
 // that turns +X onto the look). The eye is set against the world origin and
 // the next frame re-roots it. Roll is discarded.
@@ -5474,6 +5628,8 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
             rState.m_dCull_Terrestrial = TERRESTRIAL_LOAD_ANGULAR_RATIO;
 
          TraverseNode (pSomRoot, rootFrame, ttNow, dSpread, pEngine, aSphereBuild, aTrail_Build, aGuide_Build, aLightBuild, aBoxBuild, aPanelBuild, aModelBuild, aRingBuild, aBoundBuild, aFrameBuild, aLabel_Build, aCutBuild, dMaxReach, dp3EyeMetre, PROXIMITY_LOAD_ANGULAR_RATIO, 1.0 / dPixelPerRad, rState.m_dCull_Terrestrial, aExpand, aCollapse, bGuides_Body, bGuides_Orbit, bLabels_Body, rState.m_mapExtent);
+
+         Fabric_Inside (pScene, dp3EyeMetre, ttNow, dSpread);
 
          Cull_Terrestrial_Adjust (rState.m_dCull_Terrestrial, Terrestrial_Count (pSomRoot));
       }
@@ -5851,6 +6007,13 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
          }
          else
             Surface_Cache.aGuide.clear ();
+      }
+
+      if (pViewport->Compass ())
+      {
+         double dInset = pViewport->Hud () ? pViewport->Hud ()->Inset (nH, pViewport->DisplayScale ()) : COMPASS_MARGIN_PX * pViewport->DisplayScale ();
+
+         Compass_Build (View, Up.bBody, Camera, dp3Eye, dp3Submit, dPixelPerRad, 1.0 - (2.0 * dInset + COMPASS_WIDTH_PX) / nH, aCurve_Data);
       }
 
       // A ring is drawn once its outer diameter passes SPHERE_MIN_PX (and
@@ -6241,10 +6404,26 @@ void AGENT::COMPOSITOR::Execute_Render (JOB_COMPOSITOR* pJob_Compositor)
          dLoadElapsed = static_cast<double> (DEP::Performance_Now (pFabric_Root->Performance_Origin_Steady ())) / 10000000.0;
       pRenderer->LoadElapsed (dLoadElapsed);
 
-      if (pViewport->Hud ())
-         pViewport->Hud ()->Update (Config.bHud, nW, nH, pViewport->DisplayScale ());
+      HUD::EVENT     Event;
+      nlohmann::json jSearch;
+      nlohmann::json jCopresence;
 
-      pRenderer->Hud (Config.bHud ? pViewport->Hud () : nullptr);
+      while (pViewport->Hud ()  &&  pViewport->Hud ()->Scene_Take (Event))
+      {
+         if (pScene)
+            pScene->Hud_Event (Event.sId, Event.jValue);
+      }
+
+      if (pScene  &&  pViewport->Hud ()  &&  pScene->Search_Update (jSearch))
+         pViewport->Hud ()->Content ("search", jSearch);
+
+      // With or without a HUD, since the fabrics are told either way.
+      if (pScene  &&  pScene->Copresence_Update (jCopresence)  &&  pViewport->Hud ())
+         pViewport->Hud ()->Content ("copresence", jCopresence);
+
+      bool bHud = pViewport->Hud ()  &&  pViewport->Hud ()->Update (Config.bHud, nW, nH, pViewport->DisplayScale ());
+
+      pRenderer->Hud (bHud ? pViewport->Hud () : nullptr);
 
       pRenderer->BeginFrame ();
       pRenderer->SubmitSpheres (aSphere_Data);

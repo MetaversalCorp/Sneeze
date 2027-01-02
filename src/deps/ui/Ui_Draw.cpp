@@ -14,6 +14,14 @@
 
 #include "ui/Ui_Draw.h"
 
+#include <Image.h>
+
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+
+static constexpr int IMAGE_SIZE_MAX = 1024;
+
 using namespace SNEEZE::DEP;
 
 UI_DRAW::UI_DRAW () :
@@ -171,12 +179,35 @@ int UI_DRAW::Image_Index (Rml::TextureHandle hTexture)
    return nResult;
 }
 
+// An image the host has saved, named by its path after "file:", which also
+// keeps RmlUi from taking the path for one relative to the document. No other
+// source is read.
 Rml::TextureHandle UI_DRAW::LoadTexture (Rml::Vector2i& vDimensions, const Rml::String& sSource)
 {
-   (void) vDimensions;
-   (void) sSource;
+   Rml::TextureHandle hResult = 0;
 
-   return 0;
+   if (sSource.compare (0, 5, "file:") == 0)
+   {
+      std::ifstream        file (std::filesystem::u8path (sSource.substr (5)), std::ios::binary);
+      std::vector<uint8_t> aFile ((std::istreambuf_iterator<char> (file)), std::istreambuf_iterator<char> ());
+      std::vector<uint8_t> aPixel;
+      int                  nWidth  = 0;
+      int                  nHeight = 0;
+
+      if (IMAGE::Decode (aFile, nWidth, nHeight, aPixel)  &&  nWidth > 0  &&  nHeight > 0  &&  nWidth <= IMAGE_SIZE_MAX  &&  nHeight <= IMAGE_SIZE_MAX)
+      {
+         for (size_t n = 0; n < aPixel.size (); n += 4)
+         {
+            for (size_t nChannel = 0; nChannel < 3; nChannel++)
+               aPixel[n + nChannel] = static_cast<uint8_t> (aPixel[n + nChannel] * aPixel[n + 3] / 255);
+         }
+
+         vDimensions = Rml::Vector2i (nWidth, nHeight);
+         hResult     = GenerateTexture (Rml::Span<const Rml::byte> (aPixel.data (), aPixel.size ()), vDimensions);
+      }
+   }
+
+   return hResult;
 }
 
 Rml::TextureHandle UI_DRAW::GenerateTexture (Rml::Span<const Rml::byte> aSource, Rml::Vector2i vDimensions)

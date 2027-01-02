@@ -14,6 +14,8 @@
 
 #include <jwt-cpp/traits/nlohmann-json/defaults.h>
 
+#include "scene/UrlResolve.h"
+
 using namespace SNEEZE;
 
 using MODULE  = MSF::MODULE;
@@ -25,6 +27,11 @@ using MODULE  = MSF::MODULE;
 #define MSF_KEY_SUCCESSOR    "sSuccessor"
 #define MSF_KEY_SERVICES     "Services"
 #define MSF_KEY_MODULES      "Modules"
+
+#define MSF_KEY_APPLICATION             "Application"
+#define MSF_KEY_APPLICATION_NAME        "sName"
+#define MSF_KEY_APPLICATION_ICON        "sIcon"
+#define MSF_KEY_APPLICATION_LOGO        "sLogo"
 #define MODULE_KEY_URL       "sUrl"
 #define MODULE_KEY_HASH      "sHash"
 
@@ -56,6 +63,7 @@ bool MSF::Parse (const std::string& sJws, const std::string& sUrl)
    bool bResult = false;
 
    m_pJson_Payload         = nlohmann::json ();
+   m_sUrl                  = sUrl;
    m_sAlgorithm.clear ();
    m_sFingerprint.clear ();
    m_sOrganization.clear ();
@@ -449,10 +457,50 @@ void MSF::Successor (const std::string& sSuccessor)
 std::string MSF::Successor () const
 {
    std::string sResult;
-   if (m_pJson_Payload.is_object ()  &&  m_pJson_Payload.contains (MSF_KEY_SUCCESSOR))
+   if (m_pJson_Payload.is_object ()  &&  m_pJson_Payload.contains (MSF_KEY_SUCCESSOR)  &&  m_pJson_Payload[MSF_KEY_SUCCESSOR].is_string ())
       sResult = m_pJson_Payload[MSF_KEY_SUCCESSOR].get<std::string> ();
    return sResult;
 }
+
+// ---------------------------------------------------------------------------
+// Application
+// ---------------------------------------------------------------------------
+
+// Anything but text there is the same as nothing there.
+std::string MSF::Application_Text (const char* szKey) const
+{
+   std::string sResult;
+
+   if (m_pJson_Payload.is_object ()  &&  m_pJson_Payload.contains (MSF_KEY_APPLICATION)  &&  m_pJson_Payload[MSF_KEY_APPLICATION].is_object ())
+   {
+      const nlohmann::json& jApplication = m_pJson_Payload[MSF_KEY_APPLICATION];
+
+      if (jApplication.contains (szKey)  &&  jApplication[szKey].is_string ())
+         sResult = jApplication[szKey].get<std::string> ();
+   }
+
+   return sResult;
+}
+
+std::string MSF::Application_Url (const char* szKey) const
+{
+   std::string sReference = Application_Text (szKey);
+   std::string sResult;
+
+   if (!sReference.empty ())
+   {
+      sResult = UrlResolve::Resolve (m_sUrl, sReference);
+
+      if (UrlResolve::IsLocal_From_Remote (m_sUrl, sResult))
+         sResult.clear ();
+   }
+
+   return sResult;
+}
+
+std::string MSF::Application_Name () const { return Application_Text (MSF_KEY_APPLICATION_NAME); }
+std::string MSF::Application_Icon () const { return Application_Url  (MSF_KEY_APPLICATION_ICON); }
+std::string MSF::Application_Logo () const { return Application_Url  (MSF_KEY_APPLICATION_LOGO); }
 
 // ---------------------------------------------------------------------------
 // Services

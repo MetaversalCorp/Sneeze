@@ -68,6 +68,7 @@ namespace
       { "ew-resize",   kCURSOR_RESIZE_X, },
       { "ns-resize",   kCURSOR_RESIZE_Y, },
       { "nwse-resize", kCURSOR_RESIZE,   },
+      { "nesw-resize", kCURSOR_RESIZE_UP, },
       { "resize",      kCURSOR_RESIZE,   },
       { "wait",        kCURSOR_WAIT,     },
       { "not-allowed", kCURSOR_REFUSE,   },

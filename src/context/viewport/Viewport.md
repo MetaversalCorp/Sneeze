@@ -58,7 +58,8 @@ Owned by CONTEXT. pImpl pattern.
   `Deactivate`/`Activate` (a tab switch) and the viewport is not. The compositor resets it when the `SCENE*` changes (see
   Control.md).
 - HUD: `Hud (HUD*)` / `Hud ()`, what is drawn over the scene while
-  `ENGINE::CONFIG::bHud` is on. The host owns it, hands it over before
+  `ENGINE::CONFIG::bHud` is on, or while the host has something open in it. The
+  host owns it, hands it over before
   `Activate`, and keeps it until the context has closed; none by default. Handing
   it over closes whatever is open in it (see `src/hud/Hud.md`).
 - Desktop: `Desktop (DESKTOP*)`, where the renderer goes when the viewport is done
@@ -168,17 +169,17 @@ any thread (one mutex) and read by the compositor every frame:
 | `Spread (float)` / `Spread ()` | [`SPREAD_MIN`, `SPREAD_MAX`] = [0.1, 1] | Celestial spread; pulls celestial systems toward their parents (`Control.md` "Celestial spread"). |
 | `TimeScale (float)` / `TimeScale ()` | any finite value | Simulated seconds per real second; 0 freezes, negative runs backward. |
 | `TrailLength (float)` / `TrailLength ()` | [`TRAIL_LENGTH_MIN`, `TRAIL_LENGTH_MAX`] = [0, 1] | Share of a full orbit each orbit trail covers; 0 draws no trails (`Control.md` "Orbit trails"). |
+| `Compass (bool)` / `Compass ()` | off until the host turns it on | A compass in the scene (`Control.md` "Compass"). No fabric sets it. |
 | `Time_Reset ()` / `Time (int64_t)` / `Time ()` | | The simulation clock in ticks (1/64 s of TT since J2000.0, the timeline the celestial data is stated on). `Time_Reset` sets it to the wall clock, converting UTC to TT with a table of the leap seconds since 2000; `Time (ttNow)` sets it to a given instant; `Time ()` advances it from there by the elapsed real time times the time scale. |
 | `Time_Parse (sTime, ttTime)` / `Time_Format (ttTime)` | static | ISO-8601 UTC (`"2027-01-01T00:00:00Z"`, optional fraction, trailing `Z` required) to and from clock ticks, through the same leap-second table. `Time_Format` writes whole seconds. |
 
 The setters clamp to the range and ignore non-finite values. Changing the time
 scale rebases the clock at the current simulated time, so the clock never jumps.
-`SCENE::Primary_Apply` seeds all of them on every primary-fabric load: the
-ambient from the resolved `Primary.Ambient`, the zoom from `Primary.Camera`,
-spread, time scale and trail length from `Primary.Celestial`, each falling back
-to the user's saved default and then the built-in one, and a clock reset
-(`Scene.md`). A host's Settings sliders read them when shown and write them on
-change. The compositor copies `Time ()` into the public `m_ttNow` once per
+`SCENE::Primary_Apply` seeds all of them but the compass on every primary-fabric load: each is what
+the user has set for that primary, else what the fabric authors (the ambient from
+the resolved `Primary.Ambient`, the zoom from `Primary.Camera`, spread, time scale
+and trail length from `Primary.Celestial`), else the built-in one; and the clock is
+reset (`Scene.md`). A host's sliders read them when shown and write them on change. The compositor copies `Time ()` into the public `m_ttNow` once per
 frame so every reader in that frame sees the same instant.
 
 `DisplayScale (float)` / `DisplayScale ()` is the display's physical pixels per

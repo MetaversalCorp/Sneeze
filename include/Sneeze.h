@@ -83,14 +83,42 @@ namespace SNEEZE
    };
 
    // ------------------------------------------------------------------------
+   // USER_DEFAULT -- the presentation values the user has set for one primary
+   // fabric. They come before what the fabric authors. A value whose flag is
+   // false has not been set: it is the fabric's, else the engine's built-in
+   // default.
+   // ------------------------------------------------------------------------
+
+   struct USER_DEFAULT
+   {
+      bool  bAmbient     = false;
+      float fAmbient     = 0.0f;
+      bool  bZoom        = false;
+      float fZoom        = 0.0f;
+      bool  bSpread      = false;
+      float fSpread      = 0.0f;
+      bool  bTimeScale   = false;
+      float fTimeScale   = 0.0f;
+      bool  bTrailLength = false;
+      float fTrailLength = 0.0f;
+   };
+
+   // ------------------------------------------------------------------------
    // ICONTEXT -- per-context session interface.
-   // Passed to ENGINE::Context_Open(). Inspector callbacks only.
+   // Passed to ENGINE::Context_Open(). What the primary fabric is, and the
+   // inspector's callbacks.
    // ------------------------------------------------------------------------
 
    class ICONTEXT
    {
    public:
       virtual ~ICONTEXT () = default;
+
+      // The context's primary fabric has loaded, and nothing of it is shown yet.
+      // The host fills in User with what the user has set for it. The fabric is
+      // null when it could not be loaded. Called on a network thread: the host
+      // copies what it needs, and calls nothing that waits.
+      virtual void OnPrimaryOpened        (FABRIC*, const std::string& sUrl, USER_DEFAULT& User) {}
 
       virtual void OnContainerCreated     (CONTAINER*) {}
       virtual void OnContainerDeleted     (CONTAINER*) {}
@@ -136,21 +164,21 @@ namespace SNEEZE
    class ENGINE
    {
    public:
-      // The user's preferred presentation values, used when a primary fabric
-      // does not author its own. A value whose flag is false falls back to the
-      // engine's built-in default.
-      struct USER_DEFAULT
+      // What the user has chosen for the HUD, whichever skin it has. An item that
+      // is not always shown waits for the main menu.
+      struct HUD_CHOICE
       {
-         bool                          bAmbient     = false;
-         float                         fAmbient     = 0.0f;
-         bool                          bZoom        = false;
-         float                         fZoom        = 0.0f;
-         bool                          bSpread      = false;
-         float                         fSpread      = 0.0f;
-         bool                          bTimeScale   = false;
-         float                         fTimeScale   = 0.0f;
-         bool                          bTrailLength = false;
-         float                         fTrailLength = 0.0f;
+         float                         fZoom        = 1.0f;    // HUD::ZOOM_MIN to ZOOM_MAX
+         float                         fExtentX     = 1.0f;    // HUD::EXTENT_MIN to EXTENT_MAX
+         float                         fExtentY     = 1.0f;
+         bool                          bColumn      = false;   // True = The taskbar is a column, False = A nub that opens into one
+         std::string                   sDialog      = "auto";  // How a window arranges its pages: auto, tabs, tiles, or list
+         bool                          bShow_Search  = true;   // True = Always shown, False = Only with the main menu
+         bool                          bShow_Quick   = true;
+         bool                          bShow_Drawer  = true;
+         bool                          bShow_Taskbar = true;
+         bool                          bShow_Notices = true;   // True = Shown while the main menu is closed, False = Never
+         bool                          bSample       = false;  // True = Made-up content stands in for what fabrics will supply, False = None of it
       };
 
       // The user's settings for the engine. The engine keeps them in its own
@@ -160,9 +188,9 @@ namespace SNEEZE
          bool                          bGuides_Body  = false;  // True = Draw body guides (axes, equator, meridians, barycenter line) around bodies, False = Hides them
          bool                          bGuides_Orbit = false;  // True = Draw orbit guides (major and minor axes, focus +Y, normal) for a star system's children, False = Hides them
          bool                          bLabels_Body  = true;   // True = Draw each body's name over a short tick above it, False = Hides them
-         bool                          bHud          = false;  // True = Draw the HUD over the scene of each viewport that has one, False = Hides it
+         bool                          bHud          = true;   // True = Draw the HUD over the scene of each viewport that has one, False = Hides it, except for what the host opens in it
          float                         fMoveScale    = 1.0f;   // Key travel multiplier. The host passes it to each viewport (VIEWPORT::Input_MoveScale)
-         USER_DEFAULT                  Default;
+         HUD_CHOICE                    Hud;
       };
 
    public:

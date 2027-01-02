@@ -84,7 +84,8 @@ namespace SNEEZE
       kCURSOR_CROSS,
       kCURSOR_RESIZE_X,
       kCURSOR_RESIZE_Y,
-      kCURSOR_RESIZE,
+      kCURSOR_RESIZE,            // toward the bottom right
+      kCURSOR_RESIZE_UP,         // toward the top right
       kCURSOR_WAIT,
       kCURSOR_REFUSE,
    };

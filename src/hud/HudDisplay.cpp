@@ -442,9 +442,10 @@ void HUD::DISPLAY::Panel_Place ()
 }
 
 // In the lower right corner of the HUD's rectangle, turning about its own Z,
-// which leans toward the camera.
+// which leans toward the camera. It is a sample, and shown with the others.
 void HUD::DISPLAY::Object_Place ()
 {
+   bool  bSample = m_pHud->IsSample ();
    int   nWidth  = m_pPicture ? m_Panel.nWidth  : m_nWidth;
    int   nHeight = m_pPicture ? m_Panel.nHeight : m_nHeight;
    float fY      = -(Pixel_Size (OBJECT_DISTANCE) * static_cast<float> (nWidth)  * 0.5f - OBJECT_MARGIN - OBJECT_REACH);
@@ -461,13 +462,16 @@ void HUD::DISPLAY::Object_Place ()
        fCos_Tilt * fCos,        fSin, -fSin_Tilt * fCos,        0.0f,
       -fCos_Tilt * fSin,        fCos,  fSin_Tilt * fSin,        0.0f,
        fSin_Tilt * OBJECT_SIZE, 0.0f,  fCos_Tilt * OBJECT_SIZE, 0.0f,
-       OBJECT_DISTANCE,         fY,    fZ,                      1.0f,
+       bSample ? OBJECT_DISTANCE : -OBJECT_DISTANCE, fY, fZ,    1.0f,     // behind the camera when it is not shown
    };
 
    anariSetParameter (m_pDevice, m_pInstance_Object, "transform", ANARI_FLOAT32_MAT4, afTransform);
    anariCommitParameters (m_pDevice, m_pInstance_Object);
 
-   Object_Outline (afTransform);
+   if (bSample)
+      Object_Outline (afTransform);
+   else
+      m_pHud->Solid ({});
 }
 
 // Tells the HUD where the object is on screen: the convex outline of its eight

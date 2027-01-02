@@ -80,7 +80,10 @@ namespace
       { "Chain",       ".chain",                      nullptr,             },
       { "Crumb",       ".crumb",                      nullptr,             },
       { "Button",      ".button",                     nullptr,             },
+      { "Pill",        ".pill",                       nullptr,             },
+      { "Live",        ".button.live",                nullptr,             },
       { "Alert",       ".button.alert",               nullptr,             },
+      { "Idle",        ".button.idle",                nullptr,             },
       { "Help",        ".button.help",                nullptr,             },
       { "Title",       ".title",                      nullptr,             },
       { "Owner",       ".owner",                      nullptr,             },
@@ -105,6 +108,7 @@ namespace
       { "Swatch",      ".swatch",                     nullptr,             },
       { "Key",         ".key",                        nullptr,             },
       { "Badge",       ".badge",                      nullptr,             },
+      { "Dot",         ".dot",                        nullptr,             },
       { "Line",        ".line",                       nullptr,             },
       { "Scroll",      "scrollbarvertical sliderbar", nullptr,             },
       { "Outline",     ".corner",                     nullptr,             },
@@ -123,6 +127,7 @@ namespace
       { "Focus",    ":focus",    },
       { "On",       ".on",       },
       { "Disabled", ".disabled", },
+      { "Pending",  ".pending",  },
    };
 
    const char* const s_aszEdge[] = { "top", "bottom", "left", "right", };

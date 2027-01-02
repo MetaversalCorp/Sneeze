@@ -207,6 +207,18 @@ When you clear in A, A stamps the timestamp under **its own** primary fabric's c
 
 This is exactly the web-consistent answer, and it is correct: you cleared the fabric *you* were standing in, along with your live view of what it had loaded — you did not reach across and clear someone else's primary site just because it happened to be embedded in yours. It is a deliberate scoping decision, not an oversight.
 
+## How Long a Cached Reply Lasts
+
+The engine's own files (fabrics, modules, textures, models) are used from the cache until it is cleared. A WASM module's `GET` is a question as often as it is a file, so it follows the server instead: `REQUEST::bExpire`, which `WASM_NETWORK` sets, uses a cached reply again only for as long as the reply's own headers allow.
+
+- `Cache-Control: max-age` counts from when the reply arrived, less its `Age`. `no-store` and `no-cache` mean not at all. `Expires` is read when there is no `max-age`. A reply with none of these is not used again.
+- The moment it ends is kept with the asset as `sFreshUntil`, in the same form as `sCreatedAt`. A sidecar without it counts as expired.
+- A request that carries a hash ignores all this, since bytes that match a hash cannot go stale.
+
+**An error is never used again, whoever asks.** A module's request keeps a 404 or a 429 with its body (`bAnyStatus`), but the next open of that URL asks the server.
+
+An expired reply is dropped when something asks for it again, not before. `FILE::Attach` does not fetch, so the inspector can still read one. A file that was closed on an earlier fetch keeps the status and times it got, and is not told about later ones.
+
 ## Request Deduplication
 
 Multiple callers opening the same URL share a single ASSET — even across different `CACHE`s and now across different contexts, because assets are keyed by disk pathname in the single engine-wide `NETWORK`. Each caller gets its own FILE handle. All listeners are notified when the fetch resolves. (This global dedup is also what eliminates two tabs writing the same on-disk cache file concurrently.)

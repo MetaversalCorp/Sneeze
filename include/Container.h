@@ -122,6 +122,11 @@ namespace SNEEZE
 #endif
       void               Pointer_Notify (uint64_t twFabricIx, const std::string& sId);
 
+      // Queues a search notification for a fabric's modules. wMethod is the
+      // ABI's: a query, one that is no longer wanted, or an action of a result.
+      void               Search_Notify  (uint64_t twFabricIx, uint16_t wMethod, uint64_t twQueryIx, uint64_t eStage, const std::string& sText, const std::string& sData);
+      void               Copresence_Notify (uint64_t twFabricIx, uint16_t wMethod, uint64_t qwA, uint64_t qwB, const std::string& sId, const std::string& sJson);
+
       const std::string& Path_Permanent_Org () const;
       const std::string& Path_Temporary_Org () const;
       const std::string& Path_Permanent_All () const;

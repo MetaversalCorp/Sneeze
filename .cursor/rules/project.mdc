@@ -104,6 +104,7 @@ Each module has a `*.md` file with its own documentation. **Read these when you 
 | `src/sneeze/storage/` | `Storage.md` | Engine-singleton persistent JSON document storage (STORAGE, SILO, UNIT) |
 | `src/sneeze/resource/` | `Resource.md` | Engine-singleton resource manager: the compositor asks per frame, files become shared textures/models/3D Tiles (RESOURCE_MANAGER, RESOURCE, RESOURCE_HOLD, TILESET) |
 | `src/context/scene/` | `Scene.md` | Scene Object Model (SCENE, FABRIC, NODE, MAP_OBJECT) |
+| `src/context/scene/` | `Search.md` | Search: why it works as it does, the API and the form of results, and what is open |
 | `src/context/viewport/` | `Viewport.md` | Rendering pipeline + camera (VIEWPORT, DESKTOP, RENDERER, ANARI, VIEW) |
 | `src/hud/` | `Hud.md` | What a tab shows over its scene, drawn in the same frame (HUD, HUD::CONTENT, HUD::SKIN, HUD::DISPLAY) |
 | `src/context/msf/` | `MsfFile.md` | MSF/JWS signing, verification, trust model (MSF, CHAIN) |
@@ -203,8 +204,6 @@ The "clear cache and reload" feature for the multi-origin browser. Code complete
 **The 5-failure NetworkTest cluster - RESOLVED as faulty tests (not an engine bug).** Root cause: `FILE`'s `IsReady`/`IsServedFromCache`/`IsHashed`/`Hash`/`ReadData` read **snapshot** fields populated only by `SnapshotFinal()`, which runs inside the **async** `Fetch_Complete`. A cached/ready re-open deliberately routes through an async notify-only `ASSET_FETCH` job and transiently sets the asset to `FETCHING`. Test 9 Phase 2 and Test 14 asserted on those accessors *synchronously* after `File_Open`, before the callback. Fix: add `listener.WaitFor(15000)` before the assertions (the contract every passing test already follows). One line added to each. -> 71/71.
 
 **Files touched (Item 2):** `src/sneeze/network/Network.{h,cpp}`, `Cache.cpp`, `Asset.cpp`, `File.cpp`; `include/Network.h` (`Reset(sKey)`, `Initialize(sPath_Root)`); `include/Context.h` + `src/context/Context.cpp` (`Key_Reset`, `Reset`, `m_sKey_Reset`, `bReset` wiring); `src/sneeze/Engine.cpp` (`m_sPath_Root`, pass to `NETWORK::Initialize`); `tests/NetworkTest.cpp` (timestamp-flow + the two async waits). `src/sneeze/network/Network.md` fully reconciled (architecture block, file-lifecycle, disk-storage, thread-safety/lock-ordering, files table, "Clearing the Cache" prose). `docs/` wiki NOT touched (Item 5).
-
-**Unrelated note:** `Context.cpp::Container_Open` has an intentional, temporary `CID.eTrust = kTRUST_EXPIRED;` line (Dean confirmed deliberate; `eTrust` is not part of `Key_All()` so it does not affect reset keying or the cache path).
 
 ### Item 3 detail - GLB / glTF files (DONE)
 
@@ -348,7 +347,7 @@ Refs below are copied from `deps/dependencies.json` (the authoritative source - 
 | FreeType | VER-2-13-3 (tag) | Font rasterization (dep of RmlUi) |
 | fastgltf | v0.9.0 (tag) | glTF/GLB parser (C++17, static lib) |
 | libwebp | v1.5.0 (tag) | WebP image decoder (clone/install dir is `webp`) |
-| SneezeSDK | v0.3.0 (tag, Metaversal) | Wasm guest SDK C headers (header-only) |
+| SneezeSDK | 2c3bfa9... (commit, Metaversal) | Wasm guest SDK C headers (header-only) |
 | asio | asio-1-30-2 (tag) | Standalone networking (used directly by NETWORK's SOCKET; also dep of socketio/RMAP) |
 | websocketpp | 0.8.2 (tag) | WebSocket client on asio (used directly by NETWORK's SOCKET; also dep of socketio/RMAP) |
 | socket.io-client-cpp | 3b7be7e... (commit) | Socket.IO client (dep of RMAP) |
@@ -372,7 +371,7 @@ Build-time tools required: CMake 3.20+, C++17 compiler, Rust/Cargo (Wasmtime), P
 
 ## Test Suites
 
-All suites compiled into a single `SneezeTest` executable. Suite flags: `--wasm`, `--chrono`, `--spv`, `--xr`, `--net`, `--ui`, `--capture`, `--compute`, `--vox`, `--jws`, `--network`, `--storage`, `--console`, `--gltf`, `--tileset`, `--url`, `--local`, `--camera`. No flags = run all. `--help` lists suites. The `--chrono` suite (`tests/ChronoTest.cpp`, WASM-gated) unit-tests the host clock/civil logic (`src/deps/wasm/Chrono.*`) behind the guest CHRONO/PERFORMANCE facades and the `WASM_TIMERS` scheduler (arm/claim/complete/clear/drain) directly, with no WASM store.
+All suites compiled into a single `SneezeTest` executable. Suite flags: `--wasm`, `--chrono`, `--spv`, `--xr`, `--net`, `--ui`, `--capture`, `--compute`, `--vox`, `--jws`, `--network`, `--cache`, `--storage`, `--console`, `--gltf`, `--tileset`, `--url`, `--local`, `--search`, `--copresence`, `--camera`. No flags = run all. `--help` lists suites. The `--chrono` suite (`tests/ChronoTest.cpp`, WASM-gated) unit-tests the host clock/civil logic (`src/deps/wasm/Chrono.*`) behind the guest CHRONO/PERFORMANCE facades and the `WASM_TIMERS` scheduler (arm/claim/complete/clear/drain) directly, with no WASM store.
 
 The JWS suite resolves its certs directory at build time via the `SNEEZE_TEST_CERTS_DIR` compile definition (CMake `target_compile_definitions`, default `tests/certs`, overridable by `argv[1]`), so `--jws` passes from any working directory. The CMake-generated `Sneeze.sln` carries the define; the hand-maintained `msvc/` project does not. `--url` covers URL resolve, `IsFile`, and `IsLocal_From_Remote`. `--local` covers `LOCAL_SCOPE` (folder sandbox, re-read, concurrent reads).
 

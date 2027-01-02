@@ -28,6 +28,8 @@ namespace SNEEZE
    class NETWORK;
    class SCENE;
    class FABRIC;
+   class SEARCH;
+   class COPRESENCE;
 
    // Forward declarations: defined in Viewport.h and Resource.h
    struct GLTF_RENDER_MODEL;
@@ -228,6 +230,29 @@ namespace SNEEZE
       int64_t            Performance_Origin_Steady () const;
       int64_t            Performance_Origin_Wall   () const;
 
+      // Whether this fabric answers the browser's search box, and what the empty
+      // box says. Its module registers; the compositor says when the user is inside
+      // it, and the user picks it. Leaving unpicks it. Any thread.
+      struct SEARCH_STATE
+      {
+         bool        bRegistered = false;
+         bool        bPick       = false;
+         std::string sPlaceholder;
+      };
+
+      SEARCH_STATE       Search_State      () const;
+      void               Search_Register   (const std::string& sPlaceholder);
+      void               Search_Unregister ();
+      void               Search_Pick       (bool bPick);
+
+      // Whether the user is inside it, which the compositor keeps for a fabric
+      // that has registered for search or co-presence.
+      bool               IsInside          () const;
+      void               Inside            (bool bInside);
+
+      // What to call it: its application's name, else its container's.
+      std::string        Name              () const;
+
       // Mutators
       void               Node_Root      (NODE* pNode_Root);
 
@@ -305,11 +330,22 @@ namespace SNEEZE
       // Re-seeds the tab's viewport with its ambient intensity, zoom, spread,
       // time scale and trail length, re-seats the scene's ambient and
       // directional lights, and restarts its clock, as the primary fabric's
-      // load did: each from the fabric, else the user's saved default
-      // (ENGINE::CONFIG::Default, as it is now), else the built-in; the clock
-      // at the fabric's start time, else the wall clock. The camera is left
-      // alone. Any thread.
+      // load would with nothing of the user's: each from the fabric, else the
+      // built-in; the clock at the fabric's start time, else the wall clock.
+      // The camera is left alone. Any thread.
       void               Presentation_Reset ();
+
+      // What fabrics do for the browser. Search is the query in hand, for their
+      // answers, and Copresence those that bring people together. The rest is the
+      // compositor's: the fabrics that have registered for either, what the user
+      // did in the HUD that is for one of them, and, once a frame, sending what is
+      // due; true when jContent is new for the HUD.
+      SEARCH*              Search            () const;
+      COPRESENCE*          Copresence        () const;
+      std::vector<FABRIC*> Fabric_Registered () const;
+      void                 Hud_Event         (const std::string& sId, const nlohmann::json& jValue);
+      bool                 Search_Update     (nlohmann::json& jContent);
+      bool                 Copresence_Update (nlohmann::json& jContent);
 
       // Internal functions
       bool               Background_Consume (RGBA& rgbaBackground);
