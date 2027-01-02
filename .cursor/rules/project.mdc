@@ -330,7 +330,7 @@ Refs below are copied from `deps/dependencies.json` (the authoritative source - 
 | Dependency | Ref | Purpose |
 |------------|-----|---------|
 | ANARI-SDK | next_release (branch) | Rendering abstraction API |
-| Halogen | v1.1.32 (tag, Metaversal) | ANARI device on Filament |
+| Halogen | v1.1.33 (tag, Metaversal) | ANARI device on Filament |
 | Filament | v1.71.0.mv.7 (tag, Metaversal fork) | PBR rendering engine |
 | Vox | v0.1.0 (tag, Metaversal) | GPU compute dispatch (Vulkan/DX12/Metal) |
 | Eclips3 | v0.2.0 (tag, Metaversal) | Geometry and time library (`Eclips3::Eclips3`, config package, no deps); the engine's geometry types (`Types.h`) |
